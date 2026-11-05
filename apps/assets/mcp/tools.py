@@ -8,16 +8,15 @@
 只做「参数校验 → 查库 → 序列化」三件事：字段口径复用 assets.api.serializers 的
 DeviceSerializer（与 REST API 同一套字段规则），不在工具层重复业务逻辑。
 
-返回注解必须是 TypedDict：SDK 按它生成输出 schema、并用 pydantic 校验返回值
-（裸 dict 注解没有结构化输出，客户端只拿得到一段 JSON 文本；缺字段/类型不符
-会直接把工具打成错误）。DeviceInfo 与 DeviceSerializer 的字段一一对应——
-序列化器加/删字段要同步改这里，tests/mcp/test_device_tools.py 会跑出校验错误。
+返回注解用 TypedDict 记录稳定的 JSON 返回结构，便于静态检查。django-mcp 当前捆绑的
+MCP SDK 1.9.x 会把返回值编码为 JSON 文本，不提供结构化返回值 schema 校验；
+DeviceInfo 与 DeviceSerializer 的字段仍须保持一致，并由 tests/mcp/test_device_tools.py 验证。
 """
 
 from typing import TypedDict
 
 from django.db.models import Q
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.fastmcp.exceptions import ToolError
 
 from assets.api.serializers import DeviceSerializer
 from assets.models import Device, DeviceGroup

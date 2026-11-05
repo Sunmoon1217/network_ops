@@ -20,7 +20,7 @@
 - PostgreSQL（TimescaleDB）+ Redis
 - Celery 异步任务（采集→解析→存储；访问流重建）
 - TTP 模板解析（设备配置 → 结构化数据入库）
-- MCP Server（官方 Python SDK，LLM 工具接口，建设中）
+- MCP Server（django-mcp + 官方 Python SDK，LLM 工具接口，ASGI `/mcp` SSE 端点）
 
 **前端**
 - Vue 3 + TypeScript + Vite

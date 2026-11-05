@@ -1,19 +1,20 @@
 """设备库 MCP 工具测试。
 
 三处约定：
-- 工具是同步 def，SDK v2 在**工作线程**执行——主线程事务里的数据对其他数据库连接
+- 工具是同步 def，在**工作线程**执行——主线程事务里的数据对其他数据库连接
   不可见，所以必须用 ``django_db(transaction=True)``（提交真数据、测后截断），
   普通 ``db`` fixture 会让工具查不到夹具数据。
-- 调用走 ``mcp.Client(server)`` 的内存传输，把「schema → 分发 → 工具 → 序列化」
+- 调用走 MCP SDK 的内存传输，把「schema → 分发 → 工具 → 序列化」
   整条链跑通，而不是绕过 MCP 直调函数。
 - 工具靠 ``import assets.mcp.tools`` 的副作用注册到根 server（与 asgi 的组合方式
   一致）——只 import netops.mcp_server 拿到的是空 server。
 """
 
 import asyncio
+import json
 
 import pytest
-from mcp import Client
+from mcp.shared.memory import create_connected_server_and_client_session
 
 import assets.mcp.tools  # noqa: F401 — import 即注册（工具挂到 netops.mcp_server.mcp 上）
 from assets.models import Device, DeviceGroup, DeviceGroupMember, DeviceModel, Vendor
@@ -24,10 +25,15 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 def _call_tool(name: str, arguments: dict):
     async def _run():
-        async with Client(netops_mcp) as client:
+        async with create_connected_server_and_client_session(netops_mcp._mcp_server) as client:
             return await client.call_tool(name, arguments)
 
     return asyncio.run(_run())
+
+
+def _result_data(result) -> dict:
+    """django-mcp 当前捆绑的 MCP SDK 以 JSON 文本返回工具结果。"""
+    return json.loads(result.content[0].text)
 
 
 def _make_device(hostname: str, device_type: str = "switch", **kwargs) -> Device:
@@ -39,15 +45,15 @@ def test_search_devices_keyword_and_type_filter():
     _make_device("NET-SW01", "switch", ip_address="10.0.0.2")
 
     result = _call_tool("search_devices", {"keyword": "FW"})
-    assert result.is_error is False
-    data = result.structured_content
+    assert result.isError is False
+    data = _result_data(result)
     assert data["total"] == 1
     assert data["devices"][0]["hostname"] == "NET-FW01"
     assert data["devices"][0]["device_type_display"] == "防火墙"
 
     result = _call_tool("search_devices", {"device_type": "switch"})
-    assert result.structured_content["total"] == 1
-    assert result.structured_content["devices"][0]["hostname"] == "NET-SW01"
+    assert _result_data(result)["total"] == 1
+    assert _result_data(result)["devices"][0]["hostname"] == "NET-SW01"
 
 
 def test_search_devices_vendor_filter_and_pagination():
@@ -57,12 +63,12 @@ def test_search_devices_vendor_filter_and_pagination():
     _make_device("NET-RJ01", "switch")
 
     result = _call_tool("search_devices", {"vendor": "huawei"})
-    data = result.structured_content
+    data = _result_data(result)
     assert data["total"] == 1
     assert data["devices"][0]["hostname"] == "NET-HW01"
 
     result = _call_tool("search_devices", {"page_size": 1, "page": 2})
-    data = result.structured_content
+    data = _result_data(result)
     assert data["total"] == 2
     assert len(data["devices"]) == 1
     assert data["devices"][0]["hostname"] == "NET-RJ01"  # 按主机名排序的第二页
@@ -70,11 +76,11 @@ def test_search_devices_vendor_filter_and_pagination():
 
 def test_search_devices_invalid_params_raise_tool_error():
     result = _call_tool("search_devices", {"device_type": "switchs"})
-    assert result.is_error is True
+    assert result.isError is True
     assert "device_type" in result.content[0].text
 
     result = _call_tool("search_devices", {"page_size": 0})
-    assert result.is_error is True
+    assert result.isError is True
     assert "page_size" in result.content[0].text
 
 
@@ -85,15 +91,15 @@ def test_get_device_detail_includes_groups():
 
     # 主机名大小写不敏感
     result = _call_tool("get_device", {"hostname": "net-fw01"})
-    assert result.is_error is False
-    data = result.structured_content
+    assert result.isError is False
+    data = _result_data(result)
     assert data["device"]["hostname"] == "NET-FW01"
     assert data["groups"] == [{"group_name": "fw-ha", "group_type": "ha", "group_type_display": "主备", "device_role": "master"}]
 
 
 def test_get_device_missing_raises_tool_error():
     result = _call_tool("get_device", {"hostname": "NOT-EXIST"})
-    assert result.is_error is True
+    assert result.isError is True
     assert "设备不存在" in result.content[0].text
 
 
@@ -104,11 +110,11 @@ def test_list_device_groups_includes_members():
     DeviceGroup.objects.create(name="core-stack", group_type="stack")
 
     result = _call_tool("list_device_groups", {"keyword": "fw"})
-    data = result.structured_content
+    data = _result_data(result)
     assert data["total"] == 1
     assert data["groups"][0]["name"] == "fw-ha"
     assert data["groups"][0]["group_type_display"] == "主备"
     assert data["groups"][0]["members"] == [{"hostname": "NET-FW01", "device_role": "backup"}]
 
     result = _call_tool("list_device_groups", {})
-    assert result.structured_content["total"] == 2
+    assert _result_data(result)["total"] == 2

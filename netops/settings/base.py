@@ -184,12 +184,17 @@ INSTALLED_APPS = [
     "django_filters",
     # GinIndex（analysis.AccessFlow 的 device_ids / policy_ids）要求这个 app 在册
     "django.contrib.postgres",
+    "django_mcp",
     "core.apps.CoreConfig",
     "ingest.apps.OperatorConfig",
     "assets.apps.AssetsConfig",
     "analysis.apps.AnalysisConfig",
     "cloud.apps.CloudConfig",
 ]
+
+MCP_SERVER_TITLE = "NetOps MCP Server"
+MCP_SERVER_INSTRUCTIONS = "网络运维管理平台的 MCP Server。当前提供设备库查询工具（设备、设备组）；所有工具返回结构化 JSON，字符串查询条件留空即不过滤，主机名匹配大小写不敏感。"
+MCP_SERVER_VERSION = "2.0.0"
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
