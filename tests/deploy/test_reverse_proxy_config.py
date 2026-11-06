@@ -51,6 +51,20 @@ def test_nginx_forwards_host_with_port(conf_name):
         assert value == "$http_host", f"{conf_name}: {header} 用了 {value}，会把端口丢掉"
 
 
+@pytest.mark.parametrize("conf_name", ["netops.conf", "netops-ssl.conf.disabled"])
+def test_nginx_mcp_location_disables_buffering_and_extends_timeout(conf_name):
+    """/mcp 是 SSE 长连接：必须 `proxy_buffering off`（否则事件被缓冲住推不到客户端），
+    且读/发超时调大（server 级默认 300s 会掐断长会话）。契约同 Host 透传一样锁在两个 conf 上。"""
+    text = (NGINX_CONF_DIR / conf_name).read_text(encoding="utf-8")
+    blocks = re.findall(r"location\s+/mcp/\s*\{(.*?)\}", text, re.S)
+
+    assert blocks, f"{conf_name} 里没有 /mcp location（MCP 出口会被 SPA 兜底路由吃掉）"
+    block = blocks[0]
+    assert "proxy_buffering off" in block, f"{conf_name}: /mcp 必须关代理缓冲"
+    assert re.search(r"proxy_read_timeout\s+3600s", block), f"{conf_name}: /mcp 读超时要调大（SSE 长连接）"
+    assert re.search(r"proxy_send_timeout\s+3600s", block), f"{conf_name}: /mcp 发送超时要调大"
+
+
 @pytest.mark.django_db
 def test_csrf_origin_is_trusted_only_when_host_carries_port(caplog):
     """Host 带端口时同源 Origin 通过校验；Host 不带端口时同一个 Origin 被拒。
