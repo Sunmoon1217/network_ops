@@ -12,6 +12,7 @@
   contextvar 在 SSE 建立时写入、工具执行时（同一协程树）读到，正是审计要的身份。
   ``netops.mcp_server`` 的工具执行包装通过 ``get_mcp_caller()`` 读取。
 """
+
 import json
 import logging
 import time
