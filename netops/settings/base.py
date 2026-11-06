@@ -121,6 +121,11 @@ ACCESS_FLOW_MAX_QUEUE = int(os.environ.get("ACCESS_FLOW_MAX_QUEUE", "50000"))
 ACCESS_FLOW_DISPATCH = os.environ.get("ACCESS_FLOW_DISPATCH", "1").lower() in ("1", "true", "yes")
 ACCESS_FLOW_TASK = "analysis.rebuild_access_flows"
 
+# MCP 工具出口（/mcp）旋钮：挂载开关 + 每用户每分钟调用上限（0 = 不限流）。
+# 鉴权**没有开关**——Token 必填（netops/mcp_gateway.py，复用 core.Token）。
+MCP_ENABLED = os.environ.get("MCP_ENABLED", "1").lower() in ("1", "true", "yes")
+MCP_RATE_LIMIT_PER_MINUTE = int(os.environ.get("MCP_RATE_LIMIT_PER_MINUTE", "60"))
+
 # 阿里云配置：一朵云、两个资源集（生产/测试），两套账号，共用 region；
 # 各产品 endpoint 不同，分别由环境变量传递。
 # 凭据链路 *_FILE > 同名环境变量 > 默认值（空），与项目其他凭据一致。
