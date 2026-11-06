@@ -20,7 +20,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from assets.api.serializers import DeviceSerializer
 from assets.models import Device, DeviceGroup
-from netops.mcp_server import mcp, with_db_lifecycle
+from netops.mcp_server import mcp, with_tool_lifecycle
 
 
 class DeviceInfo(TypedDict):
@@ -102,7 +102,7 @@ def _page_slice(page: int, page_size: int) -> tuple[int, int]:
 
 
 @mcp.tool()
-@with_db_lifecycle
+@with_tool_lifecycle
 def search_devices(keyword: str = "", device_type: str = "", vendor: str = "", group: str = "", page: int = 1, page_size: int = 20) -> SearchDevicesResult:
     """搜索设备库，返回分页的设备摘要。
 
@@ -133,7 +133,7 @@ def search_devices(keyword: str = "", device_type: str = "", vendor: str = "", g
 
 
 @mcp.tool()
-@with_db_lifecycle
+@with_tool_lifecycle
 def get_device(hostname: str) -> GetDeviceResult:
     """按主机名查单台设备的完整档案，含所属设备组与在组内角色。
 
@@ -158,7 +158,7 @@ def get_device(hostname: str) -> GetDeviceResult:
 
 
 @mcp.tool()
-@with_db_lifecycle
+@with_tool_lifecycle
 def list_device_groups(keyword: str = "", page: int = 1, page_size: int = 20) -> ListDeviceGroupsResult:
     """列出设备组及成员（组类型、成员主机名、成员角色）。
 

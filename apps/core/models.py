@@ -64,6 +64,34 @@ class Token(models.Model):
         return f"{self.user.username} - {self.key[:8]}..."
 
 
+class McpToolCall(models.Model):
+    """MCP 工具调用审计（LLM 出口每次工具调用一行）。
+
+    写入点是 ``netops.mcp_server.with_tool_lifecycle``（工具执行包装），调用者身份来自
+    ``netops.mcp_gateway`` 的 Token 鉴权中间件（contextvar，SSE 会话建立时写入）；
+    绕过网关直调（内存传输测试、未来的 stdio 入口）时 user 为空。
+    """
+
+    STATUS_OK = "ok"
+    STATUS_ERROR = "error"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="mcp_tool_calls", verbose_name="调用用户")
+    tool_name = models.CharField(max_length=100, db_index=True, verbose_name="工具名")
+    arguments = models.JSONField(default=dict, verbose_name="调用参数")
+    status = models.CharField(max_length=16, choices=(("ok", "成功"), ("error", "失败")), verbose_name="结果")
+    error = models.TextField(blank=True, verbose_name="错误信息")
+    duration_ms = models.PositiveIntegerField(default=0, verbose_name="耗时（毫秒）")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True, verbose_name="调用时间")
+
+    class Meta:
+        verbose_name = "MCP 工具调用"
+        verbose_name_plural = verbose_name
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.tool_name}({self.status}) @{self.created_at:%Y-%m-%d %H:%M:%S}"
+
+
 class UserPreference(models.Model):
     """按用户保存的前端配置（表格列宽等界面偏好）。
 
