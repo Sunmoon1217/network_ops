@@ -31,12 +31,13 @@ network_ops/
 │   │   └── prod.py      # DEBUG=False 硬覆盖 + 5 个关键 env 必填守卫（fail loud）
 │   ├── urls.py          # /admin/、/api/、前端 SPA 兜底
 │   ├── views.py         # 托管 frontend/dist（index.html、assets、favicon）
-│   ├── mcp_server.py    # MCP 基建：根 server 单例 + with_db_lifecycle（见「关键约定」MCP 条）
+│   ├── mcp_server.py    # MCP 基建：根注册表 + with_tool_lifecycle 执行包装（见「关键约定」MCP 条）
+│   ├── mcp_gateway.py   # MCP 网关：/mcp 的 Token 鉴权 + Redis 限流 + 身份 contextvar
 │   ├── asgi.py
 │   └── wsgi.py
 ├── apps/
 │   ├── core/            # 用户与认证 + 运维命令（ensure_superuser / migrate_if_needed / queue_status / queue_backlog）
-│   │   ├── models.py            # User、Token、Task/Stage、前端偏好（/api/me/preferences/）
+│   │   ├── models.py            # User、Token、Task/Stage、McpToolCall（MCP 调用审计）、前端偏好（/api/me/preferences/）
 │   │   ├── management/commands/{ensure_superuser, migrate_if_needed, queue_status, queue_backlog}.py
 │   │   └── api/{auth.py, urls.py}
 │   ├── assets/          # 网络域数据模型（单文件，43 个类，含 ConfigBase）
@@ -86,7 +87,7 @@ network_ops/
 │   ├── core/            # 认证（登录 CSRF / 注册 / 任务接口）与部署契约
 │   ├── deploy/          # 反向代理与 Django 的接口契约（nginx Host 透传 / CSRF 可信来源）
 │   ├── ingest/             # parsers / parser_contract / pipeline / reparse / saver / workflow / access_flow_trigger
-│   └── mcp/               # MCP 工具：MCP SDK 内存传输整链 + django_db(transaction=True)
+│   └── mcp/               # MCP：工具整链（内存传输）/ 执行包装审计 / 网关鉴权限流 / 工具清单对账
 ├── frontend/            # Vue 3 + TypeScript + Vite
 │   ├── dist/            # 构建产物（不入库，由 nginx 直接托管）
 │   └── src/{api,assets,components,composables,constants,layout,router,stores,types,utils,views}
@@ -348,7 +349,7 @@ ingest 拆出（URL 前缀 `/api/trace/`、`/api/internet-analysis/`、`/api/acc
 
 ### MCP 工具出口（跨域，非 app）
 
-与各域 `api/` 平行的 **LLM 工具出口**：`netops/mcp_server.py` 持根单例与执行包装，各域 `apps/<域>/mcp/tools.py` 顶层装饰、**import 即注册**。完整布局与写法见「关键约定」的 **MCP 工具体系**条；当前已接入 `assets/mcp/`（设备库三工具），ingest（配置）/ analysis（关系）/ cloud（云资源）等域工具按需生长。
+与各域 `api/` 平行的 **LLM 工具出口**：`netops/mcp_server.py` 持根注册表与执行包装、`netops/mcp_gateway.py` 是 `/mcp` 传输层网关（Token 鉴权 + 限流 + 身份 contextvar），各域 `apps/<域>/mcp/tools.py` 顶层装饰、**import 即注册**。完整布局与写法见「关键约定」的 **MCP 工具体系**条；当前已接入 `assets/mcp/`（设备库三工具），ingest（配置）/ analysis（关系）/ cloud（云资源）等域工具按需生长。
 
 ## 配置处理流程（信号驱动）
 
@@ -462,7 +463,7 @@ tags, subnets, ip-addresses
 
 - **解析器 / Saver / 模型的关联与归一**：三层关联 = 解析器按 (vendor, device_type) 产出**原始**键 → `ingest.mapping` 归一（`KEY_ALIASES` 键别名、`FIELD_ALIASES` 字段别名；纯函数、幂等、**无厂商维度**——同一规范键下的字段同义性与厂商无关，无型号的 device 也要能归一）→ Saver 按 (device_type, key) 消费、以 `model_paths` 声明写入的模型。归一住在 `BaseSaver.save`（模板方法，子类实现 `_save` 只读规范字段）而不是 pipeline：绕过分发直调 `save` 的调用方拿到同样结构。**分层规矩**：结构改名进声明表；**值语义**（permit→allow、enable/disable、route→layer3）留 Saver；**结构级差异**（SNMP 的 community/target_hosts 两形态、Hillstone 扁平地址拆 AddressBook）留 Saver——声明表只做纯改名，混入值转换会被误读成"字段同义"。契约测试：`tests/ingest/test_parser_contract.py`（产出/消费对账切**归一口径**，`KNOWN_MISSING_PRODUCER` 因此只剩 slb 的 snat 两条）+ `tests/ingest/test_mapping.py`（归一行为 + 声明不许说谎：死别名、未声明模型都会红）。清单接口 `/api/parsers/mapping/` 顶层新增 `key_aliases` / `field_aliases` / `savers`（按 Saver 聚合，带 `model_paths`），`consumers` 条目附 `canonical_key` / `models`——均为**增量字段**，前端旧消费不受影响。
 - **解析器模板管理页面**（`frontend/src/views/devices/parsers.vue`）以**模板文件**为中心：单表展示 `分组(configs/running) | 文件名 | 关联解析器`，解析器对模板的引用降级为该表的「关联解析器」列（未被引用的显示「未关联解析器」，可用「仅看未关联」筛选），点击行在右侧预览/编辑。此前「解析器列表 + 模板文件列表」两张表的写法存在信息重叠——8 个已注册解析器必然出现在文件列表中，故已合并。
-- **MCP 工具体系（LLM 出口，与各域 `api/` 平行）**：`django-mcp` 的 `mcp_app` 由 `netops/mcp_server.py` 作为根注册表导出，`with_db_lifecycle` 在工具前后调用 `close_old_connections()` 对齐 Web 请求的连接生命周期；`@wraps` 保留 SDK 读取的工具签名。工具实现按域放在 `apps/<域>/mcp/tools.py`，模块顶层用 `@mcp.tool()` + `@with_db_lifecycle` 直接装饰、**import 即注册**；`netops/asgi.py` 挂载 `django-mcp` 的 `/mcp` SSE 端点前导入域工具。`django_mcp` 必须在 `INSTALLED_APPS`，`MCP_SERVER_TITLE` / `MCP_SERVER_INSTRUCTIONS` / `MCP_SERVER_VERSION` 在 settings 配置。**防循环**：`netops/mcp_server.py` 不 import 域工具模块。工具只做参数校验、查库、序列化，字段复用 `assets.serializers`；同步 `def`，用户可理解的错误抛 SDK `ToolError`；返回注解用 `TypedDict` 并与序列化器字段同步。工具名按域前缀防撞名。测试通过 `create_connected_server_and_client_session` 内存传输整链 + `django_db(transaction=True)`，MCP 1.9.x 结果从文本内容读取 JSON。`django-mcp` 0.3.1 固定 MCP 1.9.x；当前 MCP 对 Pydantic 2.12+ 不兼容，故 `pyproject.toml` 限制 `pydantic<2.12`。依赖变更后重建 `Dockerfile.base`。
+- **MCP 工具体系（LLM 出口，与各域 `api/` 平行）**：`django-mcp` 的 `mcp_app` 由 `netops/mcp_server.py` 作为根注册表导出为 `mcp`，工具实现按域放在 `apps/<域>/mcp/tools.py`，模块顶层用 `@mcp.tool()` + `@with_tool_lifecycle` 直接装饰、**import 即注册**；`netops/asgi.py` 在 `MCP_ENABLED`（默认开）时挂载 `django-mcp` 的 `/mcp` SSE 端点（挂载前导入域工具），外面包 `netops/mcp_gateway.py` 的 `McpGatewayMiddleware`。**执行包装 `with_tool_lifecycle` 三件事**：① **线程跳转**——django-mcp 捆绑的 MCP SDK 1.9.x 在事件循环线程里**直接调用**同步工具（不像旧 SDK 2.x 丢工作线程），Django ORM 会抛 `SynchronousOnlyOperation`，所以同步工具体统一经 `sync_to_async(thread_sensitive=True)` 丢到工作线程，工具作者照旧写同步 `def`；② **连接回收**——工具前后各补一次 `close_old_connections()`（CONN_MAX_AGE=0 语义对齐一次 Web 请求）；③ **调用审计**——每次调用落一行 `core.models.McpToolCall`（工具名/参数/结果/耗时/调用者），失败只记日志不影响工具。**网关**：`/mcp` 前缀强制 Token 鉴权（`Authorization: Bearer` / `X-API-Key`，复用 `core.Token`，**无匿名开关**），按用户 Redis 固定窗口限流（`MCP_RATE_LIMIT_PER_MINUTE`，默认 60/分钟、0=不限，Redis 故障 fail-open），鉴权身份写 contextvar 供审计读取（SSE 传输下工具执行在 `GET /mcp/sse` 的协程树里，会话建立时写入正好可见）。nginx 两个 conf 都有 `/mcp` 段：`proxy_buffering off` + 读/发超时 3600s（SSE 长连接），由 `tests/deploy/test_reverse_proxy_config.py` 锁定。`django_mcp` 必须在 `INSTALLED_APPS`，`MCP_SERVER_TITLE` / `MCP_SERVER_INSTRUCTIONS` / `MCP_SERVER_VERSION` 在 settings 配置。**防循环**：`netops/mcp_server.py` 不 import 域工具模块。工具只做参数校验、查库、序列化，字段复用 `assets.serializers`；用户可理解的错误抛 SDK `ToolError`；返回注解用 `TypedDict` 并与序列化器字段同步。工具名按域前缀防撞名。测试通过 `create_connected_server_and_client_session` 内存传输整链 + `django_db(transaction=True)`，MCP 1.9.x 结果从文本内容读取 JSON；注册清单由 `tests/mcp/test_tool_registry.py` 快照对账（改名/漏注册即红）。`django-mcp` 0.3.1 固定 MCP 1.9.x；当前 MCP 对 Pydantic 2.12+ 不兼容，故 `pyproject.toml` 限制 `pydantic<2.12`。依赖变更后重建 `Dockerfile.base`；SSE 会话绑 worker，`GUNICORN_WORKERS=1`。
 - **F5 池成员的端口分隔符有两种**：名字是普通串或 IPv4 时用冒号（`/Common/node:80`），名字本身是 IPv6 字面量时 F5 改用一个点号（`/Common/2001:db8::1.80`）。所以 `f5_ltm.ttp` 的 `pools` 里成员有两条备选行（点号那条是回退），**并且端口必须限成纯数字**（`vars` 块里的 `PORT`）——不限的话冒号那条会把 IPv6 成员贪婪切成 `name="/Common/2001:db8:"`、`port="1.80"`，永远轮不到回退行，表现为「端口被相邻成员的值带偏」。
 - **TTP 模板的引擎行为**（细节 + 内置模式表 + 复现脚本：技能 `ttp-template-gotchas`）：① 模板是被当 **XML** 解析的，所以注释是纯文本——注释行里出现尖括号（直接写 `<vars>` / `<group>`）会被当成未闭合标签，整个模板解析失败（`ParseError: mismatched tag`）；② `re()` 的解析顺序是 `vars` → 内置模式表 → **原样当正则**，也就是说**可以内联写正则**（旧笔记里「不能内联写正则」的说法是**错的**，2026-09 实测纠正）；③ **单条命中给 `dict`、多条命中给 `list`**，消费方两种都要兼容（`savers/lb.py` 注释记的正是这个）；④ 内置 `IPV6` 正则只认十六进制与冒号、**不含点号**（`::ffff:192.168.1.1` 匹配不到）。
 - **`parsers/tmpls/running/` 下的模板不在 `ParserFactory` 注册表内**（`route.ttp`、`arp.ttp`、`mac.ttp`、`lldp.ttp`、`h3c_route.ttp`），由路径追踪/路由采集接口（`analysis/api/trace.py`）按名称动态调用；它们在页面上显示为「未关联解析器」，但不代表可以删除。
