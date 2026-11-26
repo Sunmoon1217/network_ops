@@ -12,22 +12,21 @@ const num = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null
 
 const summary = computed(() => {
-  if (!items.value.length) return { cpuAvg: EMPTY, memAvg: EMPTY, cpuMax: EMPTY }
-  const cpuAvg = items.value.reduce((sum, item) => sum + (num(item.cpu_avg) ?? 0), 0) / items.value.length
-  const memAvg = items.value.reduce((sum, item) => sum + (num(item.memory_avg) ?? 0), 0) / items.value.length
-  const cpuMax = Math.max(...items.value.map((item) => num(item.cpu_max) ?? 0))
-  return { cpuAvg: `${cpuAvg.toFixed(1)}%`, memAvg: `${memAvg.toFixed(1)}%`, cpuMax: `${cpuMax}%` }
+  if (!items.value.length) return { avg: EMPTY, max: EMPTY }
+  const avg = items.value.reduce((sum, item) => sum + (num(item.avg) ?? 0), 0) / items.value.length
+  const max = Math.max(...items.value.map((item) => num(item.max) ?? 0))
+  return { avg: `${avg.toFixed(1)}%`, max: `${max}%` }
 })
 
-const topCpu = computed(() =>
+const topMax = computed(() =>
   [...items.value]
-    .sort((a, b) => (num(b.cpu_max) ?? 0) - (num(a.cpu_max) ?? 0))
+    .sort((a, b) => (num(b.max) ?? 0) - (num(a.max) ?? 0))
     .slice(0, 5),
 )
 
 const fetchData = async () => {
   try {
-    // 后端只写 inspection/device/list（autotask 的设备巡检结果），没有完成率指标
+    // 后端 write_inspection 物化 inspection/device/list：统一目标的日统计行
     const rows = await getDashboard({ panel: 'inspection', group: 'device' })
     items.value = (rows.find((row) => row.name === 'list')?.list_value ?? []) as InspectItem[]
     loadError.value = ''
@@ -49,19 +48,19 @@ onMounted(() => {
     <div class="summary">
       <h4>巡检结果概览</h4>
       <p v-if="loadError" class="error">{{ loadError }}</p>
-      <p v-else>已巡检设备 {{ items.length }} 台 · CPU 平均 {{ summary.cpuAvg }} · 内存平均 {{ summary.memAvg }}</p>
+      <p v-else>已巡检目标 {{ items.length }} 个 · 整体日均 {{ summary.avg }} · 全局峰值 {{ summary.max }}</p>
     </div>
     <div class="items">
       <article class="item-card">
-        <div class="item-head"><h5>CPU 峰值</h5><span class="status-badge ok">{{ summary.cpuMax }}</span></div>
-        <p class="item-summary">全部巡检设备中的 CPU 最高使用率</p>
+        <div class="item-head"><h5>全局峰值</h5><span class="status-badge ok">{{ summary.max }}</span></div>
+        <p class="item-summary">全部巡检目标中的最高指标值</p>
       </article>
       <article class="item-card">
-        <div class="item-head"><h5>CPU TOP5</h5><span class="status-badge ok">{{ topCpu.length }} 台</span></div>
-        <div v-if="!topCpu.length" class="empty">暂无巡检数据</div>
-        <div v-for="item in topCpu" :key="item.name" class="top-row">
+        <div class="item-head"><h5>峰值 TOP5</h5><span class="status-badge ok">{{ topMax.length }} 个</span></div>
+        <div v-if="!topMax.length" class="empty">暂无巡检数据</div>
+        <div v-for="item in topMax" :key="item.name" class="top-row">
           <span :title="item.name">{{ item.name }}</span>
-          <strong>{{ num(item.cpu_max) ?? '--' }}%</strong>
+          <strong>{{ num(item.max) ?? '--' }}%</strong>
         </div>
       </article>
     </div>

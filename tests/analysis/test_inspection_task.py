@@ -1,4 +1,4 @@
-"""巡检任务：任务名对账、调度投递、写库幂等与物化、滚存清理边界。"""
+"""巡检任务：任务名对账、调度投递、缓存回写、写库幂等与物化、滚存清理边界。"""
 
 from datetime import timedelta
 from types import SimpleNamespace
@@ -11,12 +11,11 @@ from django.utils import timezone
 from analysis import tasks as analysis_tasks
 from analysis.models import (
     DashboardMetric,
-    DeviceMetricDaily,
     InspectionConfig,
-    InspectionDeviceTarget,
+    InspectionMetricDaily,
     InspectionRun,
+    InspectionSample,
     InspectionTarget,
-    InterfaceMetricDaily,
 )
 from core import tasktypes
 from core.models import Stage, Task
@@ -49,10 +48,8 @@ def test_inspection_registers_task_type_and_stages():
 
 @pytest.mark.django_db
 def test_dispatch_creates_task_with_enabled_targets_and_window(monkeypatch):
-    InspectionTarget.objects.create(host="SW-1", ifname="GE1/0/1", enabled=True)
-    InspectionTarget.objects.create(host="SW-2", ifname="GE1/0/2", enabled=False)
-    InspectionDeviceTarget.objects.create(host="SW-1", enabled=True)
-    InspectionDeviceTarget.objects.create(host="SW-9", enabled=False)
+    InspectionTarget.objects.create(topic="设备", host_param="SW-1", item_param="cpu", enabled=True)
+    InspectionTarget.objects.create(topic="设备", host_param="SW-2", item_param="cpu", enabled=False)
     calls: list[tuple[str, dict]] = []
 
     def _fake_create(task_type, **kwargs):
@@ -63,14 +60,14 @@ def test_dispatch_creates_task_with_enabled_targets_and_window(monkeypatch):
 
     result = analysis_tasks.dispatch_inspection(DAY, DAY)
 
-    assert result == {"date_start": DAY, "date_end": DAY, "targets": 1, "device_hosts": 1}
+    assert result == {"date_start": DAY, "date_end": DAY, "targets": 1}
     assert calls[0][0] == settings.INSPECTION_RUN_TASK_TYPE
     kwargs = calls[0][1]
     assert kwargs["target_label"] == f"巡检 {DAY} ~ {DAY}"
     params = kwargs["params"]
     assert (params["date_start"], params["date_end"]) == (DAY, DAY)
-    assert [row["host"] for row in params["targets"]] == ["SW-1"]
-    assert params["device_hosts"] == ["SW-1"]
+    assert [row["host_param"] for row in params["targets"]] == ["SW-1"]
+    assert set(params["targets"][0]) == {"id", "topic", "host_param", "hostid", "item_param", "itemids"}
     assert params["window_start"] == "00:00:00"
     assert params["window_end"] == "23:59:00"
 
@@ -95,7 +92,7 @@ def test_tick_only_dispatches_at_configured_minute_once_per_day(monkeypatch):
         second = analysis_tasks.inspection_tick()
 
     assert calls == [settings.INSPECTION_RUN_TASK_TYPE]
-    assert first["device_hosts"] == 0
+    assert first["targets"] == 0
     assert second == {"skipped": "already-dispatched"}
     config.refresh_from_db()
     assert config.last_dispatch_date == now.date()
@@ -122,52 +119,59 @@ def test_tick_skips_before_configured_time(monkeypatch):
     assert calls == []
 
 
-def _payload(devices=None, interfaces=None):
+def _target():
+    return InspectionTarget.objects.create(topic="设备", host_param="SW-1", item_param="cpu")
+
+
+def _payload(target_id):
     now = timezone.now().isoformat()
     return {
         "date_start": DAY,
         "date_end": DAY,
-        "devices": devices if devices is not None else [{"date": DAY, "host": "SW-1", "cpu_avg": 10.0, "cpu_max": 20.0, "memory_avg": 30.0, "memory_max": 40.0, "payload": {}}],
-        "interfaces": interfaces
-        if interfaces is not None
-        else [
-            {
-                "date": DAY,
-                "host": "SW-1",
-                "ifname": "GE1/0/1",
-                "in_bps_avg": 100.0,
-                "in_bps_max": 200.0,
-                "out_bps_avg": 50.0,
-                "out_bps_max": 80.0,
-                "in_usage_avg": 10.0,
-                "in_usage_max": 20.0,
-                "out_usage_avg": 5.0,
-                "out_usage_max": 8.0,
-                "payload": {},
-            }
+        "targets": [{"id": target_id, "hostid": "h-1", "itemids": ["cpu-1", "cpu-2"]}],
+        "samples": [
+            {"target_id": target_id, "date": DAY, "itemid": "cpu-1", "clock": 1000, "value": 10.0},
+            {"target_id": target_id, "date": DAY, "itemid": "cpu-2", "clock": 1001, "value": 20.0},
         ],
-        "run": {"status": "success", "device_count": 1, "interface_count": 1, "started_at": now, "finished_at": now, "error": ""},
+        "stats": [{"target_id": target_id, "date": DAY, "host": "SW-1", "avg": 15.0, "max": 20.0, "min": 10.0, "count": 2}],
+        "run": {"status": "success", "target_count": 1, "sample_count": 2, "started_at": now, "finished_at": now, "error": ""},
     }
 
 
 @pytest.mark.django_db
 def test_write_is_idempotent_and_materializes_dashboard():
-    analysis_tasks.write_inspection_payload(_payload())
-    analysis_tasks.write_inspection_payload(_payload())
+    target = _target()
+    analysis_tasks.write_inspection_payload(_payload(target.pk))
+    analysis_tasks.write_inspection_payload(_payload(target.pk))
 
-    assert DeviceMetricDaily.objects.count() == 1
-    assert InterfaceMetricDaily.objects.count() == 1
+    assert InspectionSample.objects.count() == 2
+    assert InspectionMetricDaily.objects.count() == 1
     assert InspectionRun.objects.count() == 1
 
     metric = DashboardMetric.objects.get(panel="inspection", group="device", name="list")
-    assert metric.list_value == [{"name": "SW-1", "cpu_avg": 10.0, "cpu_max": 20.0, "memory_avg": 30.0, "memory_max": 40.0}]
+    assert metric.list_value == [{"name": "SW-1", "avg": 15.0, "max": 20.0, "count": 2}]
 
 
 @pytest.mark.django_db
-def test_write_without_devices_keeps_previous_materialization():
+def test_write_resolves_target_cache():
+    """解析结果回写目标缓存：下次采集直接按 ID 取数。"""
+    target = _target()
+    assert target.hostid == ""
+    analysis_tasks.write_inspection_payload(_payload(target.pk))
+
+    target.refresh_from_db()
+    assert target.hostid == "h-1"
+    assert target.itemids == ["cpu-1", "cpu-2"]
+
+
+@pytest.mark.django_db
+def test_write_without_rows_keeps_previous_materialization():
     """采集失败 / 无数据时不清空上次成功的大屏数据。"""
-    analysis_tasks.write_inspection_payload(_payload())
-    analysis_tasks.write_inspection_payload(_payload(devices=[], interfaces=[]))
+    target = _target()
+    analysis_tasks.write_inspection_payload(_payload(target.pk))
+    empty = _payload(target.pk)
+    empty.update({"targets": [], "samples": [], "stats": []})
+    analysis_tasks.write_inspection_payload(empty)
 
     metric = DashboardMetric.objects.get(panel="inspection", group="device", name="list")
     assert len(metric.list_value) == 1
@@ -180,17 +184,18 @@ def _run_task(params=None):
 @pytest.mark.django_db
 def test_collect_stage_advances_to_write_and_completes_task(eager_celery):
     """采集阶段把 payload 落在 Stage.output_data，写库阶段接着跑完，任务两阶段成功。"""
+    target = _target()
     task = _run_task({"date_start": DAY, "date_end": DAY})
     stage = Stage.objects.create(task=task, stage_type="inspection_collect", status="pending")
 
-    with patch.object(inspection_collector, "collect", new=AsyncMock(return_value=_payload())):
+    with patch.object(inspection_collector, "collect", new=AsyncMock(return_value=_payload(target.pk))):
         ingest_tasks.run_inspection_collect_stage(stage.pk)
 
     task.refresh_from_db()
     assert [s.stage_type for s in task.stages.all()] == ["inspection_collect", "inspection_write"]
     assert task.status == "success"
     assert InspectionRun.objects.get(date=DAY).status == "success"
-    assert DeviceMetricDaily.objects.filter(date=DAY).exists()
+    assert InspectionMetricDaily.objects.filter(date=DAY).exists()
 
 
 @pytest.mark.django_db
@@ -247,34 +252,36 @@ def test_prune_stage_removes_rows_older_than_retention(settings):
     today = timezone.localdate()
     old = today - timedelta(days=400)
     recent = today - timedelta(days=10)
+    target = _target()
 
-    DeviceMetricDaily.objects.create(date=old, host="OLD")
-    DeviceMetricDaily.objects.create(date=recent, host="NEW")
-    InterfaceMetricDaily.objects.create(date=old, host="OLD", ifname="GE1/0/1")
+    InspectionSample.objects.create(target=target, date=old, itemid="cpu-1", clock=1, value=1.0)
+    InspectionSample.objects.create(target=target, date=recent, itemid="cpu-1", clock=2, value=2.0)
+    InspectionMetricDaily.objects.create(target=target, date=old, avg=1.0)
     InspectionRun.objects.create(date=old, status="success", started_at=timezone.now())
 
     task = Task.objects.create(task_type=settings.INSPECTION_PRUNE_TASK_TYPE, target_label="巡检滚存")
     stage = Stage.objects.create(task=task, stage_type=settings.INSPECTION_PRUNE_TASK_TYPE, status="pending")
     result = analysis_tasks.run_inspection_prune_stage(stage.pk)
 
-    assert result["devices"] == 1
-    assert result["interfaces"] == 1
+    assert result["samples"] == 1
+    assert result["metrics"] == 1
     assert result["runs"] == 1
-    assert list(DeviceMetricDaily.objects.values_list("host", flat=True)) == ["NEW"]
-    assert not InterfaceMetricDaily.objects.exists()
+    assert InspectionSample.objects.filter(date=old).exists() is False
+    assert InspectionMetricDaily.objects.count() == 0
     assert not InspectionRun.objects.exists()
 
     stage.refresh_from_db()
     task.refresh_from_db()
     assert stage.status == "success"
-    assert stage.output_data["devices"] == 1
+    assert stage.output_data["samples"] == 1
     assert task.status == "success"
 
 
 @pytest.mark.django_db
 def test_prune_stage_skipped_when_retention_is_zero(settings):
     settings.INSPECTION_RETENTION_DAYS = 0
-    DeviceMetricDaily.objects.create(date=timezone.localdate() - timedelta(days=1000), host="KEEP")
+    target = _target()
+    InspectionSample.objects.create(target=target, date=timezone.localdate() - timedelta(days=1000), itemid="cpu-1", clock=1, value=1.0)
 
     task = Task.objects.create(task_type=settings.INSPECTION_PRUNE_TASK_TYPE, target_label="巡检滚存")
     stage = Stage.objects.create(task=task, stage_type=settings.INSPECTION_PRUNE_TASK_TYPE, status="pending")
@@ -282,7 +289,7 @@ def test_prune_stage_skipped_when_retention_is_zero(settings):
 
     task.refresh_from_db()
     stage.refresh_from_db()
-    assert DeviceMetricDaily.objects.count() == 1
+    assert InspectionSample.objects.count() == 1
     assert stage.status == "success"
     assert "保留期为 0" in stage.output_data["skipped"]
     assert task.status == "success"

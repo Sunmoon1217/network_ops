@@ -400,14 +400,15 @@ target label（不含 host / ifname），前端一次请求拿全。缓存未生
 
 ## 巡检（`ingest/collectors/inspection.py` + `analysis/models/inspection.py`）
 
-按「巡检配置」的时间点采集当天某个时段内的 CPU / 内存 / 接口带宽，按自然日聚合落 analysis 日表；
-大屏巡检面板由写库任务物化，前端 `InspectionWidget` 的数据契约不变。
+统一 Zabbix 巡检 / 指标采集：一张目标表定义「主题 + 主机参数 + 监控项参数」，一套引擎负责
+「解析 ID → 批量取历史 → 按天分桶」，采集产出两种数据分表入库——历史明细（原始样本）与
+日统计（日均 / 峰值 / 最低）；大屏巡检面板由写库任务物化。
 
 ```
 beat: crontab(minute="*") → analysis.inspection_tick()      # 每分钟空跑，不建 Task
   ← 读 InspectionConfig（调度时间点 / 采集时段 / last_dispatch_date）
   → 到点且今天未投递 → analysis.dispatch_inspection(date_start=today, date_end=today)
-       ← 读 InspectionDeviceTarget（设备 host）与 InspectionTarget（专线 host+ifname）
+       ← 读 InspectionTarget（统一目标：topic + host_param/hostid + item_param/itemids）
        → core.tasks.create_task("inspection_run", params=目标+日期+时段)   # 任务页可查
 analysis.run_inspection_collect_stage(stage)   # 读 Task.params，只调 Zabbix、产纯 dict
   → Stage.output_data = payload（中间产物落阶段输出）
@@ -424,31 +425,31 @@ analysis.run_inspection_prune_stage(stage)     # 单阶段清理：删除 date <
 - **升级注意**：任务名从 `ingest.collect_inspection` / `analysis.write_inspection` 改为
   `ingest.run_inspection_collect_stage` / `analysis.run_inspection_write_stage`，参数也从
   业务参数 / payload 变成 `stage_id`。升级前要停 worker、让默认队列里旧消息消费完再滚，
-  否则旧消息会被新签名误读（设备参数被当成 stage_id）。
+  否则旧消息会被新签名误读（目标参数被当成 stage_id）。
+- **目标（一张表）**：`InspectionTarget` 一行 = `(topic, host_param, item_param)`，`hostid` /
+  `itemids` 是解析结果缓存。**hostid / itemids 已给则直接用**（不再搜索 Zabbix）；否则按
+  `host_param` / `item_param` 搜索（name / key_ 任一命中），解析结果随 payload 返回、由
+  写库阶段回写缓存。解析不到的目标跳过并计入批次 `error`。
 - **调度**：配置存 `InspectionConfig` 单例（默认 23:50），可随时在「巡检配置」里改；beat 每分钟
   tick 一次，`last_dispatch_date` 防止同一天重复投递。修改时间点无需重启 beat。
 - **时间范围**：`window_start` / `window_end` 为自然日内的采集时段（默认 00:00–23:59），
   采集器只保留该时段样本；结束必须晚于开始，暂不支持跨天窗口。
 - **日期**：任务参数缺省为「昨天」；定时 tick 显式传当天。可传 `date_start` / `date_end` 补任意
   区间，内部按本地自然日分桶，**一天一行**。唯一键含 `date`，同一天重跑 upsert，不产生重复。
-- **CPU / 内存**：`DEVICE_GROUPS × CPU_KEYS / MEM_KEYS` 中再按 `InspectionDeviceTarget` 的启用主机过滤，
-  多核 / 多监控项样本合并算日均与峰值；
-  `NULL` 表示当天无样本，不用 0 伪装（避免把采集中断显示成 0 负载）。
-- **接口带宽**：8 个字段 = 出 / 入 × 带宽 bps 与使用率 % × 日均 / 峰值。方向判定先看 `key_`
-  （`net.if.in` / `net.if.out`、`ifInOctets` / `ifOutOctets`），再看名称（入 / 接收、出 / 发送）；
-  识别不出方向的监控项不进方向字段，原文留 `payload` 溯源。
-- **history 取数**：20 项一批并发，`limit = max(2000, 400 × 天数)`（一天 288 点）；单组 / 单接口
-  失败只 warning 并跳过，全部失败由写库阶段落 `failed` 批次并把任务判失败。
+- **两种数据两张表**：`InspectionSample`（历史明细，`(target, itemid, clock)` 唯一，按覆盖日期
+  先删后插保证重采幂等）与 `InspectionMetricDaily`（日统计，`(target, date)` 唯一，目标解析出的
+  多个监控项样本合并算 avg / max / min / 样本数）。`NULL` 表示当天无样本，不用 0 伪装
+  （避免把采集中断显示成 0 负载）。
+- **history 取数**：20 项一批并发，`limit = max(2000, 400 × 天数)`（一天 288 点）；单批失败只
+  warning 并跳过，解析全失败由采集阶段落 `failed` 批次、写库阶段把任务判失败。
 - **物化**：`panel=inspection, group=device, name=list`，形状对齐前端 `InspectItem`
-  （`name / cpu_avg / cpu_max / memory_avg / memory_max`）。**只在当天有设备行时写**，
-  一次采集失败不清空上次成功的数据。
+  （`name / avg / max / count`）。**只在当天有统计行时写**，一次采集失败不清空上次成功的数据。
 - **保留**：按业务日期滚存 `INSPECTION_RETENTION_DAYS`（默认 365，0 = 永久保留直接跳过）。
-- **读接口**：`GET /api/analysis/inspection-devices/`、`inspection-interfaces/`（只读，
-  `?date=` 缺省取最新有数据的一天，`?host=` 模糊）；`inspection-devices/summary/` 给当天概览。
-- **批次与采集对象**：`GET /api/analysis/inspection-runs/?date=` 只读返回每日批次；
-  `inspection-config/` 读写调度与时段；`inspection-device-targets/` 维护设备 host 清单；
-  `inspection-targets/` 维护专线 host + ifname（itemids 留空时按名称自动搜索）。均对登录用户只读、
-  operator / 超管可写。前端入口「监控 → 巡检」下的三级菜单「设备巡检 / 专线巡检」
-  （`/monitor/inspection/device|line`），默认展示今天，另有「历史巡检」「巡检配置」抽屉。
+- **接口**：`GET /api/analysis/inspection-metrics/`（日统计）与 `inspection-samples/`（历史明细，
+  只读，`?date=` 缺省取最新有数据的一天，`?topic=` / `?host=` 模糊）；`inspection-metrics/summary/`
+  给当天概览；`inspection-runs/?date=` 返回每日批次；`inspection-config/` 读写调度与时段；
+  `inspection-targets/` 维护统一目标（读对登录用户开放、写限 operator / 超管）。
+  前端入口「监控 → 巡检」（`/monitor/inspection`）：总览 / 历史巡检 / 巡检配置；旧
+  `/tools/inspection/*` 路由整体重定向。
 - **旧来源**：Autotask 的 `fetch_inspect` 保留给独立定时任务，但不再写大屏
   `inspection/device/list`——该行由本链路独占，避免两套来源互相覆盖。

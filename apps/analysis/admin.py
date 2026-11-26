@@ -2,12 +2,11 @@ from django.contrib import admin
 
 from .models import (
     AccessFlow,
-    DeviceMetricDaily,
     InspectionConfig,
-    InspectionDeviceTarget,
+    InspectionMetricDaily,
     InspectionRun,
+    InspectionSample,
     InspectionTarget,
-    InterfaceMetricDaily,
     InternetAnalysis,
 )
 
@@ -66,23 +65,13 @@ class InspectionConfigAdmin(admin.ModelAdmin):
     readonly_fields = ("last_dispatch_date", "updated_at")
 
 
-@admin.register(InspectionDeviceTarget)
-class InspectionDeviceTargetAdmin(admin.ModelAdmin):
-    """设备巡检对象：CPU / 内存采集的主机清单，人工维护。"""
-
-    list_display = ("id", "host", "enabled", "updated_at")
-    list_filter = ("enabled",)
-    search_fields = ("host",)
-    list_editable = ("enabled",)
-
-
 @admin.register(InspectionTarget)
 class InspectionTargetAdmin(admin.ModelAdmin):
-    """接口带宽巡检目标：采集器的输入清单，人工维护。"""
+    """统一巡检目标：主题 + 主机/监控项参数，hostid / itemids 由写库任务回写缓存。"""
 
-    list_display = ("id", "host", "ifname", "enabled", "updated_at")
-    list_filter = ("enabled",)
-    search_fields = ("host", "ifname")
+    list_display = ("id", "topic", "host_param", "hostid", "item_param", "enabled", "updated_at")
+    list_filter = ("enabled", "topic")
+    search_fields = ("topic", "host_param", "item_param")
     list_editable = ("enabled",)
 
 
@@ -90,7 +79,7 @@ class InspectionTargetAdmin(admin.ModelAdmin):
 class InspectionRunAdmin(admin.ModelAdmin):
     """巡检批次：由每日任务写入，这里只读。"""
 
-    list_display = ("id", "date", "status", "device_count", "interface_count", "finished_at")
+    list_display = ("id", "date", "status", "target_count", "sample_count", "finished_at")
     list_filter = ("status",)
     date_hierarchy = "date"
 
@@ -101,10 +90,12 @@ class InspectionRunAdmin(admin.ModelAdmin):
         return False
 
 
-@admin.register(DeviceMetricDaily)
-class DeviceMetricDailyAdmin(admin.ModelAdmin):
-    list_display = ("id", "date", "host", "cpu_avg", "cpu_max", "memory_avg", "memory_max")
-    search_fields = ("host",)
+@admin.register(InspectionSample)
+class InspectionSampleAdmin(admin.ModelAdmin):
+    """巡检历史明细：由采集任务写入，这里只读。"""
+
+    list_display = ("id", "date", "target", "itemid", "clock", "value")
+    search_fields = ("itemid", "target__topic", "target__host_param")
     date_hierarchy = "date"
 
     def has_add_permission(self, request):
@@ -114,23 +105,12 @@ class DeviceMetricDailyAdmin(admin.ModelAdmin):
         return False
 
 
-@admin.register(InterfaceMetricDaily)
-class InterfaceMetricDailyAdmin(admin.ModelAdmin):
-    list_display = (
-        "id",
-        "date",
-        "host",
-        "ifname",
-        "in_bps_avg",
-        "in_bps_max",
-        "out_bps_avg",
-        "out_bps_max",
-        "in_usage_avg",
-        "in_usage_max",
-        "out_usage_avg",
-        "out_usage_max",
-    )
-    search_fields = ("host", "ifname")
+@admin.register(InspectionMetricDaily)
+class InspectionMetricDailyAdmin(admin.ModelAdmin):
+    """巡检日统计：由采集任务写入，这里只读。"""
+
+    list_display = ("id", "date", "target", "host", "avg", "max", "min", "samples")
+    search_fields = ("host", "target__topic")
     date_hierarchy = "date"
 
     def has_add_permission(self, request):

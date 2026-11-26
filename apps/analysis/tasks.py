@@ -263,93 +263,97 @@ def inspection_tick():
 
 @shared_task(name=settings.INSPECTION_DISPATCH_TASK)
 def dispatch_inspection(date_start=None, date_end=None):
-    """读启用的设备 / 接口对象与时间范围 → 建一条巡检 ``core.Task``（采集 → 写库）。
+    """读启用的统一巡检目标与时间范围 → 建一条巡检 ``core.Task``（采集 → 写库）。
 
     日期为空时由采集器取「昨天」，手动补数可传 ``date_start`` / ``date_end``；
     定时触发由 ``inspection_tick`` 传入当天日期与配置的采集时段。
     任务页因此能看到每次巡检的采集 / 写库进度与失败原因。
     """
-    from analysis.models import InspectionConfig, InspectionDeviceTarget, InspectionTarget
+    from analysis.models import InspectionConfig, InspectionTarget
     from core.tasks import create_task
 
     config = InspectionConfig.load()
-    targets = list(InspectionTarget.objects.filter(enabled=True).values("host", "ifname", "itemids"))
-    device_hosts = list(InspectionDeviceTarget.objects.filter(enabled=True).values_list("host", flat=True))
+    targets = list(InspectionTarget.objects.filter(enabled=True).values("id", "topic", "host_param", "hostid", "item_param", "itemids"))
     params = {
         "date_start": date_start,
         "date_end": date_end,
         "targets": targets,
-        "device_hosts": device_hosts,
         "window_start": config.window_start.isoformat(),
         "window_end": config.window_end.isoformat(),
     }
     label = f"巡检 {date_start} ~ {date_end}" if (date_start or date_end) else "巡检"
     task = create_task(settings.INSPECTION_RUN_TASK_TYPE, params=params, target_label=label)
     logger.info(
-        "巡检任务已创建: task=%s %s ~ %s, window=%s-%s, targets=%d, device_hosts=%d",
+        "巡检任务已创建: task=%s %s ~ %s, window=%s-%s, targets=%d",
         task.pk,
         date_start,
         date_end,
         config.window_start,
         config.window_end,
         len(targets),
-        len(device_hosts),
     )
-    return {
-        "date_start": date_start,
-        "date_end": date_end,
-        "targets": len(targets),
-        "device_hosts": len(device_hosts),
-    }
+    return {"date_start": date_start, "date_end": date_end, "targets": len(targets)}
 
 
 def write_inspection_payload(payload):
-    """巡检唯一写库实现：upsert 日指标与批次，并把当天设备行物化成大屏巡检面板。
+    """巡检唯一写库实现：回写目标缓存 → 明细/统计 upsert → 批次，并把当天统计物化成大屏巡检面板。
 
-    物化只在当天有设备数据时进行——一次采集失败不清空上次成功的结果。
+    明细按覆盖日期先删后插（唯一键 ``target+itemid+clock``），同区间重采不产生重复；
+    物化只在当天有统计行时进行——一次采集失败不清空上次成功的结果。
     任务入口是 ``run_inspection_write_stage``（两阶段巡检任务的写库阶段）。
     """
     from django.db import transaction
     from django.utils import timezone
     from django.utils.dateparse import parse_date, parse_datetime
 
-    from analysis.models import DashboardMetric, DeviceMetricDaily, InspectionRun, InterfaceMetricDaily
+    from analysis.models import DashboardMetric, InspectionMetricDaily, InspectionRun, InspectionSample, InspectionTarget
 
-    devices = payload.get("devices") or []
-    interfaces = payload.get("interfaces") or []
+    resolutions = payload.get("targets") or []
+    samples = payload.get("samples") or []
+    stats = payload.get("stats") or []
     run = payload.get("run") or {}
     batch_date = parse_date(payload.get("date_end") or "") or timezone.localdate()
 
     try:
         with transaction.atomic():
-            for row in devices:
-                DeviceMetricDaily.objects.update_or_create(
-                    date=parse_date(row["date"]),
-                    host=row["host"],
-                    defaults={
-                        "cpu_avg": row.get("cpu_avg"),
-                        "cpu_max": row.get("cpu_max"),
-                        "memory_avg": row.get("memory_avg"),
-                        "memory_max": row.get("memory_max"),
-                        "payload": row.get("payload") or {},
-                    },
+            # 解析结果回写目标缓存：下次采集直接按 ID 取数，不再重复搜索
+            for row in resolutions:
+                changes = {}
+                if row.get("hostid"):
+                    changes["hostid"] = row["hostid"]
+                if row.get("itemids"):
+                    changes["itemids"] = row["itemids"]
+                if changes:
+                    InspectionTarget.objects.filter(pk=row["id"]).update(**changes)
+
+            covered = sorted({day for row in samples if (day := parse_date(row["date"])) is not None})
+            if covered:
+                InspectionSample.objects.filter(target_id__in={row["target_id"] for row in samples}, date__in=covered).delete()
+                InspectionSample.objects.bulk_create(
+                    [
+                        InspectionSample(
+                            target_id=row["target_id"],
+                            date=parse_date(row["date"]),
+                            itemid=row["itemid"],
+                            clock=row["clock"],
+                            value=row["value"],
+                        )
+                        for row in samples
+                    ],
+                    batch_size=500,
+                    ignore_conflicts=True,
                 )
 
-            for row in interfaces:
-                InterfaceMetricDaily.objects.update_or_create(
+            for row in stats:
+                InspectionMetricDaily.objects.update_or_create(
+                    target_id=row["target_id"],
                     date=parse_date(row["date"]),
-                    host=row["host"],
-                    ifname=row["ifname"],
                     defaults={
-                        "in_bps_avg": row.get("in_bps_avg"),
-                        "in_bps_max": row.get("in_bps_max"),
-                        "out_bps_avg": row.get("out_bps_avg"),
-                        "out_bps_max": row.get("out_bps_max"),
-                        "in_usage_avg": row.get("in_usage_avg"),
-                        "in_usage_max": row.get("in_usage_max"),
-                        "out_usage_avg": row.get("out_usage_avg"),
-                        "out_usage_max": row.get("out_usage_max"),
-                        "payload": row.get("payload") or {},
+                        "host": row.get("host") or "",
+                        "avg": row.get("avg"),
+                        "max": row.get("max"),
+                        "min": row.get("min"),
+                        "samples": row.get("count") or 0,
                     },
                 )
 
@@ -357,15 +361,15 @@ def write_inspection_payload(payload):
                 date=batch_date,
                 defaults={
                     "status": run.get("status") or "success",
-                    "device_count": len(devices),
-                    "interface_count": len(interfaces),
+                    "target_count": run.get("target_count") or len(resolutions),
+                    "sample_count": run.get("sample_count") or len(samples),
                     "error": run.get("error") or "",
                     "started_at": parse_datetime(run.get("started_at") or "") or timezone.now(),
                     "finished_at": parse_datetime(run.get("finished_at") or "") or timezone.now(),
                 },
             )
 
-            day_rows = [row for row in devices if row.get("date") == payload.get("date_end")]
+            day_rows = [row for row in stats if row.get("date") == payload.get("date_end")]
             if day_rows:
                 DashboardMetric.objects.update_or_create(
                     panel="inspection",
@@ -374,14 +378,7 @@ def write_inspection_payload(payload):
                     defaults={
                         "value": None,
                         "list_value": [
-                            {
-                                "name": row["host"],
-                                "cpu_avg": row.get("cpu_avg"),
-                                "cpu_max": row.get("cpu_max"),
-                                "memory_avg": row.get("memory_avg"),
-                                "memory_max": row.get("memory_max"),
-                            }
-                            for row in day_rows
+                            {"name": row.get("host") or f"目标 {row['target_id']}", "avg": row.get("avg"), "max": row.get("max"), "count": row.get("count")} for row in day_rows
                         ],
                         "sampled_at": timezone.now(),
                     },
@@ -393,8 +390,8 @@ def write_inspection_payload(payload):
                 date=batch_date,
                 defaults={
                     "status": "failed",
-                    "device_count": 0,
-                    "interface_count": 0,
+                    "target_count": 0,
+                    "sample_count": 0,
                     "error": str(exc)[:2000],
                     "started_at": parse_datetime(run.get("started_at") or "") or timezone.now(),
                     "finished_at": timezone.now(),
@@ -404,8 +401,14 @@ def write_inspection_payload(payload):
             logger.exception("巡检失败批次写入失败")
         raise
 
-    logger.info("巡检写库完成: date_end=%s, devices=%d, interfaces=%d", payload.get("date_end"), len(devices), len(interfaces))
-    return {"devices": len(devices), "interfaces": len(interfaces)}
+    logger.info(
+        "巡检写库完成: date_end=%s, targets=%d, samples=%d, stats=%d",
+        payload.get("date_end"),
+        len(resolutions),
+        len(samples),
+        len(stats),
+    )
+    return {"targets": len(resolutions), "samples": len(samples), "stats": len(stats)}
 
 
 @shared_task(bind=True, name=settings.INSPECTION_WRITE_TASK)
@@ -460,7 +463,7 @@ def prune_inspection():
 
 @shared_task(bind=True, name=settings.INSPECTION_PRUNE_STAGE_TASK)
 def run_inspection_prune_stage(self, stage_id):
-    """巡检滚存阶段：删除业务日期早于保留期的日指标与批次；保留期为 0 时跳过。
+    """巡检滚存阶段：删除业务日期早于保留期的历史明细、日统计与批次；保留期为 0 时跳过。
 
     单阶段任务，成功/失败都直接反映到任务页；``INSPECTION_RETENTION_DAYS <= 0`` 走
     ``skipped`` 收尾（任务成功但标注跳过），不产生误导性的「清理了 0 行」。
@@ -470,7 +473,7 @@ def run_inspection_prune_stage(self, stage_id):
     from django.db import transaction
     from django.utils import timezone
 
-    from analysis.models import DeviceMetricDaily, InspectionRun, InterfaceMetricDaily
+    from analysis.models import InspectionMetricDaily, InspectionRun, InspectionSample
     from core.models import Stage
     from core.tasks import update_stage_status
 
@@ -489,15 +492,15 @@ def run_inspection_prune_stage(self, stage_id):
     cutoff = timezone.localdate() - timedelta(days=days)
     try:
         with transaction.atomic():
-            device_deleted = DeviceMetricDaily.objects.filter(date__lt=cutoff).delete()[0]
-            interface_deleted = InterfaceMetricDaily.objects.filter(date__lt=cutoff).delete()[0]
+            sample_deleted = InspectionSample.objects.filter(date__lt=cutoff).delete()[0]
+            metric_deleted = InspectionMetricDaily.objects.filter(date__lt=cutoff).delete()[0]
             run_deleted = InspectionRun.objects.filter(date__lt=cutoff).delete()[0]
     except Exception as exc:
         logger.exception("巡检滚存阶段失败: stage=%s", stage_id)
         update_stage_status(stage_id, "failed", error_message=str(exc))
         raise
 
-    summary = {"cutoff": cutoff.isoformat(), "devices": device_deleted, "interfaces": interface_deleted, "runs": run_deleted}
+    summary = {"cutoff": cutoff.isoformat(), "samples": sample_deleted, "metrics": metric_deleted, "runs": run_deleted}
     logger.info("巡检滚存完成: %s", summary)
     update_stage_status(stage_id, "success", output_data=summary)
     return summary

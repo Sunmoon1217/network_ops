@@ -1,8 +1,8 @@
-"""巡检接口：日指标只读（``inspection-devices/``、``inspection-interfaces/``）、批次只读
-（``inspection-runs/``）、全局配置（``inspection-config/``）与两类巡检对象增删改查
-（``inspection-device-targets/`` 设备 CPU/内存、``inspection-targets/`` 接口带宽）。
+"""巡检接口：统一目标增删改查（``inspection-targets/``）、历史明细只读
+（``inspection-samples/``）、日统计只读（``inspection-metrics/``）、批次只读
+（``inspection-runs/``）、全局配置（``inspection-config/``）。
 
-日指标写入只有 ``analysis.run_inspection_write_stage`` 一个入口；大屏免认证的数据不在这里，而是由写库任务
+日指标写入只有两阶段任务的写库阶段（``analysis.run_inspection_write_stage``）一个入口；大屏免认证的数据不在这里，而是由写库任务
 物化到 ``DashboardMetric(inspection/device/list)``。``?date=`` 缺省取最新有数据的那天。
 """
 
@@ -15,12 +15,11 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from analysis.models import (
-    DeviceMetricDaily,
     InspectionConfig,
-    InspectionDeviceTarget,
+    InspectionMetricDaily,
     InspectionRun,
+    InspectionSample,
     InspectionTarget,
-    InterfaceMetricDaily,
 )
 
 
@@ -63,19 +62,12 @@ def inspection_config(request):
     return Response(serializer.data)
 
 
-class InspectionDeviceTargetSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = InspectionDeviceTarget
-        fields = ("id", "host", "enabled", "updated_at")
-        read_only_fields = ("updated_at",)
-
-
 class InspectionTargetSerializer(serializers.ModelSerializer):
-    """接口带宽采集目标：itemids 留空时采集器按主机名 + 接口名自动搜索监控项。"""
+    """统一巡检目标：hostid / itemids 是解析结果缓存，留空时采集引擎按参数自动解析并回写。"""
 
     class Meta:
         model = InspectionTarget
-        fields = ("id", "host", "ifname", "itemids", "enabled", "updated_at")
+        fields = ("id", "topic", "host_param", "hostid", "item_param", "itemids", "enabled", "updated_at")
         read_only_fields = ("updated_at",)
 
     def validate_itemids(self, value):
@@ -84,37 +76,40 @@ class InspectionTargetSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("必须是字符串数组")
         return [item.strip() for item in value if item.strip()]
 
+    def validate(self, attrs):
+        """主机参数必填；监控项参数与监控项 ID 缓存至少给一个，否则采集无从取数。"""
+        host_param = attrs.get("host_param", getattr(self.instance, "host_param", ""))
+        if not (host_param or "").strip():
+            raise serializers.ValidationError({"host_param": "主机参数不能为空"})
+        item_param = attrs.get("item_param", getattr(self.instance, "item_param", ""))
+        itemids = attrs.get("itemids", getattr(self.instance, "itemids", []))
+        if not (item_param or "").strip() and not (itemids or []):
+            raise serializers.ValidationError("监控项参数与监控项 ID 缓存至少填一个")
+        return attrs
+
 
 class InspectionRunSerializer(serializers.ModelSerializer):
     class Meta:
         model = InspectionRun
-        fields = ("id", "date", "status", "device_count", "interface_count", "error", "started_at", "finished_at")
+        fields = ("id", "date", "status", "target_count", "sample_count", "error", "started_at", "finished_at")
 
 
-class DeviceMetricDailySerializer(serializers.ModelSerializer):
+class InspectionSampleSerializer(serializers.ModelSerializer):
+    topic = serializers.CharField(source="target.topic", read_only=True)
+    host_param = serializers.CharField(source="target.host_param", read_only=True)
+
     class Meta:
-        model = DeviceMetricDaily
-        fields = ("id", "date", "host", "cpu_avg", "cpu_max", "memory_avg", "memory_max", "updated_at")
+        model = InspectionSample
+        fields = ("id", "target", "topic", "host_param", "date", "itemid", "clock", "value")
 
 
-class InterfaceMetricDailySerializer(serializers.ModelSerializer):
+class InspectionMetricDailySerializer(serializers.ModelSerializer):
+    topic = serializers.CharField(source="target.topic", read_only=True)
+    item_param = serializers.CharField(source="target.item_param", read_only=True)
+
     class Meta:
-        model = InterfaceMetricDaily
-        fields = (
-            "id",
-            "date",
-            "host",
-            "ifname",
-            "in_bps_avg",
-            "in_bps_max",
-            "out_bps_avg",
-            "out_bps_max",
-            "in_usage_avg",
-            "in_usage_max",
-            "out_usage_avg",
-            "out_usage_max",
-            "updated_at",
-        )
+        model = InspectionMetricDaily
+        fields = ("id", "target", "topic", "item_param", "host", "date", "avg", "max", "min", "samples")
 
 
 def _parse_date(raw: str) -> date:
@@ -132,15 +127,43 @@ def _date_filter(queryset, model, raw: str | None):
     return queryset.filter(date=latest) if latest else queryset.none()
 
 
-class DeviceMetricDailyViewSet(viewsets.ReadOnlyModelViewSet):
-    """设备 CPU / 内存日指标；支持 ``?date=`` 与 ``?host=``（模糊）。"""
+class InspectionTargetViewSet(viewsets.ModelViewSet):
+    """统一巡检目标：读开放给已认证用户，写限 operator 或超管（全局权限默认值）。"""
 
-    serializer_class = DeviceMetricDailySerializer
-    search_fields = ("host",)
-    ordering_fields = ("date", "host", "cpu_avg", "cpu_max", "memory_avg", "memory_max")
+    queryset = InspectionTarget.objects.all()
+    serializer_class = InspectionTargetSerializer
+    search_fields = ("topic", "host_param", "item_param")
+    ordering_fields = ("topic", "host_param", "item_param", "enabled", "updated_at")
+
+
+class InspectionSampleViewSet(viewsets.ReadOnlyModelViewSet):
+    """巡检历史明细（只读）：``?date=`` 缺省取最新有数据的一天，``?topic=`` / ``?host=`` 模糊。"""
+
+    serializer_class = InspectionSampleSerializer
+    ordering_fields = ("date", "target", "itemid", "clock", "value")
 
     def get_queryset(self):
-        queryset = _date_filter(DeviceMetricDaily.objects.all(), DeviceMetricDaily, self.request.query_params.get("date"))
+        queryset = _date_filter(InspectionSample.objects.select_related("target"), InspectionSample, self.request.query_params.get("date"))
+        topic = self.request.query_params.get("topic")
+        if topic:
+            queryset = queryset.filter(target__topic__icontains=topic)
+        host = self.request.query_params.get("host")
+        if host:
+            queryset = queryset.filter(target__host_param__icontains=host)
+        return queryset
+
+
+class InspectionMetricDailyViewSet(viewsets.ReadOnlyModelViewSet):
+    """巡检日统计（只读）：``?date=`` 缺省取最新有数据的一天，``?topic=`` / ``?host=`` 模糊。"""
+
+    serializer_class = InspectionMetricDailySerializer
+    ordering_fields = ("date", "target", "host", "avg", "max", "min", "samples")
+
+    def get_queryset(self):
+        queryset = _date_filter(InspectionMetricDaily.objects.select_related("target"), InspectionMetricDaily, self.request.query_params.get("date"))
+        topic = self.request.query_params.get("topic")
+        if topic:
+            queryset = queryset.filter(target__topic__icontains=topic)
         host = self.request.query_params.get("host")
         if host:
             queryset = queryset.filter(host__icontains=host)
@@ -148,37 +171,20 @@ class DeviceMetricDailyViewSet(viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=["get"])
     def summary(self, request):
-        """当天概览：设备数、CPU / 内存均值与 CPU 峰值 TOP5。"""
+        """当天概览：目标数、整体日均与峰值 TOP5。"""
         queryset = self.get_queryset()
         day = queryset.order_by("-date").values_list("date", flat=True).first()
-        rows = list(queryset.values("host", "cpu_avg", "cpu_max", "memory_avg", "memory_max"))
-        cpu_avgs = [row["cpu_avg"] for row in rows if row["cpu_avg"] is not None]
-        mem_avgs = [row["memory_avg"] for row in rows if row["memory_avg"] is not None]
-        top = sorted(rows, key=lambda row: row["cpu_max"] if row["cpu_max"] is not None else -1.0, reverse=True)[:5]
+        rows = list(queryset.values("id", "host", "target__topic", "avg", "max", "samples"))
+        avgs = [row["avg"] for row in rows if row["avg"] is not None]
+        top = sorted(rows, key=lambda row: row["max"] if row["max"] is not None else -1.0, reverse=True)[:5]
         return Response(
             {
                 "date": day.isoformat() if day else None,
-                "device_count": len(rows),
-                "cpu_avg": round(fmean(cpu_avgs), 2) if cpu_avgs else None,
-                "memory_avg": round(fmean(mem_avgs), 2) if mem_avgs else None,
-                "cpu_top": [{"name": row["host"], "cpu_max": row["cpu_max"]} for row in top],
+                "target_count": len(rows),
+                "avg": round(fmean(avgs), 2) if avgs else None,
+                "top": [{"name": row["host"], "max": row["max"]} for row in top],
             }
         )
-
-
-class InterfaceMetricDailyViewSet(viewsets.ReadOnlyModelViewSet):
-    """接口带宽日指标；支持 ``?date=`` 与 ``?host=``（模糊）。"""
-
-    serializer_class = InterfaceMetricDailySerializer
-    search_fields = ("host", "ifname")
-    ordering_fields = ("date", "host", "ifname", "in_bps_max", "out_bps_max", "in_usage_max", "out_usage_max")
-
-    def get_queryset(self):
-        queryset = _date_filter(InterfaceMetricDaily.objects.all(), InterfaceMetricDaily, self.request.query_params.get("date"))
-        host = self.request.query_params.get("host")
-        if host:
-            queryset = queryset.filter(host__icontains=host)
-        return queryset
 
 
 class InspectionRunViewSet(viewsets.ReadOnlyModelViewSet):
@@ -186,27 +192,9 @@ class InspectionRunViewSet(viewsets.ReadOnlyModelViewSet):
 
     queryset = InspectionRun.objects.all()
     serializer_class = InspectionRunSerializer
-    ordering_fields = ("date", "status", "device_count", "interface_count")
+    ordering_fields = ("date", "status", "target_count", "sample_count")
 
     def get_queryset(self):
         queryset = super().get_queryset()
         date = self.request.query_params.get("date")
         return queryset.filter(date=date) if date else queryset
-
-
-class InspectionDeviceTargetViewSet(viewsets.ModelViewSet):
-    """设备巡检对象：登录用户可读，operator / 超管可增删改。"""
-
-    queryset = InspectionDeviceTarget.objects.all()
-    serializer_class = InspectionDeviceTargetSerializer
-    search_fields = ("host",)
-    ordering_fields = ("host", "enabled", "updated_at")
-
-
-class InspectionTargetViewSet(viewsets.ModelViewSet):
-    """带宽采集目标：读开放给已认证用户，写限 operator 或超管（全局权限默认值）。"""
-
-    queryset = InspectionTarget.objects.all()
-    serializer_class = InspectionTargetSerializer
-    search_fields = ("host", "ifname")
-    ordering_fields = ("host", "ifname", "enabled", "updated_at")

@@ -17,35 +17,27 @@ export interface InspectionConfigPayload {
   window_end: string
 }
 
-/** 设备巡检对象（/api/analysis/inspection-device-targets/） */
-export interface InspectionDeviceTarget {
-  id: number
-  host: string
-  enabled: boolean
-  updated_at: string
-}
-
-/** 设备巡检对象提交体 */
-export interface InspectionDeviceTargetPayload {
-  host: string
-  enabled: boolean
-}
-
-/** 专线巡检带宽采集目标（/api/analysis/inspection-targets/） */
+/** 统一巡检目标（/api/analysis/inspection-targets/）：一行 = 主题 + 主机 + 一组监控项 */
 export interface InspectionTarget {
   id: number
-  host: string
-  ifname: string
-  /** 监控项 ID 缓存；留空时采集器按主机名 + 接口名自动搜索 */
+  topic: string
+  /** 主机参数（Zabbix 主机名等） */
+  host_param: string
+  /** 主机参数对应的 hostid 缓存；留空时采集器按参数自动解析并回写 */
+  hostid: string
+  /** 监控项参数（名称 / key 关键词） */
+  item_param: string
+  /** 监控项 ID 缓存；留空时采集器按参数自动解析并回写 */
   itemids: string[]
   enabled: boolean
   updated_at: string
 }
 
-/** 采集目标的新建 / 编辑提交体 */
+/** 巡检目标的新建 / 编辑提交体 */
 export interface InspectionTargetPayload {
-  host: string
-  ifname: string
+  topic: string
+  host_param: string
+  item_param: string
   itemids: string[]
   enabled: boolean
 }
@@ -55,47 +47,44 @@ export interface InspectionRun {
   id: number
   date: string
   status: 'success' | 'failed'
-  device_count: number
-  interface_count: number
+  target_count: number
+  sample_count: number
   error: string
   started_at: string
   finished_at: string | null
 }
 
-/** 设备 CPU / 内存日指标（/api/analysis/inspection-devices/） */
-export interface InspectionDeviceMetric {
+/** 巡检日统计（/api/analysis/inspection-metrics/）：目标一天一行 */
+export interface InspectionMetric {
   id: number
-  date: string
+  target: number
+  topic: string
+  item_param: string
   host: string
-  cpu_avg: number | null
-  cpu_max: number | null
-  memory_avg: number | null
-  memory_max: number | null
-  updated_at: string
+  date: string
+  avg: number | null
+  max: number | null
+  min: number | null
+  samples: number
 }
 
-/** 接口带宽日指标（/api/analysis/inspection-interfaces/） */
-export interface InspectionInterfaceMetric {
+/** 巡检历史明细（/api/analysis/inspection-samples/）：目标监控项的原始样本 */
+export interface InspectionSample {
   id: number
+  target: number
+  topic: string
+  host_param: string
   date: string
-  host: string
-  ifname: string
-  in_bps_avg: number | null
-  in_bps_max: number | null
-  out_bps_avg: number | null
-  out_bps_max: number | null
-  in_usage_avg: number | null
-  in_usage_max: number | null
-  out_usage_avg: number | null
-  out_usage_max: number | null
-  updated_at: string
+  itemid: string
+  /** 采样时刻（unix 秒） */
+  clock: number
+  value: number
 }
 
-/** 设备日指标概览（inspection-devices/summary/） */
-export interface InspectionDeviceSummary {
+/** 巡检日统计概览（inspection-metrics/summary/） */
+export interface InspectionSummary {
   date: string | null
-  device_count: number
-  cpu_avg: number | null
-  memory_avg: number | null
-  cpu_top: { name: string; cpu_max: number | null }[]
+  target_count: number
+  avg: number | null
+  top: { name: string; max: number | null }[]
 }

@@ -3,9 +3,6 @@ import PageLayout from '@/components/PageLayout.vue'
 import InspectionResults from './InspectionResults.vue'
 
 const router = useRouter()
-const route = useRoute()
-
-const kind = computed<'device' | 'line'>(() => (route.query.kind === 'line' ? 'line' : 'device'))
 
 const dayBefore = (offset: number) => {
   const d = new Date()
@@ -21,28 +18,18 @@ const disableFuture = (date: Date) => {
 const defaultDate = dayBefore(1)
 const historyDate = ref<string>(defaultDate)
 
-const title = computed(() => (kind.value === 'device' ? '设备巡检历史' : '专线巡检历史'))
-
-const switchKind = (v: string | number | boolean | undefined) => {
-  const kindVal = v === 'line' ? 'line' : 'device'
-  router.push({ path: '/monitor/inspection/history', query: { ...route.query, kind: kindVal } })
-}
-const goDetail = () => router.push(kind.value === 'device' ? '/monitor/inspection/device' : '/monitor/inspection/line')
+const goDetail = () => router.push('/monitor/inspection/device')
 const goOverview = () => router.push('/monitor/inspection')
 
 const reset = () => { historyDate.value = defaultDate }
 </script>
 
 <template>
-  <PageLayout :title="title">
+  <PageLayout title="巡检历史">
     <div class="history-page">
       <div class="page-head">
         <div class="head-left">
           <el-button link type="primary" @click="goOverview">← 返回巡检总览</el-button>
-          <el-radio-group :model-value="kind" @update:model-value="switchKind" size="small">
-            <el-radio-button value="device">设备巡检</el-radio-button>
-            <el-radio-button value="line">专线巡检</el-radio-button>
-          </el-radio-group>
         </div>
         <div class="head-right">
           <el-button @click="goDetail">查看今日详情</el-button>
@@ -63,7 +50,7 @@ const reset = () => { historyDate.value = defaultDate }
         <span class="tb-hint">默认昨天；历史结果仅展示采集日期当天的窗口内数据</span>
       </div>
 
-      <InspectionResults :kind="kind" :date="historyDate" />
+      <InspectionResults :date="historyDate" />
     </div>
   </PageLayout>
 </template>

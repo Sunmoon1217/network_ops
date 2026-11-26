@@ -387,12 +387,12 @@ def refresh_link_cache_task():
     return {"status": "success", **summary}
 
 
-# 巡检采集任务：采集与存储分离（采集编排见 ingest/collectors/inspection.py）
+# 巡检采集任务：采集与存储分离（统一引擎见 ingest/collectors/inspection.py）
 
 
 @shared_task(bind=True, name=settings.INSPECTION_COLLECT_TASK)
 def run_inspection_collect_stage(self, stage_id):
-    """巡检采集阶段：读 ``Task.params`` → Zabbix 采集 → 把 payload 落在阶段输出。
+    """巡检采集阶段：读 ``Task.params``（统一目标清单）→ Zabbix 采集 → 把 payload 落在阶段输出。
 
     中间产物（采集结果）落 ``Stage.output_data``，写库阶段从同一任务的采集阶段读取——
     ingest 只认阶段类型字符串，不 import analysis。采集失败也交给写库阶段落 failed 批次，
@@ -422,12 +422,11 @@ def run_inspection_collect_stage(self, stage_id):
         ensure_healthy("zabbix")
         payload = asyncio.run(
             collect(
-                params.get("date_start"),
-                params.get("date_end"),
-                params.get("targets"),
-                params.get("device_hosts"),
-                params.get("window_start"),
-                params.get("window_end"),
+                params.get("targets") or [],
+                date_start=params.get("date_start"),
+                date_end=params.get("date_end"),
+                window_start=params.get("window_start"),
+                window_end=params.get("window_end"),
             )
         )
     except Exception as exc:
@@ -438,12 +437,13 @@ def run_inspection_collect_stage(self, stage_id):
         payload = {
             "date_start": params.get("date_start") or fallback_day,
             "date_end": params.get("date_end") or fallback_day,
-            "devices": [],
-            "interfaces": [],
+            "targets": [],
+            "samples": [],
+            "stats": [],
             "run": {
                 "status": "failed",
-                "device_count": 0,
-                "interface_count": 0,
+                "target_count": 0,
+                "sample_count": 0,
                 "started_at": now.isoformat(),
                 "finished_at": now.isoformat(),
                 "error": str(exc),
@@ -453,17 +453,17 @@ def run_inspection_collect_stage(self, stage_id):
     # 两阶段架构：采集阶段只落产物，任务成败由写库阶段判定（含 payload 内部失败）
     _update_stage_status(stage_id, "success", output_data=payload)
     logger.info(
-        "巡检采集完成: %s ~ %s, devices=%d, interfaces=%d, run=%s",
+        "巡检采集完成: %s ~ %s, targets=%d, samples=%d, run=%s",
         payload["date_start"],
         payload["date_end"],
-        len(payload["devices"]),
-        len(payload["interfaces"]),
+        len(payload["targets"]),
+        len(payload["samples"]),
         payload["run"]["status"],
     )
     return {
         "date_start": payload["date_start"],
         "date_end": payload["date_end"],
         "run": payload["run"],
-        "devices": len(payload["devices"]),
-        "interfaces": len(payload["interfaces"]),
+        "targets": len(payload["targets"]),
+        "samples": len(payload["samples"]),
     }
