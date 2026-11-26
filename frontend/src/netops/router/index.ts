@@ -147,18 +147,10 @@ const router = createRouter({
         { path: 'inspection', name: 'tools-inspection-overview', component: () => import('@netops/views/tools/inspection/InspectionOverview.vue') },
         { path: 'inspection/history', name: 'tools-inspection-history', component: () => import('@netops/views/tools/inspection/InspectionHistory.vue') },
         { path: 'inspection/config', name: 'tools-inspection-config', component: () => import('@netops/views/tools/inspection/InspectionConfig.vue') },
-        {
-          path: 'inspection/device',
-          name: 'tools-inspection-device',
-          component: () => import('@netops/views/tools/inspection/index.vue'),
-          meta: { kind: 'device' },
-        },
-        {
-          path: 'inspection/line',
-          name: 'tools-inspection-line',
-          component: () => import('@netops/views/tools/inspection/index.vue'),
-          meta: { kind: 'line' },
-        },
+        { path: 'inspection/results', name: 'tools-inspection-results', component: () => import('@netops/views/tools/inspection/index.vue') },
+        // 旧设备 / 专线分离入口统一并入 results
+        { path: 'inspection/device', redirect: '/tools/inspection/results' },
+        { path: 'inspection/line', redirect: '/tools/inspection/results' },
         { path: 'rack-view', name: 'tools-rack-view', component: () => import('@netops/views/tools/rack-view.vue') },
         { path: 'subnet-calc', name: 'tools-subnet-calc', component: () => import('@netops/views/tools/subnet-calc.vue') },
         { path: 'dns-query', name: 'tools-dns-query', component: () => import('@netops/views/tools/dns-query.vue') },

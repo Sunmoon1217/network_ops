@@ -1,9 +1,10 @@
-"""巡检采集：从 Zabbix 取指定日期区间、指定每日时段的 CPU / 内存 / 接口带宽，按天聚合。
+"""Zabbix 巡检统一采集引擎：一套「解析目标 → 批量取历史 → 按天分桶」覆盖所有巡检/指标采集。
 
-设备侧只采 ``device_hosts`` 清单内主机（``None`` 表示不限），专线侧只采 ``targets``。
-只调 Zabbix、返回可 JSON 序列化的 dict，**不碰数据库、不 import analysis**；写库由
-``analysis.write_inspection`` 唯一负责。区间内按本地时区的自然日分桶，一天一行。
-方向识别与字段口径见 handbook/analysis.md「巡检」。
+目标解析规则：``hostid`` / ``itemids`` 已给则直接用，否则按 ``host_param`` /
+``item_param`` 搜索 Zabbix；解析结果随 payload 返回，由 ``analysis.write_inspection``
+回写缓存（ingest 不写库、不 import analysis）。产出两种数据：``samples`` 历史明细
+（原始样本逐条）与 ``stats`` 统计（按自然日聚合日均/峰值/最低），分表入库。
+窗口分桶与批次口径见 handbook/analysis.md「巡检」。
 """
 
 from __future__ import annotations
@@ -17,8 +18,7 @@ from typing import Any, TypedDict
 
 from django.utils import timezone
 
-from .dashboard import CPU_KEYS, DEVICE_GROUPS, MEM_KEYS
-from .zabbix import get_zapi, queries
+from .zabbix import get_zapi
 
 logger = getLogger(__name__)
 
@@ -27,21 +27,40 @@ HISTORY_BATCH = 20
 # 每天按 288 点估算的 limit 余量（多核 CPU 等会放大，给 400）
 LIMIT_PER_DAY = 400
 
-_USAGE_HINTS = ("使用率", "利用率", "utilization", "util", "usage")
-_BPS_HINTS = ("带宽", "流量", "octets", "bps", "bits", "ifin", "ifout")
-_IGNORE_HINTS = ("speed", "速率", "状态", "status")
-
-_OUT_TOKENS = ("net.if.out", "ifoutoctets", "ifhcoutoctets", ".out[", "_out[", "_out.")
-_IN_TOKENS = ("net.if.in", "ifinoctets", "ifhcinoctets", ".in[", "_in[", "_in.")
-
 
 class RunPayload(TypedDict):
     status: str
-    device_count: int
-    interface_count: int
+    target_count: int
+    sample_count: int
     started_at: str
     finished_at: str
     error: str
+
+
+class TargetResolution(TypedDict):
+    """目标解析结果：写库任务据此回写 ``hostid`` / ``itemids`` 缓存。"""
+
+    id: int
+    hostid: str
+    itemids: list[str]
+
+
+class SampleRow(TypedDict):
+    target_id: int
+    date: str
+    itemid: str
+    clock: int
+    value: float
+
+
+class StatRow(TypedDict):
+    target_id: int
+    date: str
+    host: str
+    avg: float | None
+    max: float | None
+    min: float | None
+    count: int
 
 
 class InspectionPayload(TypedDict):
@@ -49,8 +68,9 @@ class InspectionPayload(TypedDict):
 
     date_start: str
     date_end: str
-    devices: list[dict[str, Any]]
-    interfaces: list[dict[str, Any]]
+    targets: list[TargetResolution]
+    samples: list[SampleRow]
+    stats: list[StatRow]
     run: RunPayload
 
 
@@ -108,46 +128,50 @@ def _as_float(value: str | None) -> float | None:
         return None
 
 
-def _agg(values: list[float]) -> tuple[float | None, float | None]:
-    """样本 → ``(日均, 峰值)``；空样本给 ``(None, None)``，不用 0 伪装。"""
-    if not values:
-        return None, None
-    return round(fmean(values), 2), round(max(values), 2)
+async def _resolve_target(target: dict[str, Any]) -> TargetResolution | None:
+    """一个目标 → ``(hostid, itemids)``；ID 已给直接用，否则按参数搜索，解析不到返回 None。"""
+    zapi = await get_zapi()
+    hostid = str(target.get("hostid") or "").strip()
+    if not hostid:
+        hosts = await zapi.host_get(search={"name": target.get("host_param") or ""}, output=["hostid"])
+        hostid = hosts[0].hostid if hosts else ""
+
+    itemids = [str(itemid) for itemid in (target.get("itemids") or []) if str(itemid).strip()]
+    if not itemids and hostid:
+        param = (target.get("item_param") or "").strip()
+        if param:
+            # name / key_ 任一命中即收（searchByAny），覆盖中文名与 Zabbix key 两种写法
+            items = await zapi.item_get(hostids=[hostid], search={"name": param, "key_": param}, searchByAny=True)
+            itemids = [item.itemid for item in items]
+
+    if not hostid or not itemids:
+        logger.warning(
+            "巡检目标解析失败: id=%s, host_param=%s, item_param=%s, hostid=%s, items=%d",
+            target.get("id"),
+            target.get("host_param"),
+            target.get("item_param"),
+            hostid,
+            len(itemids),
+        )
+        return None
+    return TargetResolution(id=target["id"], hostid=hostid, itemids=itemids)
 
 
-def _item_kind_hint(item) -> tuple[str | None, str | None]:
-    """按 key_ 与名称判定 ``(kind, direction)``：kind ∈ bps/usage，direction ∈ in/out。"""
-    key = (item.key_ or "").lower()
-    name = item.name or ""
-    blob = f"{key} {name}".lower()
-    if any(hint in blob for hint in _IGNORE_HINTS):
-        return None, None
-    if any(hint in blob for hint in _USAGE_HINTS):
-        kind = "usage"
-    elif any(hint in blob for hint in _BPS_HINTS):
-        kind = "bps"
-    else:
-        return None, None
+async def _history_values(owner: dict[str, int], start: int, end: int, days: int) -> dict[int, dict[str, list[tuple[int, float]]]]:
+    """批量取区间历史，返回 ``{target_id: {itemid: [(clock, value)]}}``；单批失败只 warning。
 
-    direction = None
-    if any(token in key for token in _OUT_TOKENS) or "出" in name or "发送" in name:
-        direction = "out"
-    elif any(token in key for token in _IN_TOKENS) or "入" in name or "接收" in name:
-        direction = "in"
-    return kind, direction
-
-
-async def _history_values(itemids: list[str], start: int, end: int, days: int) -> dict[str, list[tuple[int, float]]]:
-    """批量取监控项区间历史，返回 ``{itemid: [(clock, value)]}``；单批失败只 warning。"""
-    if not itemids:
+    ``owner`` 是 ``itemid → target_id`` 的归属映射。
+    """
+    if not owner:
         return {}
     zapi = await get_zapi()
+    itemids = sorted(owner)
     batches = [itemids[index : index + HISTORY_BATCH] for index in range(0, len(itemids), HISTORY_BATCH)]
     results = await asyncio.gather(
         *(zapi.history_get(itemids=batch, history=0, time_from=start, time_till=end, limit=max(2000, LIMIT_PER_DAY * days)) for batch in batches),
         return_exceptions=True,
     )
-    values: dict[str, list[tuple[int, float]]] = defaultdict(list)
+    values: dict[int, dict[str, list[tuple[int, float]]]] = defaultdict(lambda: defaultdict(list))
     for batch, result in zip(batches, results, strict=True):
         if isinstance(result, BaseException):
             logger.warning("巡检历史采集失败，items=%s: %s", batch[:3], result)
@@ -160,180 +184,23 @@ async def _history_values(itemids: list[str], start: int, end: int, days: int) -
                 clock = int(row.clock)
             except (TypeError, ValueError):
                 continue
-            values[row.itemid].append((clock, value))
-    return dict(values)
-
-
-async def _device_item_meta() -> dict[str, dict[str, str]]:
-    """``{itemid: {"host", "kind"}}``：按设备组并发查 CPU / 内存监控项。"""
-    groups = list(DEVICE_GROUPS.items())
-    results = await asyncio.gather(
-        *(
-            asyncio.gather(
-                queries.items(group=group, key_=CPU_KEYS),
-                queries.items(group=group, key_=MEM_KEYS),
-                return_exceptions=True,
-            )
-            for _, group in groups
-        ),
-        return_exceptions=True,
-    )
-    meta: dict[str, dict[str, str]] = {}
-    for (_slug, group), pair in zip(groups, results, strict=True):
-        if isinstance(pair, BaseException):
-            logger.warning("巡检设备组监控项查询失败: %s, err=%s", group, pair)
-            continue
-        for kind, batch in zip(("cpu", "mem"), pair, strict=True):
-            if isinstance(batch, BaseException):
-                logger.warning("巡检 %s 监控项查询失败: %s, err=%s", kind, group, batch)
-                continue
-            for item in batch:
-                host = (item.hosts[0].name or item.hosts[0].host) if item.hosts else None
-                if host:
-                    meta[item.itemid] = {"host": host, "kind": kind}
-    return meta
-
-
-async def _collect_devices(
-    days: set[date],
-    start: int,
-    end: int,
-    device_hosts: list[str] | None = None,
-    window: tuple[time, time] | None = None,
-) -> list[dict[str, Any]]:
-    """设备 CPU / 内存：区间样本按 (日期, 主机) 分桶后聚合。
-
-    ``device_hosts`` 为 ``None`` 时不限主机（兼容旧调用），否则只保留清单内主机；
-    空清单表示没有配置设备巡检对象，直接返回空。
-    """
-    meta = await _device_item_meta()
-    if device_hosts is not None:
-        allowed = set(device_hosts)
-        meta = {itemid: info for itemid, info in meta.items() if info["host"] in allowed}
-    if not meta:
-        return []
-    histories = await _history_values(sorted(meta), start, end, max(1, len(days)))
-    buckets: dict[tuple[date, str], dict[str, list[float]]] = defaultdict(lambda: {"cpu": [], "mem": []})
-    for itemid, samples in histories.items():
-        info = meta.get(itemid)
-        if info is None:
-            continue
-        for clock, value in samples:
-            moment = _local_time(clock)
-            if moment.date() in days and _in_window(moment, window):
-                buckets[(moment.date(), info["host"])][info["kind"]].append(value)
-
-    rows: list[dict[str, Any]] = []
-    for (day, host), data in sorted(buckets.items()):
-        cpu_avg, cpu_max = _agg(data["cpu"])
-        mem_avg, mem_max = _agg(data["mem"])
-        if cpu_avg is None and mem_avg is None:
-            continue
-        rows.append(
-            {
-                "date": day.isoformat(),
-                "host": host,
-                "cpu_avg": cpu_avg,
-                "cpu_max": cpu_max,
-                "memory_avg": mem_avg,
-                "memory_max": mem_max,
-                "payload": {"cpu_samples": len(data["cpu"]), "mem_samples": len(data["mem"])},
-            }
-        )
-    return rows
-
-
-async def _target_items(target: dict[str, Any]) -> list[Any]:
-    """一个接口目标的带宽类监控项：给了 itemids 按 ID 查，否则按主机 + 接口名搜。"""
-    zapi = await get_zapi()
-    if target.get("itemids"):
-        return await zapi.item_get(itemids=target["itemids"])
-    hosts = await zapi.host_get(search={"name": target["host"]}, output=["hostid"])
-    if not hosts:
-        return []
-    return await zapi.item_get(hostids=[hosts[0].hostid], search={"name": target["ifname"]})
-
-
-async def _interface_item_meta(targets: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """``{itemid: {"host","ifname","kind","direction"}}``；单目标失败只 warning。"""
-    results = await asyncio.gather(*(_target_items(target) for target in targets), return_exceptions=True)
-    meta: dict[str, dict[str, Any]] = {}
-    for target, result in zip(targets, results, strict=True):
-        if isinstance(result, BaseException):
-            logger.warning("巡检接口监控项查询失败: %s@%s, err=%s", target["host"], target["ifname"], result)
-            continue
-        for item in result:
-            kind, direction = _item_kind_hint(item)
-            if kind is None:
-                continue
-            meta[item.itemid] = {
-                "host": target["host"],
-                "ifname": target["ifname"],
-                "kind": kind,
-                "direction": direction,
-                "name": item.name or item.itemid,
-            }
-    return meta
-
-
-async def _collect_interfaces(
-    days: set[date],
-    start: int,
-    end: int,
-    targets: list[dict[str, Any]],
-    window: tuple[time, time] | None = None,
-) -> list[dict[str, Any]]:
-    """接口带宽：入/出方向各聚合 bps 与使用率的日均、峰值。"""
-    if not targets:
-        return []
-    meta = await _interface_item_meta(targets)
-    if not meta:
-        return []
-    histories = await _history_values(sorted(meta), start, end, max(1, len(days)))
-    buckets: dict[tuple[date, str, str], dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
-    for itemid, samples in histories.items():
-        info = meta.get(itemid)
-        if info is None or info["direction"] is None:
-            continue
-        key = f"{info['direction']}_{info['kind']}"
-        for clock, value in samples:
-            moment = _local_time(clock)
-            if moment.date() in days and _in_window(moment, window):
-                buckets[(moment.date(), info["host"], info["ifname"])][key].append(value)
-
-    rows: list[dict[str, Any]] = []
-    for (day, host, ifname), data in sorted(buckets.items()):
-        row: dict[str, Any] = {"date": day.isoformat(), "host": host, "ifname": ifname}
-        for key in ("in_bps", "out_bps", "in_usage", "out_usage"):
-            avg, peak = _agg(data.get(key, []))
-            row[f"{key}_avg"] = avg
-            row[f"{key}_max"] = peak
-        if all(row[f"{key}_{suffix}"] is None for key in ("in_bps", "out_bps", "in_usage", "out_usage") for suffix in ("avg", "max")):
-            continue
-        row["payload"] = {
-            "items": [
-                {"itemid": itemid, "name": info["name"], "kind": info["kind"], "direction": info["direction"]}
-                for itemid, info in meta.items()
-                if info["host"] == host and info["ifname"] == ifname
-            ]
-        }
-        rows.append(row)
-    return rows
+            target_id = owner.get(row.itemid)
+            if target_id is not None:
+                values[target_id][row.itemid].append((clock, value))
+    return values
 
 
 async def collect(
+    targets: list[dict[str, Any]],
     date_start: str | None = None,
     date_end: str | None = None,
-    targets: list[dict[str, Any]] | None = None,
-    device_hosts: list[str] | None = None,
     window_start: str | None = None,
     window_end: str | None = None,
 ) -> InspectionPayload:
-    """采集区间内的巡检指标 → 纯 dict；日期缺省为「昨天」。
+    """统一采集入口：解析目标 → 区间历史 → 按天分桶产 samples + stats；日期缺省为「昨天」。
 
     ``window_start`` / ``window_end`` 为每天采集时段（``HH:MM[:SS]``），缺省整天；
-    ``device_hosts`` 限定设备巡检对象，``None`` 表示不限（兼容旧调用）。
-    单组 / 单接口失败只 warning 并跳过，全部失败的异常交给调用方记批次 ``failed``。
+    单目标 / 单批失败只 warning 并跳过，整体异常交给调用方记批次 ``failed``。
     """
     started = timezone.now()
     today = timezone.localdate()
@@ -346,31 +213,60 @@ async def collect(
     window = _parse_window(window_start, window_end)
     start, end = _bounds(start_day, end_day, window)
 
-    devices, interfaces = await asyncio.gather(
-        _collect_devices(days, start, end, device_hosts, window),
-        _collect_interfaces(days, start, end, targets or [], window),
-        return_exceptions=True,
-    )
-    error = ""
-    if isinstance(devices, BaseException):
-        logger.warning("巡检设备指标采集失败: %s", devices)
-        error = f"设备指标: {devices}"
-        devices = []
-    if isinstance(interfaces, BaseException):
-        logger.warning("巡检接口指标采集失败: %s", interfaces)
-        error = f"{error}; 接口指标: {interfaces}".strip("; ")
-        interfaces = []
+    resolutions: list[TargetResolution] = []
+    errors: list[str] = []
+    results = await asyncio.gather(*(_resolve_target(target) for target in targets), return_exceptions=True)
+    for target, result in zip(targets, results, strict=True):
+        if isinstance(result, BaseException):
+            logger.warning("巡检目标解析异常: id=%s: %s", target.get("id"), result)
+            errors.append(f"目标 {target.get('id')}: {result}")
+        elif result is not None:
+            resolutions.append(result)
+        else:
+            # 解析不到 hostid / itemids 的目标无法取数，计入批次错误让人看见
+            errors.append(f"目标 {target.get('id')}: 解析失败（host_param={target.get('host_param')}）")
 
+    owner = {itemid: row["id"] for row in resolutions for itemid in row["itemids"]}
+    histories = await _history_values(owner, start, end, max(1, len(days)))
+
+    samples: list[SampleRow] = []
+    buckets: dict[tuple[int, date], list[float]] = defaultdict(list)
+    for target_id, per_item in histories.items():
+        for itemid, points in per_item.items():
+            for clock, value in points:
+                moment = _local_time(clock)
+                if moment.date() not in days or not _in_window(moment, window):
+                    continue
+                samples.append(SampleRow(target_id=target_id, date=moment.date().isoformat(), itemid=itemid, clock=clock, value=value))
+                buckets[(target_id, moment.date())].append(value)
+
+    stats: list[StatRow] = []
+    host_of = {target.get("id"): target.get("host_param") or "" for target in targets}
+    for (target_id, day), values in sorted(buckets.items()):
+        stats.append(
+            StatRow(
+                target_id=target_id,
+                date=day.isoformat(),
+                host=host_of.get(target_id, ""),
+                avg=round(fmean(values), 2),
+                max=round(max(values), 2),
+                min=round(min(values), 2),
+                count=len(values),
+            )
+        )
+
+    error = "; ".join(errors)
     finished = timezone.now()
     return {
         "date_start": start_day.isoformat(),
         "date_end": end_day.isoformat(),
-        "devices": devices,
-        "interfaces": interfaces,
+        "targets": resolutions,
+        "samples": samples,
+        "stats": stats,
         "run": {
             "status": "failed" if error else "success",
-            "device_count": len(devices),
-            "interface_count": len(interfaces),
+            "target_count": len(resolutions),
+            "sample_count": len(samples),
             "started_at": started.isoformat(),
             "finished_at": finished.isoformat(),
             "error": error,

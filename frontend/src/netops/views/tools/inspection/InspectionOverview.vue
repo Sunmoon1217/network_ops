@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import PageLayout from '@/components/PageLayout.vue'
-import { getInspectionConfig, getInspectionDevices, getInspectionInterfaces, getInspectionRuns, getInspectionSummary } from '@/api/inspection'
-import { Monitor, Connection } from '@element-plus/icons-vue'
+import { getInspectionConfig, getInspectionRuns, getInspectionSummary } from '@/api/inspection'
 
-import type { InspectionConfig, InspectionDeviceSummary, InspectionRun } from '@/types'
+import type { InspectionConfig, InspectionRun, InspectionSummary } from '@/types'
 
 const router = useRouter()
 const config = ref<InspectionConfig | null>(null)
@@ -13,18 +12,10 @@ const today = (() => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 })()
 
-// —— 今日采集批次（每类只取一条） ——
-const deviceRun = ref<InspectionRun | null>(null)
-const lineRun = ref<InspectionRun | null>(null)
+const run = ref<InspectionRun | null>(null)
 const runLoading = ref(false)
-
-// —— 设备巡检概览 ——
-const summary = ref<InspectionDeviceSummary | null>(null)
-const deviceSummaryLoading = ref(false)
-
-// —— 专线接口数 ——
-const interfaceCount = ref(0)
-const interfaceLoading = ref(false)
+const summary = ref<InspectionSummary | null>(null)
+const summaryLoading = ref(false)
 
 const pad = (v: number) => String(v).padStart(2, '0')
 const scheduleHint = computed(() => {
@@ -35,41 +26,34 @@ const scheduleHint = computed(() => {
 
 const fmtPct = (v: number | null) => (v == null ? '—' : `${v}%`)
 const fmtTime = (v: string | null) => (v ? v.replace('T', ' ').slice(0, 19) : '—')
-
-const cardStatus = (run: InspectionRun | null | undefined) => {
-  if (!run) return { tag: 'info' as const, text: '未执行', hint: '今日尚无巡检结果' }
-  if (run.status === 'success') return { tag: 'success' as const, text: '成功', hint: `${run.device_count} 设备 / ${run.interface_count} 接口` }
-  return { tag: 'danger' as const, text: '失败', hint: run.error || '未知错误' }
+const maxTagType = (value: number | null) => {
+  if (value == null) return 'info'
+  if (value >= 80) return 'danger'
+  if (value >= 60) return 'warning'
+  return 'success'
 }
+
+const runStatus = computed(() => {
+  if (!run.value) return { tag: 'info' as const, text: '未执行' }
+  return { tag: run.value.status === 'success' ? ('success' as const) : ('danger' as const), text: run.value.status === 'success' ? '成功' : '失败' }
+})
 
 const loadAll = async () => {
   runLoading.value = true
-  deviceSummaryLoading.value = true
-  interfaceLoading.value = true
   try {
-    const runs = (await getInspectionRuns({ date: today, page_size: 10 })).data.results
-    // 一个 run 同时包含设备和专线统计（由 write_inspection 写入），但 card 分开展示
-    deviceRun.value = runs[0] ?? null
-    lineRun.value = runs[0] ?? null
+    run.value = (await getInspectionRuns({ date: today, page_size: 1 })).data.results[0] ?? null
   } catch {
-    deviceRun.value = null
-    lineRun.value = null
+    run.value = null
   } finally {
     runLoading.value = false
   }
+  summaryLoading.value = true
   try {
     summary.value = (await getInspectionSummary({ date: today })).data
   } catch {
     summary.value = null
   } finally {
-    deviceSummaryLoading.value = false
-  }
-  try {
-    interfaceCount.value = (await getInspectionInterfaces({ date: today, page_size: 1 })).data.count
-  } catch {
-    interfaceCount.value = 0
-  } finally {
-    interfaceLoading.value = false
+    summaryLoading.value = false
   }
   try {
     config.value = (await getInspectionConfig()).data
@@ -80,11 +64,8 @@ const loadAll = async () => {
 
 onMounted(loadAll)
 
-const goDetail = (kind: 'device' | 'line') =>
-  router.push(kind === 'device' ? '/tools/inspection/device' : '/tools/inspection/line')
-
-const deviceStatus = computed(() => cardStatus(deviceRun.value))
-const lineStatus = computed(() => cardStatus(lineRun.value))
+const goDetail = () => router.push('/tools/inspection/results')
+const goConfig = () => router.push('/tools/inspection/config')
 </script>
 
 <template>
@@ -96,72 +77,75 @@ const lineStatus = computed(() => cardStatus(lineRun.value))
           <span class="head-sched">{{ scheduleHint }}</span>
         </div>
         <div class="head-right">
-          <el-button type="primary" @click="router.push('/tools/inspection/config')">巡检配置</el-button>
+          <el-button @click="goDetail">查看详情</el-button>
+          <el-button type="primary" @click="goConfig">巡检配置</el-button>
         </div>
       </div>
 
       <div class="card-grid">
-        <!-- 设备巡检 -->
-        <div class="inspect-card" @click="goDetail('device')">
+        <!-- 今日批次 -->
+        <div class="inspect-card" @click="goDetail">
           <div class="card-head">
             <div class="card-title">
-              <el-icon :size="18"><Monitor /></el-icon>
-              <span>设备巡检</span>
+              <span>今日巡检批次</span>
             </div>
-            <el-tag v-if="!runLoading" :type="deviceStatus.tag" effect="light">{{ deviceStatus.text }}</el-tag>
+            <el-tag v-if="!runLoading" :type="runStatus.tag" effect="light">{{ runStatus.text }}</el-tag>
             <el-tag v-else type="info" effect="light">加载中…</el-tag>
           </div>
 
           <div class="card-metrics">
             <div class="metric">
-              <span class="metric-label">设备数</span>
-              <span class="metric-value">{{ summary?.device_count ?? 0 }}</span>
+              <span class="metric-label">目标数</span>
+              <span class="metric-value">{{ run?.target_count ?? 0 }}</span>
             </div>
             <div class="metric">
-              <span class="metric-label">CPU 日均</span>
-              <span class="metric-value">{{ fmtPct(summary?.cpu_avg ?? null) }}</span>
+              <span class="metric-label">样本条数</span>
+              <span class="metric-value">{{ run?.sample_count ?? 0 }}</span>
             </div>
             <div class="metric">
-              <span class="metric-label">内存日均</span>
-              <span class="metric-value">{{ fmtPct(summary?.memory_avg ?? null) }}</span>
+              <span class="metric-label">完成时间</span>
+              <span class="metric-value small">{{ fmtTime(run?.finished_at ?? null) }}</span>
             </div>
           </div>
 
-          <div v-if="deviceRun?.finished_at" class="card-foot">完成于 {{ fmtTime(deviceRun.finished_at) }}</div>
-          <div v-else class="card-foot muted">{{ deviceStatus.hint }}</div>
+          <div v-if="run?.error" class="card-foot danger">{{ run.error }}</div>
+          <div v-else-if="run" class="card-foot muted">巡检已落库，点击查看详情</div>
+          <div v-else class="card-foot muted">今日尚无巡检结果</div>
 
           <div class="card-action">查看详情 →</div>
         </div>
 
-        <!-- 专线巡检 -->
-        <div class="inspect-card" @click="goDetail('line')">
+        <!-- 今日概览 -->
+        <div class="inspect-card" @click="goDetail">
           <div class="card-head">
             <div class="card-title">
-              <el-icon :size="18"><Connection /></el-icon>
-              <span>专线巡检</span>
+              <span>今日概览</span>
             </div>
-            <el-tag v-if="!runLoading" :type="lineStatus.tag" effect="light">{{ lineStatus.text }}</el-tag>
-            <el-tag v-else type="info" effect="light">加载中…</el-tag>
+            <el-tag v-if="!summaryLoading && summary?.date" type="success" effect="light">{{ summary.date }}</el-tag>
+            <el-tag v-else-if="summaryLoading" type="info" effect="light">加载中…</el-tag>
           </div>
 
           <div class="card-metrics">
             <div class="metric">
-              <span class="metric-label">专线接口数</span>
-              <span class="metric-value">{{ interfaceCount }}</span>
+              <span class="metric-label">统计目标数</span>
+              <span class="metric-value">{{ summary?.target_count ?? 0 }}</span>
             </div>
             <div class="metric">
-              <span class="metric-label">采集条数</span>
-              <span class="metric-value">{{ lineRun?.interface_count ?? 0 }}</span>
+              <span class="metric-label">整体日均</span>
+              <span class="metric-value">{{ fmtPct(summary?.avg ?? null) }}</span>
             </div>
             <div class="metric">
-              <span class="metric-label">完成时间</span>
-              <span class="metric-value small">{{ fmtTime(lineRun?.finished_at ?? null) }}</span>
+              <span class="metric-label">峰值 TOP5</span>
+              <span class="metric-value small top-tags">
+                <el-tag v-for="row in summary?.top ?? []" :key="row.name" size="small" :type="maxTagType(row.max)" class="top-tag">
+                  {{ row.name }} {{ fmtPct(row.max) }}
+                </el-tag>
+                <span v-if="!summary?.top?.length">—</span>
+              </span>
             </div>
           </div>
 
-          <div v-if="!lineRun && !runLoading" class="card-foot muted">尚未有专线巡检数据</div>
-          <div v-else-if="lineRun?.error" class="card-foot danger">{{ lineRun.error }}</div>
-          <div v-else-if="lineRun?.finished_at" class="card-foot muted">巡检已落库</div>
+          <div class="card-foot muted">按统一巡检目标逐行统计日均 / 峰值 / 最低</div>
 
           <div class="card-action">查看详情 →</div>
         </div>
@@ -173,11 +157,10 @@ const lineStatus = computed(() => cardStatus(lineRun.value))
           :closable="false"
           show-icon
           :title="scheduleHint"
-          description="时间点 / 采集时段 / 巡检对象均可在右侧「巡检配置」里调整，保存后下次 tick 自动生效。"
+          description="时间点 / 采集时段 / 巡检目标（主题 + 主机参数 + 监控项参数）均可在「巡检配置」里调整，保存后下次 tick 自动生效。"
         />
       </div>
     </div>
-
   </PageLayout>
 </template>
 
@@ -211,10 +194,12 @@ const lineStatus = computed(() => cardStatus(lineRun.value))
 .card-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
 
 .card-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.metric { display: flex; flex-direction: column; gap: 2px; }
+.metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .metric-label { font-size: 12px; color: var(--el-text-color-secondary); }
 .metric-value { font-size: 20px; font-weight: 700; color: var(--el-text-color-primary); }
 .metric-value.small { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.top-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.top-tag { max-width: 100%; }
 
 .card-foot { font-size: 12px; color: var(--el-text-color-primary); }
 .card-foot.muted { color: var(--el-text-color-secondary); }

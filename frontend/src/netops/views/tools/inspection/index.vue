@@ -5,15 +5,12 @@ import { getInspectionConfig } from '@/api/inspection'
 
 import type { InspectionConfig } from '@/types'
 
-const route = useRoute()
 const router = useRouter()
-const kind = computed<'device' | 'line'>(() => (route.meta.kind === 'line' ? 'line' : 'device'))
 const config = ref<InspectionConfig | null>(null)
 
 const formatDay = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 const today = formatDay(new Date())
-const title = computed(() => (kind.value === 'device' ? '设备巡检' : '专线巡检'))
 
 const pad = (value: number) => String(value).padStart(2, '0')
 const scheduleHint = computed(() => {
@@ -23,7 +20,7 @@ const scheduleHint = computed(() => {
 })
 
 const goOverview = () => router.push('/tools/inspection')
-const goHistory = () => router.push({ path: '/tools/inspection/history', query: { kind: kind.value } })
+const goHistory = () => router.push('/tools/inspection/history')
 const goConfig = () => router.push('/tools/inspection/config')
 
 const loadConfig = async () => {
@@ -38,7 +35,7 @@ onMounted(loadConfig)
 </script>
 
 <template>
-  <PageLayout :title="title">
+  <PageLayout title="巡检详情">
     <div class="detail-page">
       <div class="detail-head">
         <div class="head-left">
@@ -52,7 +49,7 @@ onMounted(loadConfig)
         </div>
       </div>
 
-      <InspectionResults :kind="kind" :date="today" :show-stats="false" />
+      <InspectionResults :date="today" :show-stats="false" />
     </div>
   </PageLayout>
 </template>

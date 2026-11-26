@@ -298,12 +298,12 @@ def refresh_link_cache_task():
     return {"status": "success", **summary}
 
 
-# 巡检采集任务：采集与存储分离（采集编排见 ingest/collectors/inspection.py）
+# 巡检采集任务：采集与存储分离（统一引擎见 ingest/collectors/inspection.py）
 
 
 @shared_task(name=settings.INSPECTION_COLLECT_TASK)
-def collect_inspection(date_start=None, date_end=None, targets=None, device_hosts=None, window_start=None, window_end=None):
-    """巡检采集（日期缺省=昨天，可传区间补数）→ 投递给 analysis 写库任务；**本任务不写数据库**。
+def collect_inspection(targets, date_start=None, date_end=None, window_start=None, window_end=None):
+    """统一巡检采集（targets 必传，日期缺省=昨天）→ 投递给 analysis 写库任务；**本任务不写数据库**。
 
     ingest 侧只认 ``settings.INSPECTION_WRITE_TASK`` 字符串，不 import analysis。
     采集整体失败仍投递一条 failed 批次让巡检表可见新鲜度，随后上抛让 Celery 记 FAILURE。
@@ -318,7 +318,7 @@ def collect_inspection(date_start=None, date_end=None, targets=None, device_host
     failed: Exception | None = None
     payload: InspectionPayload
     try:
-        payload = asyncio.run(collect(date_start, date_end, targets, device_hosts, window_start, window_end))
+        payload = asyncio.run(collect(targets, date_start, date_end, window_start, window_end))
     except Exception as exc:
         logger.exception("巡检采集任务异常: %s ~ %s", date_start, date_end)
         failed = exc
@@ -327,12 +327,13 @@ def collect_inspection(date_start=None, date_end=None, targets=None, device_host
         payload = {
             "date_start": date_start or fallback_day,
             "date_end": date_end or fallback_day,
-            "devices": [],
-            "interfaces": [],
+            "targets": [],
+            "samples": [],
+            "stats": [],
             "run": {
                 "status": "failed",
-                "device_count": 0,
-                "interface_count": 0,
+                "target_count": 0,
+                "sample_count": 0,
                 "started_at": now.isoformat(),
                 "finished_at": now.isoformat(),
                 "error": str(exc),
@@ -344,17 +345,17 @@ def collect_inspection(date_start=None, date_end=None, targets=None, device_host
         raise failed
 
     logger.info(
-        "巡检采集已投递: %s ~ %s, devices=%d, interfaces=%d, run=%s",
+        "巡检采集已投递: %s ~ %s, targets=%d, samples=%d, run=%s",
         payload["date_start"],
         payload["date_end"],
-        len(payload["devices"]),
-        len(payload["interfaces"]),
+        len(payload["targets"]),
+        len(payload["samples"]),
         payload["run"]["status"],
     )
     return {
         "date_start": payload["date_start"],
         "date_end": payload["date_end"],
         "run": payload["run"],
-        "devices": len(payload["devices"]),
-        "interfaces": len(payload["interfaces"]),
+        "targets": len(payload["targets"]),
+        "samples": len(payload["samples"]),
     }

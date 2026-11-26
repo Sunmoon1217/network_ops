@@ -14,13 +14,12 @@ from .groups import firewall, gslb, ltm
 router = SimpleRouter()
 # 访问流（2026-09 随模型由 ingest 迁入）：只读，列表即策略展开结果
 router.register("access-flows", accessflows.AccessFlowViewSet, basename="access-flow")
-# 巡检日指标（每日任务写入）：只读，date 缺省取最新有数据的一天
-router.register("inspection-devices", inspection.DeviceMetricDailyViewSet, basename="inspection-device")
-router.register("inspection-interfaces", inspection.InterfaceMetricDailyViewSet, basename="inspection-interface")
-# 巡检批次（只读）与两类巡检对象（可写）：巡检页展示结果 / 调整采集对象
-router.register("inspection-runs", inspection.InspectionRunViewSet, basename="inspection-run")
-router.register("inspection-device-targets", inspection.InspectionDeviceTargetViewSet, basename="inspection-device-target")
+# 巡检统一目标（可写）、历史明细 / 日统计（只读，date 缺省取最新有数据的一天）
 router.register("inspection-targets", inspection.InspectionTargetViewSet, basename="inspection-target")
+router.register("inspection-samples", inspection.InspectionSampleViewSet, basename="inspection-sample")
+router.register("inspection-metrics", inspection.InspectionMetricDailyViewSet, basename="inspection-metric")
+# 巡检批次（只读）：巡检页展示结果
+router.register("inspection-runs", inspection.InspectionRunViewSet, basename="inspection-run")
 
 urlpatterns = [
     path(

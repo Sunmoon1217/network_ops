@@ -6,15 +6,11 @@ import DataPagination from '@/components/DataPagination.vue'
 import { TABLE_KEYS } from '@/constants/tableKeys'
 import { useAuthStore } from '@netops/stores/auth'
 import {
-  createInspectionDeviceTarget,
   createInspectionTarget,
-  deleteInspectionDeviceTarget,
   deleteInspectionTarget,
   getInspectionConfig,
-  getInspectionDeviceTargets,
   getInspectionTargets,
   updateInspectionConfig,
-  updateInspectionDeviceTarget,
   updateInspectionTarget,
 } from '@/api/inspection'
 
@@ -22,8 +18,6 @@ import type { InspectionConfig } from '@/types'
 
 const router = useRouter()
 const authStore = useAuthStore()
-const activeTab = ref<'device' | 'line'>('device')
-const isDevice = computed(() => activeTab.value === 'device')
 
 // ———————————————————— 调度配置 ————————————————————
 const configLoading = ref(false)
@@ -73,7 +67,7 @@ const saveSchedule = async () => {
   }
 }
 
-// ———————————————————— 巡检对象 ————————————————————
+// ———————————————————— 巡检目标 ————————————————————
 const targetSearch = ref('')
 const targets = ref<any[]>([])
 const targetLoading = ref(false)
@@ -85,7 +79,7 @@ const loadTargets = async () => {
   targetLoading.value = true
   try {
     const params = { search: targetSearch.value || undefined, page: targetPage.value, page_size: targetPageSize.value }
-    const response = isDevice.value ? await getInspectionDeviceTargets(params) : await getInspectionTargets(params)
+    const response = await getInspectionTargets(params)
     targets.value = response.data.results
     targetTotal.value = response.data.count
   } catch {
@@ -113,36 +107,23 @@ onUnmounted(() => {
   if (searchTimer) clearTimeout(searchTimer)
 })
 
-// 切换 tab 时重置并重新加载
-watch(activeTab, () => {
-  targetSearch.value = ''
-  targetPage.value = 1
-  loadTargets()
-})
-
-// 新增 / 编辑巡检对象
+// 新增 / 编辑巡检目标
 const targetDialog = ref(false)
 const targetSubmitting = ref(false)
 const targetFormRef = ref()
 const editingTargetId = ref(0)
-const targetForm = reactive({ host: '', ifname: '', itemidsText: '', enabled: true })
-const targetDialogTitle = computed(() => {
-  const name = isDevice.value ? '设备巡检对象' : '专线巡检对象'
-  return editingTargetId.value ? `编辑${name}` : `新增${name}`
-})
-const targetRules = computed(() =>
-  isDevice.value
-    ? { host: [{ required: true, message: '请输入 Zabbix 主机名', trigger: 'blur' }] }
-    : {
-        host: [{ required: true, message: '请输入 Zabbix 主机名', trigger: 'blur' }],
-        ifname: [{ required: true, message: '请输入接口名', trigger: 'blur' }],
-      },
-)
+const targetForm = reactive({ topic: '', host_param: '', item_param: '', itemidsText: '', enabled: true })
+const targetDialogTitle = computed(() => (editingTargetId.value ? '编辑巡检目标' : '新增巡检目标'))
+const targetRules = {
+  topic: [{ required: true, message: '请输入巡检主题', trigger: 'blur' }],
+  host_param: [{ required: true, message: '请输入主机参数（Zabbix 主机名）', trigger: 'blur' }],
+}
 
 const openTargetCreate = () => {
   editingTargetId.value = 0
-  targetForm.host = ''
-  targetForm.ifname = ''
+  targetForm.topic = ''
+  targetForm.host_param = ''
+  targetForm.item_param = ''
   targetForm.itemidsText = ''
   targetForm.enabled = true
   targetDialog.value = true
@@ -151,8 +132,9 @@ const openTargetCreate = () => {
 
 const openTargetEdit = (row: any) => {
   editingTargetId.value = row.id
-  targetForm.host = row.host
-  targetForm.ifname = row.ifname ?? ''
+  targetForm.topic = row.topic
+  targetForm.host_param = row.host_param
+  targetForm.item_param = row.item_param ?? ''
   targetForm.itemidsText = (row.itemids ?? []).join(', ')
   targetForm.enabled = row.enabled
   targetDialog.value = true
@@ -167,25 +149,17 @@ const submitTarget = async () => {
   }
   targetSubmitting.value = true
   try {
-    if (isDevice.value) {
-      const payload = { host: targetForm.host.trim(), enabled: targetForm.enabled }
-      if (editingTargetId.value) {
-        await updateInspectionDeviceTarget(editingTargetId.value, payload)
-      } else {
-        await createInspectionDeviceTarget(payload)
-      }
+    const payload = {
+      topic: targetForm.topic.trim(),
+      host_param: targetForm.host_param.trim(),
+      item_param: targetForm.item_param.trim(),
+      itemids: targetForm.itemidsText.split(/[\s,，]+/).filter(Boolean),
+      enabled: targetForm.enabled,
+    }
+    if (editingTargetId.value) {
+      await updateInspectionTarget(editingTargetId.value, payload)
     } else {
-      const payload = {
-        host: targetForm.host.trim(),
-        ifname: targetForm.ifname.trim(),
-        itemids: targetForm.itemidsText.split(/[\s,，]+/).filter(Boolean),
-        enabled: targetForm.enabled,
-      }
-      if (editingTargetId.value) {
-        await updateInspectionTarget(editingTargetId.value, payload)
-      } else {
-        await createInspectionTarget(payload)
-      }
+      await createInspectionTarget(payload)
     }
     ElMessage.success('已保存')
     targetDialog.value = false
@@ -200,11 +174,7 @@ const submitTarget = async () => {
 
 const toggleTarget = async (row: any) => {
   try {
-    if (isDevice.value) {
-      await updateInspectionDeviceTarget(row.id, { enabled: row.enabled })
-    } else {
-      await updateInspectionTarget(row.id, { enabled: row.enabled })
-    }
+    await updateInspectionTarget(row.id, { enabled: row.enabled })
   } catch {
     row.enabled = !row.enabled
     ElMessage.error('切换启用状态失败')
@@ -212,18 +182,13 @@ const toggleTarget = async (row: any) => {
 }
 
 const removeTarget = async (row: any) => {
-  const label = isDevice.value ? row.host : `${row.host}@${row.ifname}`
   try {
-    await ElMessageBox.confirm(`确认删除巡检对象 ${label}？`, '提示', { type: 'warning' })
+    await ElMessageBox.confirm(`确认删除巡检目标「${row.topic}: ${row.host_param}」？`, '提示', { type: 'warning' })
   } catch {
     return
   }
   try {
-    if (isDevice.value) {
-      await deleteInspectionDeviceTarget(row.id)
-    } else {
-      await deleteInspectionTarget(row.id)
-    }
+    await deleteInspectionTarget(row.id)
     ElMessage.success('已删除')
     loadTargets()
   } catch {
@@ -255,7 +220,7 @@ const goOverview = () => router.push('/tools/inspection')
           type="info"
           :closable="false"
           show-icon
-          title="时间设置对设备巡检与专线巡检共同生效"
+          title="时间设置对所有巡检目标共同生效"
           description="每到巡检时间点，采集当天「巡检时间范围」内的数据；修改后当日未执行前立即生效。"
           class="card-tip"
         />
@@ -297,68 +262,33 @@ const goOverview = () => router.push('/tools/inspection')
         </el-form>
       </div>
 
-      <!-- 巡检对象 -->
+      <!-- 巡检目标 -->
       <div class="card card-flex">
         <div class="card-head">
-          <h4 class="card-title">巡检对象</h4>
-          <el-tabs v-model="activeTab" class="kind-tabs">
-            <el-tab-pane label="设备巡检对象" name="device" />
-            <el-tab-pane label="专线巡检对象" name="line" />
-          </el-tabs>
+          <h4 class="card-title">巡检目标</h4>
+          <span class="muted">hostid / 监控项 ID 缓存留空时，采集器按参数自动解析并回写</span>
         </div>
 
         <div class="target-toolbar">
-          <el-input
-            v-model="targetSearch"
-            :placeholder="isDevice ? '搜索主机名' : '搜索主机名 / 接口名'"
-            clearable
-            style="width: 220px"
-            size="small"
-          />
-          <el-button v-if="authStore.canWrite" type="primary" size="small" @click="openTargetCreate">新增对象</el-button>
+          <el-input v-model="targetSearch" placeholder="搜索主题 / 主机参数 / 监控项参数" clearable style="width: 240px" size="small" />
+          <el-button v-if="authStore.canWrite" type="primary" size="small" @click="openTargetCreate">新增目标</el-button>
         </div>
 
         <div class="target-table">
-          <DataTable
-            v-if="isDevice"
-            :table-key="TABLE_KEYS.inspectionDeviceTargets"
-            :data="targets"
-            :loading="targetLoading"
-            height="100%"
-            size="small"
-          >
-            <DataColumn prop="host" label="Zabbix 主机名" min-width="220" show-overflow-tooltip />
-            <DataColumn prop="enabled" label="启用" width="80" align="center">
+          <DataTable :table-key="TABLE_KEYS.inspectionTargets" :data="targets" :loading="targetLoading" height="100%" size="small">
+            <DataColumn prop="topic" label="巡检主题" min-width="130" show-overflow-tooltip />
+            <DataColumn prop="host_param" label="主机参数" min-width="160" show-overflow-tooltip />
+            <DataColumn prop="hostid" label="主机 ID" width="120" show-overflow-tooltip>
               <template #default="{ row }">
-                <el-switch v-if="authStore.canWrite" v-model="row.enabled" size="small" @change="toggleTarget(row)" />
-                <el-tag v-else :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '是' : '否' }}</el-tag>
+                <span v-if="row.hostid" class="mono">{{ row.hostid }}</span>
+                <el-tag v-else size="small" type="info">未解析</el-tag>
               </template>
             </DataColumn>
-            <DataColumn prop="updated_at" label="更新时间" width="170">
-              <template #default="{ row }">{{ fmtTime(row.updated_at) }}</template>
-            </DataColumn>
-            <DataColumn v-if="authStore.canWrite" label="操作" width="110" align="center">
-              <template #default="{ row }">
-                <el-button size="small" link type="primary" @click="openTargetEdit(row)">编辑</el-button>
-                <el-button size="small" link type="danger" @click="removeTarget(row)">删除</el-button>
-              </template>
-            </DataColumn>
-          </DataTable>
-
-          <DataTable
-            v-else
-            :table-key="TABLE_KEYS.inspectionTargets"
-            :data="targets"
-            :loading="targetLoading"
-            height="100%"
-            size="small"
-          >
-            <DataColumn prop="host" label="Zabbix 主机名" min-width="170" show-overflow-tooltip />
-            <DataColumn prop="ifname" label="接口名" min-width="130" show-overflow-tooltip />
-            <DataColumn prop="itemids" label="监控项 ID" min-width="160" show-overflow-tooltip>
+            <DataColumn prop="item_param" label="监控项参数" min-width="140" show-overflow-tooltip />
+            <DataColumn prop="itemids" label="监控项 ID" min-width="150" show-overflow-tooltip>
               <template #default="{ row }">
                 <span v-if="row.itemids.length" class="mono">{{ row.itemids.join(', ') }}</span>
-                <el-tag v-else size="small" type="info">按名称自动搜索</el-tag>
+                <el-tag v-else size="small" type="info">按参数自动解析</el-tag>
               </template>
             </DataColumn>
             <DataColumn prop="enabled" label="启用" width="80" align="center">
@@ -381,20 +311,23 @@ const goOverview = () => router.push('/tools/inspection')
         <DataPagination v-model:page="targetPage" v-model:page-size="targetPageSize" :total="targetTotal" @change="loadTargets" />
       </div>
 
-      <el-dialog v-model="targetDialog" :title="targetDialogTitle" width="480px" append-to-body>
+      <el-dialog v-model="targetDialog" :title="targetDialogTitle" width="500px" append-to-body>
         <el-form ref="targetFormRef" :model="targetForm" :rules="targetRules" label-width="110px">
-          <el-form-item label="Zabbix 主机名" prop="host">
-            <el-input v-model="targetForm.host" placeholder="与 Zabbix 主机显示名一致" />
+          <el-form-item label="巡检主题" prop="topic">
+            <el-input v-model="targetForm.topic" placeholder="如 设备巡检 / 专线巡检" />
           </el-form-item>
-          <el-form-item v-if="!isDevice" label="接口名" prop="ifname">
-            <el-input v-model="targetForm.ifname" placeholder="如 GE1/0/1" />
+          <el-form-item label="主机参数" prop="host_param">
+            <el-input v-model="targetForm.host_param" placeholder="Zabbix 主机名；也可直接填 hostid 由后端缓存" />
           </el-form-item>
-          <el-form-item v-if="!isDevice" label="监控项 ID">
+          <el-form-item label="监控项参数">
+            <el-input v-model="targetForm.item_param" placeholder="监控项名称 / key 关键词，如 cpu / 带宽使用率" />
+          </el-form-item>
+          <el-form-item label="监控项 ID">
             <el-input
               v-model="targetForm.itemidsText"
               type="textarea"
               :rows="2"
-              placeholder="可留空；留空时按主机名 + 接口名自动搜索带宽监控项"
+              placeholder="可留空；监控项参数与 ID 至少填一个，ID 留空时按参数自动解析"
             />
           </el-form-item>
           <el-form-item label="启用">
@@ -426,8 +359,6 @@ const goOverview = () => router.push('/tools/inspection')
 .range-sep { color: var(--el-text-color-secondary); font-size: 12px; }
 .form-row { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
 .muted { color: var(--el-text-color-secondary); font-size: 12px; }
-
-.kind-tabs :deep(.el-tabs__header) { margin: 0; }
 
 .target-toolbar { display: flex; align-items: center; gap: 8px; margin: 12px 0 10px; flex-shrink: 0; }
 .target-table { flex: 1; min-height: 280px; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }

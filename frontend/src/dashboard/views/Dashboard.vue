@@ -103,15 +103,12 @@ const fetchSummary = async () => {
 
     const inspect = (metricRow(inspectionRows, 'inspection', 'device', 'list')?.list_value ??
       []) as InspectItem[]
-    const cpuMax = inspect.length
-      ? Math.max(...inspect.map((item) => toNumber(item.cpu_max) ?? 0))
+    const maxPeak = inspect.length
+      ? Math.max(...inspect.map((item) => toNumber(item.max) ?? 0))
       : null
-    const memMax = inspect.length
-      ? Math.max(...inspect.map((item) => toNumber(item.memory_max) ?? 0))
-      : null
-    setCard('今日巡检设备', {
+    setCard('今日巡检目标', {
       value: inspect.length ? String(inspect.length) : EMPTY,
-      detail: cpuMax === null ? '巡检采集未写入' : `CPU 峰值 ${cpuMax}% · 内存峰值 ${memMax}%`,
+      detail: maxPeak === null ? '巡检采集未写入' : `全局峰值 ${maxPeak}%`,
     })
 
     const itsm = metricRow(statusbar, 'statusbar', 'itsmtask', 'count')?.list_value?.[0]

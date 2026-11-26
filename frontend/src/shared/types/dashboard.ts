@@ -67,13 +67,12 @@ export interface DeviceTopItem {
   value: number | null
 }
 
-/** inspection/device/list 的巡检设备行。 */
+/** inspection/device/list 的巡检统计行（统一巡检目标泛化后：主机 + 日均/峰值/样本数）。 */
 export interface InspectItem {
   name: string
-  cpu_avg: number
-  cpu_max: number
-  memory_avg: number
-  memory_max: number
+  avg: number | null
+  max: number | null
+  count: number
 }
 
 /** itsmtask/case/<case_no> 的原始工单行（外部接口原字段透传）。 */
