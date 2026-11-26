@@ -8,14 +8,10 @@
 import os
 from pathlib import Path
 
-import pymysql
 from celery.schedules import crontab
 from dotenv import load_dotenv
 
 from .defaults import ENV_DEFAULTS
-
-pymysql.install_as_MySQLdb()
-
 
 BASE_DIR = Path(__file__).parent.parent.parent.resolve()
 ENVS_DIR = BASE_DIR / "envs"
@@ -25,6 +21,12 @@ if os.environ.get("NETOPS_SKIP_DOTENV") != "1":
     load_dotenv(ENVS_DIR / "common.env")
     if os.environ.get("DJANGO_ENV", "dev") != "container":
         load_dotenv(ENVS_DIR / "host.env")
+
+# pymysql 是 mysql 可选项（pyproject 的 mysql extra），默认 PG 引擎用不到，按 DB_ENGINE 按需导入
+if os.environ.get("DB_ENGINE", "postgresql").strip().lower() == "mysql":
+    import pymysql
+
+    pymysql.install_as_MySQLdb()
 
 # 环境默认值：只在代码里定义、按 DJANGO_ENV 选一套；必须在 load_dotenv 之后读。
 _ENV_NAME = os.environ.get("DJANGO_ENV", "dev")
