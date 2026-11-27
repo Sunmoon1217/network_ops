@@ -15,7 +15,7 @@ from .ci import (
     VirtualMachine,
     _CIExtension,
 )
-from .cloud import AliyunVPC, AliyunVSwitch
+from .cloud import AliyunVPC, AliyunVRouterTable, AliyunVSwitch
 from .network import (
     Cabinet,
     DataCenter,
@@ -57,6 +57,7 @@ __all__ = [
     "VirtualMachine",
     "_CIExtension",
     "AliyunVPC",
+    "AliyunVRouterTable",
     "AliyunVSwitch",
     "Cabinet",
     "DataCenter",

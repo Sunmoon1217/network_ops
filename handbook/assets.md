@@ -240,33 +240,45 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 
 ## 云资源缓存（`models/cloud.py`）
 
-阿里云 VPC / VSwitch 的本地副本（`AliyunVPC` / `AliyunVSwitch`，2026-11-25 自原
-`apps/cloud` 迁入）。云 API 有配额与延迟，分析 / 展示链路直接打云 API 既慢又容易限流；
-缓存表让「读」变成纯本地查询，拉取变成显式的同步动作。
+阿里云 VPC / VSwitch / 路由表的本地副本（`AliyunVPC` / `AliyunVSwitch` /
+`AliyunVRouterTable`，2026-11-25 起分批迁入）。云 API 有配额与延迟，分析 / 展示链路
+直接打云 API 既慢又容易限流；缓存表让「读」变成纯本地查询，拉取变成显式的同步动作。
 
 - **外部事实的副本**：可整表重建、**不挂源表外键**——与人工维护的台账区别对待。
-- **为什么在 assets**：VPC ⊃ VSwitch ⊃ ECS 与 IPAM / 软资产是同一张资产图上的节点，
+- **为什么在 assets**：VPC ⊃ VSwitch ⊃ 路由表 ⊃ ECS 与 IPAM / 软资产是同一张资产图上的节点，
   同域才能与 `ConfigurationItem` 做跨类型关联。
 - **写入权归 assets**（见 `design/layering.md`「跨域写入」）。
+- **路由表**：`AliyunVRouterTable` 一张表装系统 / 自定义路由表，条目内嵌在 `routes` JSON
+  （目标网段、条目类型、下一跳类型 / ID / 地址、状态），与 `AliyunVSwitch.route_table` 同一取舍。
+  命令 `python manage.py sync_aliyun_vpc [--account] [--prune] [--dry-run]`。
 - 阿里云通道在 `core/integrations/aliyun/`，见 [`integrations.md`](integrations.md)「阿里云通道」。
 - **负载均衡不在这一组**：实例 / 监听 / 服务器组 / 后端是配置行，归 configs，见下节。
 
 ## 云平台 SLB（`configs/models/cloud_lb.py`）
 
-云负载均衡按本地 SLB 的结构建模，四张表逐层从属：
+云负载均衡按本地 SLB 的结构建模，六张表：
 
 | 表 | 对应本地模型 | 关键字段 |
 |---|---|---|
 | `AliyunLoadBalancer` | `Device`（云侧的「设备」，但**没有** `Device` 行） | 实例 ID、服务地址、VPC / 交换机、地域、状态 |
-| `AliyunLbListener` | `LtmVirtualServer` | 前端端口 + 协议（唯一）、调度、健康检查、证书、关联服务器组 |
+| `AliyunLbListener` | `LtmVirtualServer` | 前端端口 + 协议（唯一）、状态、后端端口、关联服务器组（含冗余 `server_group_name`） |
+| `AliyunProtocol` | `LtmProfile` | 1:1 监听：调度、健康检查、会话保持 / Cookie、各类超时、Gzip / XForwardedFor / HTTP2、TLS 策略 / 证书 / ACL 绑定 |
+| `AliyunProfile` | `LtmProfile`（对象本身） | `profile_type`：`tls_cipher` / `acl` / `server_certificate` + `payload` JSON |
 | `AliyunLbServerGroup` | `LtmPool` | 组 ID（全局唯一）、`group_type`：`vserver` / `master_slave` |
 | `AliyunLbBackendServer` | `LtmPoolMember` | 后端 ID / 地址 / 端口、权重、`is_backup`（主备组的备机） |
 
 几条约定：
 
 - **不继承 `ConfigBase`**：`ConfigBase.device` 指向 `assets.Device`，云负载均衡没有设备行。
-  代价是 `purge_configs` 按 `ConfigBase.__subclasses__()` 枚举时不会清这四张表——它们靠
+  代价是 `purge_configs` 按 `ConfigBase.__subclasses__()` 枚举时不会清这些表——它们靠
   `--prune` 同步清理（契约测试锁住「不继承」）。
+- **监听拆成「身份 + 协议参数」两张表**：阿里云没有独立的「协议」资源，协议是监听的属性；
+  `AliyunLbListener` 只存身份与关联，其余参数进 1:1 的 `AliyunProtocol`。这样「所有 HTTPS
+  监听用了哪个 TLS 策略」这类查询不必扫监听表，也不会让监听表无限加列。
+- **`AliyunProfile` 是修饰对象，不是「阿里云的 Profile 资源」**：阿里云没有该资源，
+  它对应本地 `LtmProfile` 的**角色**（可复用、被监听引用的修饰物）。阿里云侧的三种实现是
+  TLS 加密策略 / 访问控制列表 / 服务器证书，用 `profile_type` 区分、`payload` 装各自内容。
+  `load_balancer` 可空：TLS 策略与证书可跨实例复用，按 `profile_id` 做自然键去重。
 - **监听冗余 `server_group_name`**：列表页要展示组名，不冗余就变成逐行查组表。
 - **主备服务器组**：阿里云与普通组是两个接口（`DescribeMasterSlaveServerGroups` vs
   `DescribeVServerGroups`），采集侧合并、`group_type` 区分；主 / 备靠 `is_backup`。
@@ -279,7 +291,8 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
   `LtmVirtualServer` 在同一套归并里合并；`LoadBalancerService.cloud_instances` 记云实例 ID，
   `devices` 只记本地设备主机名（两个字段分开，避免把云实例当设备展示）。
 - **只读接口**：`/api/configs/aliyun-load-balancers/`、`aliyun-lb-listeners/`、
-  `aliyun-lb-server-groups/`、`aliyun-lb-backend-servers/`（写入只由同步命令负责）。
+  `aliyun-protocols/`、`aliyun-profiles/`、`aliyun-lb-server-groups/`、
+  `aliyun-lb-backend-servers/`（写入只由同步命令负责）。
 
 ## API 视图（`api/views.py`）
 

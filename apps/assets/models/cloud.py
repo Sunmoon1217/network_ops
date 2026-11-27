@@ -70,3 +70,35 @@ class AliyunVSwitch(models.Model):
 
     def __str__(self):
         return f"{self.vswitch_name} ({self.vswitch_id})"
+
+
+class AliyunVRouterTable(models.Model):
+    """阿里云 VPC 路由表：系统路由表与自定义路由表。
+
+    路由条目内嵌在 routes JSON 里：它们是路由表的从属明细，目前没有跨表查询需求，
+    与 AliyunVSwitch.route_table 同一取舍；真需要按条目检索时再抽子表。
+    """
+
+    route_table_id = models.CharField(max_length=64, unique=True, verbose_name="路由表 ID")
+    route_table_name = models.CharField(max_length=128, blank=True, null=True, verbose_name="名称")
+    vrouter_id = models.CharField(max_length=64, blank=True, null=True, verbose_name="所属 VRouter")
+    vpc_id = models.CharField(max_length=64, blank=True, null=True, verbose_name="所属 VPC")
+    #: 阿里云的 RouteTableType：System / Custom
+    route_table_type = models.CharField(max_length=16, blank=True, null=True, verbose_name="路由表类型")
+    description = models.TextField(blank=True, null=True, verbose_name="描述")
+    resource_group_id = models.CharField(max_length=64, blank=True, null=True, verbose_name="资源组")
+    creation_time = models.DateTimeField(blank=True, null=True, verbose_name="创建时间")
+
+    routes = models.JSONField(blank=True, null=True, verbose_name="路由条目")
+    vswitch_ids = models.JSONField(blank=True, null=True, verbose_name="绑定的交换机 ID")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "阿里云路由表"
+        verbose_name_plural = verbose_name
+        ordering = ("vpc_id", "route_table_id")
+
+    def __str__(self):
+        return f"{self.route_table_name or self.route_table_id}"

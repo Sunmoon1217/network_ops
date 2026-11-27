@@ -19,7 +19,7 @@ def _instance(load_balancer_id: str = "lb-xxxx", address: str = "1.2.3.4") -> di
         "vpc_id": "vpc-1",
         "region_id": "cn-hangzhou",
         "listeners": [
-            {"port": "443", "protocol": "HTTPS", "status": "running", "server_group_id": "rsp-1"},
+            {"port": "443", "protocol": "HTTPS", "status": "running", "server_group_id": "rsp-1", "tls_cipher_policy_id": "tls-1", "certificate_id": "cert-1"},
             {"port": "80", "protocol": "TCP", "status": "running", "server_group_id": "rsp-ms-1"},
         ],
         "server_groups": [
@@ -38,6 +38,9 @@ def _instance(load_balancer_id: str = "lb-xxxx", address: str = "1.2.3.4") -> di
                     {"server_id": "i-3", "address": "10.0.0.3", "port": "8080", "weight": 100, "is_backup": True},
                 ],
             },
+        ],
+        "profiles": [
+            {"profile_id": "tls-1", "name": "tls-policy", "profile_type": "tls_cipher", "payload": {"tls_versions": ["TLSv1.2"]}},
         ],
     }
 
@@ -94,3 +97,20 @@ def test_cloud_lb_endpoints_are_read_only(operator_client):
 
     assert operator_client.post(f"{BASE}aliyun-lb-listeners/", {}).status_code == 405
     assert operator_client.delete(f"{BASE}aliyun-load-balancers/lb-xxxx/").status_code == 405
+
+
+@pytest.mark.django_db
+def test_protocol_and_profile_endpoints(api_client):
+    apply_aliyun_slb([_instance()])
+
+    res = api_client.get(f"{BASE}aliyun-protocols/", {"load_balancer": "lb-xxxx"})
+    assert res.status_code == 200
+    row = res.data["results"][0]
+    assert (row["port"], row["protocol"]) == ("443", "HTTPS")
+    assert row["tls_cipher_policy_id"] == "tls-1"
+    assert row["load_balancer_id"] == "lb-xxxx"
+
+    res = api_client.get(f"{BASE}aliyun-profiles/", {"profile_type": "tls_cipher"})
+    assert res.status_code == 200
+    assert [r["profile_id"] for r in res.data["results"]] == ["tls-1"]
+    assert res.data["results"][0]["profile_type"] == "tls_cipher"

@@ -7,7 +7,7 @@ apply_aliyun_slb 的全部形状（普通组 / 主备组 / 监听冗余组名 / 
 import pytest
 
 from assets.models import LoadBalancerService
-from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbServerGroup, AliyunLoadBalancer
+from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbServerGroup, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
 from configs.services.cloud_lb import apply_aliyun_slb
 from configs.services.softasset.build import build_lb_drafts
 from configs.services.softasset.sync import sync_soft_assets
@@ -40,7 +40,16 @@ def _instance(**overrides) -> dict:
                 "backend_port": "8080",
                 "scheduler": "wrr",
                 "health_check": {"HealthCheck": "on", "HealthCheckType": "http"},
+                "sticky_session": "on",
+                "sticky_session_type": "insert",
+                "cookie_timeout": 1800,
+                "idle_timeout": 15,
+                "gzip": "on",
+                "tls_cipher_policy_id": "tls-1",
                 "certificate_id": "cert-1",
+                "acl_id": "acl-1",
+                "acl_type": "white",
+                "acl_status": "on",
                 "server_group_id": "rsp-1",
                 "description": "web",
             }
@@ -65,6 +74,26 @@ def _instance(**overrides) -> dict:
                 ],
             },
         ],
+        "profiles": [
+            {
+                "profile_id": "tls-1",
+                "name": "tls-policy",
+                "profile_type": "tls_cipher",
+                "payload": {"tls_versions": ["TLSv1.2"], "ciphers": ["ECDHE-RSA-AES128-GCM-SHA256"]},
+            },
+            {
+                "profile_id": "acl-1",
+                "name": "white-list",
+                "profile_type": "acl",
+                "payload": {"address_ip_version": "ipv4", "entries": ["1.1.1.1/32"]},
+            },
+            {
+                "profile_id": "cert-1",
+                "name": "wildcard",
+                "profile_type": "server_certificate",
+                "payload": {"fingerprint": "aa:bb", "domain": "*.example.com"},
+            },
+        ],
     }
     instance.update(overrides)
     return instance
@@ -81,10 +110,16 @@ def test_instance_listeners_groups_and_backends_are_saved():
 
     listener = AliyunLbListener.objects.get()
     assert (listener.port, listener.protocol, listener.backend_port) == ("443", "HTTPS", "8080")
-    assert listener.scheduler == "wrr"
-    assert listener.health_check["HealthCheck"] == "on"
     # 关联组名是冗余快照：列表页不必逐行查组表
     assert (listener.server_group_id, listener.server_group_name) == ("rsp-1", "web-group")
+
+    # 协议参数在 1:1 的 AliyunProtocol 上，监听只留身份
+    protocol = AliyunProtocol.objects.get(listener=listener)
+    assert protocol.scheduler == "wrr"
+    assert protocol.health_check["HealthCheck"] == "on"
+    assert protocol.sticky_session == "on"
+    assert (protocol.tls_cipher_policy_id, protocol.certificate_id) == ("tls-1", "cert-1")
+    assert (protocol.acl_id, protocol.acl_type, protocol.acl_status) == ("acl-1", "white", "on")
 
     assert AliyunLbServerGroup.objects.count() == 2
     assert set(AliyunLbServerGroup.objects.values_list("group_type", flat=True)) == {"vserver", "master_slave"}
@@ -103,6 +138,8 @@ def test_sync_is_idempotent():
     assert AliyunLbServerGroup.objects.count() == 2
     # 先删后建：组行 pk 会变，但后端数与内容稳定
     assert AliyunLbBackendServer.objects.count() == 4
+    # 协议参数 1:1，不随重复同步翻倍
+    assert AliyunProtocol.objects.count() == 1
 
 
 @pytest.mark.django_db
@@ -210,3 +247,25 @@ def test_local_and_cloud_same_vip_merge_into_one_asset():
     assert asset.pools == ["pool_web", "web-group"]
     # 两侧成员数取最大值而不是相加（主备 / 同服务不重复计数）
     assert asset.member_count == 2
+
+
+@pytest.mark.django_db
+def test_profiles_are_saved_and_reused_across_instances():
+    """修饰对象按 profile_id 复用：两台实例引用同一个 TLS 策略只落一行。"""
+    other = _instance(
+        load_balancer_id="lb-yyyy",
+        address="5.6.7.8",
+        server_groups=[
+            {"server_group_id": "rsp-2", "name": "web-2", "group_type": "vserver", "backends": []},
+        ],
+        listeners=[{"port": "443", "protocol": "HTTPS", "server_group_id": "rsp-2"}],
+    )
+
+    apply_aliyun_slb([_instance(), other])
+
+    assert AliyunProfile.objects.count() == 3
+    by_type = {profile.profile_type: profile for profile in AliyunProfile.objects.all()}
+    assert by_type["tls_cipher"].name == "tls-policy"
+    assert by_type["tls_cipher"].payload["tls_versions"] == ["TLSv1.2"]
+    assert by_type["acl"].payload["entries"] == ["1.1.1.1/32"]
+    assert by_type["server_certificate"].payload["domain"] == "*.example.com"

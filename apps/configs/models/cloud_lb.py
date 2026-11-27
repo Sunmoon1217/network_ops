@@ -1,9 +1,8 @@
-"""云平台 SLB 的配置行：实例 → 监听 → 服务器组 → 后端服务器。
+"""云平台 SLB 的配置行：实例 → 监听（+ 协议参数）→ 服务器组 → 后端服务器，外加实例级修饰对象。
 
-云负载均衡没有 ``Device``（不是被管网络设备），所以这四张表**不继承 ``ConfigBase``**：
-它们的归属是实例本身，靠 ``AliyunLoadBalancer`` 的外键限定。``purge_configs`` 按
-``ConfigBase.__subclasses__()`` 清理，不会误删这几张表；清理走 ``prune`` 同步。
-字段映射与同步链路见 handbook/assets.md「云平台 SLB」。
+云负载均衡没有 ``Device``（不是被管网络设备），所以这些表**不继承 ``ConfigBase``**：
+归属靠实例外键限定。``purge_configs`` 按 ``ConfigBase.__subclasses__()`` 清理，不会误删；
+清理走 ``prune`` 同步。字段映射与同步链路见 handbook/assets.md「云平台 SLB」。
 """
 
 from django.db import models
@@ -41,10 +40,44 @@ class AliyunLoadBalancer(models.Model):
         return f"{self.load_balancer_name or self.load_balancer_id}"
 
 
-class AliyunLbListener(models.Model):
-    """监听：实例上的一个 (前端端口, 协议)，对应本地 ``LtmVirtualServer``。
+class AliyunProfile(models.Model):
+    """实例级修饰对象：TLS 加密策略 / 访问控制列表 / 服务器证书。
 
-    ``server_group_name`` 是冗余快照：列表页要展示组名，不冗余就变成逐行查组表。
+    与本地 ``LtmProfile`` 同构：``profile_type`` 是类型，``payload`` 装各自专有内容
+    （ciphers + TLS 版本 / ACL 条目 / 证书指纹与域名），不为每类再开一张表。
+    ``load_balancer`` 可空：TLS 策略与证书可跨实例复用（同账号同地域共享）。
+    """
+
+    TLS_CIPHER = "tls_cipher"
+    ACL = "acl"
+    SERVER_CERTIFICATE = "server_certificate"
+    PROFILE_TYPE_CHOICES = ((TLS_CIPHER, "TLS 加密策略"), (ACL, "访问控制列表"), (SERVER_CERTIFICATE, "服务器证书"))
+
+    load_balancer = models.ForeignKey(AliyunLoadBalancer, on_delete=models.CASCADE, null=True, blank=True, related_name="profiles", verbose_name="所属实例")
+    profile_id = models.CharField(max_length=128, unique=True, verbose_name="对象 ID")
+    name = models.CharField(max_length=128, blank=True, default="", verbose_name="名称")
+    profile_type = models.CharField(max_length=20, choices=PROFILE_TYPE_CHOICES, verbose_name="类型")
+    payload = models.JSONField(default=dict, blank=True, verbose_name="对象内容")
+    description = models.CharField(max_length=255, blank=True, default="", verbose_name="描述")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "阿里云 SLB 修饰对象"
+        verbose_name_plural = verbose_name
+        ordering = ("profile_type", "name", "profile_id")
+
+    def __str__(self):
+        return f"{self.get_profile_type_display()} {self.name or self.profile_id}"
+
+
+class AliyunLbListener(models.Model):
+    """监听身份：实例上的一个 (前端端口, 协议)。
+
+    只留身份与关联，协议参数在 ``AliyunProtocol``（1:1）：``AliyunLbListener`` 对应本地
+    ``LtmVirtualServer``，参数块对应 ``LtmProfile``。``server_group_name`` 是冗余快照，
+    列表页要展示组名，不冗余就变成逐行查组表。
     """
 
     load_balancer = models.ForeignKey(AliyunLoadBalancer, on_delete=models.CASCADE, related_name="listeners", verbose_name="所属实例")
@@ -52,9 +85,6 @@ class AliyunLbListener(models.Model):
     protocol = models.CharField(max_length=16, verbose_name="协议")
     status = models.CharField(max_length=20, blank=True, default="", verbose_name="状态")
     backend_port = models.CharField(max_length=15, blank=True, default="", verbose_name="后端端口")
-    scheduler = models.CharField(max_length=32, blank=True, default="", verbose_name="调度算法")
-    health_check = models.JSONField(default=dict, blank=True, verbose_name="健康检查")
-    certificate_id = models.CharField(max_length=128, blank=True, default="", verbose_name="证书 ID")
     server_group_id = models.CharField(max_length=128, blank=True, default="", verbose_name="关联服务器组 ID")
     server_group_name = models.CharField(max_length=128, blank=True, default="", verbose_name="关联服务器组")
     description = models.CharField(max_length=255, blank=True, default="", verbose_name="描述")
@@ -70,6 +100,53 @@ class AliyunLbListener(models.Model):
 
     def __str__(self):
         return f"{self.load_balancer_id} {self.protocol}:{self.port}"
+
+
+class AliyunProtocol(models.Model):
+    """监听协议参数：四层 / 七层共用的调度、健康检查、超时与会话保持，以及 TLS / ACL 绑定。
+
+    ``protocol`` / ``port`` 与监听重复存一份：按协议聚合查询（例如「所有 HTTPS 监听用了
+    哪个 TLS 策略」）不必回连监听表。1:1 由 ``listener`` 保证。
+    """
+
+    listener = models.OneToOneField(AliyunLbListener, on_delete=models.CASCADE, related_name="protocol_config", verbose_name="所属监听")
+    protocol = models.CharField(max_length=16, blank=True, default="", verbose_name="协议")
+    port = models.CharField(max_length=15, blank=True, default="", verbose_name="前端端口")
+
+    scheduler = models.CharField(max_length=32, blank=True, default="", verbose_name="调度算法")
+    health_check = models.JSONField(default=dict, blank=True, verbose_name="健康检查")
+
+    sticky_session = models.CharField(max_length=16, blank=True, default="", verbose_name="会话保持")
+    sticky_session_type = models.CharField(max_length=16, blank=True, default="", verbose_name="会话保持类型")
+    cookie = models.CharField(max_length=255, blank=True, default="", verbose_name="Cookie")
+    cookie_timeout = models.IntegerField(null=True, blank=True, verbose_name="Cookie 超时")
+
+    idle_timeout = models.IntegerField(null=True, blank=True, verbose_name="空闲超时")
+    request_timeout = models.IntegerField(null=True, blank=True, verbose_name="请求超时")
+    established_timeout = models.IntegerField(null=True, blank=True, verbose_name="连接超时")
+
+    gzip = models.CharField(max_length=16, blank=True, default="", verbose_name="Gzip")
+    x_forwarded_for = models.CharField(max_length=64, blank=True, default="", verbose_name="XForwardedFor")
+    enable_http2 = models.CharField(max_length=16, blank=True, default="", verbose_name="HTTP2")
+
+    tls_cipher_policy_id = models.CharField(max_length=128, blank=True, default="", verbose_name="TLS 加密策略 ID")
+    certificate_id = models.CharField(max_length=128, blank=True, default="", verbose_name="服务器证书 ID")
+    ca_certificate_id = models.CharField(max_length=128, blank=True, default="", verbose_name="CA 证书 ID")
+
+    acl_id = models.CharField(max_length=128, blank=True, default="", verbose_name="访问控制列表 ID")
+    acl_type = models.CharField(max_length=16, blank=True, default="", verbose_name="ACL 类型")
+    acl_status = models.CharField(max_length=16, blank=True, default="", verbose_name="ACL 状态")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "阿里云 SLB 协议参数"
+        verbose_name_plural = verbose_name
+        ordering = ("listener",)
+
+    def __str__(self):
+        return f"{self.protocol}:{self.port}"
 
 
 class AliyunLbServerGroup(models.Model):

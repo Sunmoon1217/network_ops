@@ -167,6 +167,16 @@ class AliyunLbListenerSerializer(ParentClass):
     pass
 
 
+@model(model=cm.AliyunProtocol)
+class AliyunProtocolSerializer(ParentClass):
+    load_balancer_id = serializers.CharField(source="listener.load_balancer.load_balancer_id", read_only=True)
+
+
+@model(model=cm.AliyunProfile)
+class AliyunProfileSerializer(ParentClass):
+    load_balancer_id = serializers.CharField(source="load_balancer.load_balancer_id", read_only=True, default="")
+
+
 @model(model=cm.AliyunLbServerGroup)
 class AliyunLbServerGroupSerializer(ParentClass):
     load_balancer_id = serializers.CharField(source="load_balancer.load_balancer_id", read_only=True)

@@ -130,6 +130,7 @@ uv run python manage.py reparse | import_server_owners   # 见 handbook/ingest.m
 uv run python scripts/purge_configs.py --device <H> [--yes]   # 清理配置解析产物（默认 dry-run）
 uv run python manage.py sync_soft_assets [--type all|domain|lb] [--dry-run]   # GTM/LTM/云 SLB → 软资产
 uv run python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]      # 阿里云 SLB → 配置行
+uv run python manage.py sync_aliyun_vpc [--account] [--prune] [--dry-run]      # 阿里云 VPC 路由表 → 资产缓存
 uv run python manage.py rebuild_access_flows --device <H> [--sync]
 ./scripts/deploy-host.sh deploy | status      # 宿主部署：app / worker / consumer 三进程
 

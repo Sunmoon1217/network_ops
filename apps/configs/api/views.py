@@ -14,6 +14,8 @@ from configs.models import (
     AliyunLbListener,
     AliyunLbServerGroup,
     AliyunLoadBalancer,
+    AliyunProfile,
+    AliyunProtocol,
     ArpMac,
     DeviceAccount,
     DeviceConfig,
@@ -46,6 +48,8 @@ from configs.serializers.config import (
     AliyunLbListenerSerializer,
     AliyunLbServerGroupSerializer,
     AliyunLoadBalancerSerializer,
+    AliyunProfileSerializer,
+    AliyunProtocolSerializer,
     ArpMacSerializer,
     DeviceAccountSerializer,
     DeviceConfigSerializer,
@@ -486,4 +490,36 @@ class AliyunLbBackendServerViewSet(viewsets.ReadOnlyModelViewSet):
         server_group_id = self.request.query_params.get("server_group")
         if server_group_id:
             qs = qs.filter(server_group__server_group_id=server_group_id)
+        return qs
+
+
+class AliyunProtocolViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = AliyunProtocol.objects.select_related("listener__load_balancer").all()
+    serializer_class = AliyunProtocolSerializer
+    search_fields = ("port", "protocol", "scheduler", "tls_cipher_policy_id", "certificate_id", "acl_id")
+    ordering_fields = ("port", "protocol", "created_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get("load_balancer"):
+            qs = qs.filter(listener__load_balancer__load_balancer_id=params["load_balancer"])
+        if params.get("tls_cipher_policy"):
+            qs = qs.filter(tls_cipher_policy_id=params["tls_cipher_policy"])
+        return qs
+
+
+class AliyunProfileViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = AliyunProfile.objects.select_related("load_balancer").all()
+    serializer_class = AliyunProfileSerializer
+    search_fields = ("profile_id", "name", "load_balancer__load_balancer_id")
+    ordering_fields = ("name", "profile_type", "created_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get("profile_type"):
+            qs = qs.filter(profile_type=params["profile_type"])
+        if params.get("load_balancer"):
+            qs = qs.filter(load_balancer__load_balancer_id=params["load_balancer"])
         return qs

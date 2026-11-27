@@ -14,7 +14,7 @@ from typing import Any
 from django.db import transaction
 from django.utils.dateparse import parse_datetime
 
-from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbServerGroup, AliyunLoadBalancer
+from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbServerGroup, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
 
 #: 实例级字段（其余键是子结构或未建模的原始字段，直接忽略）
 _INSTANCE_FIELDS = (
@@ -82,30 +82,71 @@ def _write_instance(instance: dict, stats: CloudLbStats) -> AliyunLoadBalancer:
     return row
 
 
+#: 监听 → 协议参数块的字段映射（缺失键按空值 / None 落库）
+_PROTOCOL_TEXT_FIELDS = (
+    "scheduler",
+    "sticky_session",
+    "sticky_session_type",
+    "cookie",
+    "gzip",
+    "x_forwarded_for",
+    "enable_http2",
+    "tls_cipher_policy_id",
+    "certificate_id",
+    "ca_certificate_id",
+    "acl_id",
+    "acl_type",
+    "acl_status",
+)
+_PROTOCOL_INT_FIELDS = ("cookie_timeout", "idle_timeout", "request_timeout", "established_timeout")
+
+
 def _replace_listeners(load_balancer: AliyunLoadBalancer, instance: dict, group_names: dict[str, str]) -> None:
-    """监听整体重建：(前端端口, 协议) 是监听的唯一身份。"""
+    """监听与其协议参数整体重建：(前端端口, 协议) 是监听的唯一身份。
+
+    监听只存身份与关联；调度 / 健康检查 / 超时 / TLS / ACL 写进 1:1 的 AliyunProtocol。
+    """
     AliyunLbListener.objects.filter(load_balancer=load_balancer).delete()
-    rows = []
+    listeners = []
+    protocol_payloads = []
     for listener in instance.get("listeners") or []:
         if not listener.get("port"):
             continue
         server_group_id = str(listener.get("server_group_id") or "")
-        rows.append(
+        listeners.append(
             AliyunLbListener(
                 load_balancer=load_balancer,
                 port=str(listener["port"]),
                 protocol=str(listener.get("protocol") or ""),
                 status=str(listener.get("status") or ""),
                 backend_port=str(listener.get("backend_port") or ""),
-                scheduler=str(listener.get("scheduler") or ""),
-                health_check=listener.get("health_check") or {},
-                certificate_id=str(listener.get("certificate_id") or ""),
                 server_group_id=server_group_id,
                 server_group_name=group_names.get(server_group_id, ""),
                 description=str(listener.get("description") or ""),
             )
         )
-    AliyunLbListener.objects.bulk_create(rows, batch_size=500)
+        protocol_payloads.append(listener)
+    AliyunLbListener.objects.bulk_create(listeners, batch_size=500)
+
+    saved = {(row.port, row.protocol): row for row in AliyunLbListener.objects.filter(load_balancer=load_balancer)}
+    protocol_rows = []
+    for listener in protocol_payloads:
+        target = saved.get((str(listener["port"]), str(listener.get("protocol") or "")))
+        if target is None:
+            continue
+        defaults: dict[str, Any] = {name: str(listener.get(name) or "") for name in _PROTOCOL_TEXT_FIELDS}
+        for name in _PROTOCOL_INT_FIELDS:
+            defaults[name] = _as_int(listener.get(name))
+        protocol_rows.append(
+            AliyunProtocol(
+                listener=target,
+                protocol=target.protocol,
+                port=target.port,
+                health_check=listener.get("health_check") or {},
+                **defaults,
+            )
+        )
+    AliyunProtocol.objects.bulk_create(protocol_rows, batch_size=500)
 
 
 def _replace_server_groups(load_balancer: AliyunLoadBalancer, instance: dict) -> dict[str, str]:
@@ -150,6 +191,29 @@ def _replace_server_groups(load_balancer: AliyunLoadBalancer, instance: dict) ->
     return {group_id: row.name for group_id, row in saved.items() if row.name}
 
 
+def _replace_profiles(load_balancer: AliyunLoadBalancer, instance: dict) -> None:
+    """实例级修饰对象（TLS 策略 / ACL / 证书）：以 profile_id 为自然键逐条 upsert。
+
+    这些对象可被多个实例复用，所以不只按实例删：先按 profile_id 更新 / 新建，
+    实例下已消失的修饰对象由 prune 统一清理。
+    """
+    profiles = instance.get("profiles") or []
+    for profile in profiles:
+        profile_id = str(profile.get("profile_id") or "")
+        if not profile_id:
+            continue
+        AliyunProfile.objects.update_or_create(
+            profile_id=profile_id,
+            defaults={
+                "load_balancer": load_balancer,
+                "name": str(profile.get("name") or ""),
+                "profile_type": str(profile.get("profile_type") or AliyunProfile.TLS_CIPHER),
+                "payload": profile.get("payload") or {},
+                "description": str(profile.get("description") or ""),
+            },
+        )
+
+
 def apply_aliyun_slb(instances: list[dict], *, prune: bool = False) -> CloudLbStats:
     """把采集到的实例全量写进配置行；``prune`` 为真时删掉本次未出现的实例（含子表级联）。"""
     stats = CloudLbStats()
@@ -161,10 +225,13 @@ def apply_aliyun_slb(instances: list[dict], *, prune: bool = False) -> CloudLbSt
             load_balancer = _write_instance(instance, stats)
             group_names = _replace_server_groups(load_balancer, instance)
             _replace_listeners(load_balancer, instance, group_names)
+            _replace_profiles(load_balancer, instance)
             seen.add(load_balancer.load_balancer_id)
 
         if prune and seen:
+            # 修饰对象可能被其他实例共享，只删「挂在将被删除实例上、且没有被保留实例引用」的
             stale = AliyunLoadBalancer.objects.exclude(load_balancer_id__in=seen)
+            AliyunProfile.objects.filter(load_balancer__in=stale).delete()
             stats.deleted = stale.count()
             stale.delete()
     return stats

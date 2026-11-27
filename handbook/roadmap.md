@@ -78,7 +78,7 @@
 |---|------|------|----------|------|
 | T11 | 统一查询与排障入口 | 资产详情页聚合：属性+关系+归属+监控摘要+日志入口；告警一键看上下文 | 前端详情页 + analysis | 未开始 |
 | T12 | SLS 日志集成 | CI ↔ SLS Project/Logstore/查询模板登记；详情页直查日志；从日志提取 IP/主机名反哺数据质量 | cloud（aliyun-sls SDK 依赖已有） | 未开始 |
-| T13 | 混合云资源管理 | 云资源入 CI、云内关系（VPC⊃VSwitch⊃ECS/SLB）、云-本地专线/VPN 关系、云清单与成本视图 | `apps/assets/models/cloud.py` + `apps/configs/models/cloud_lb.py` + `core/integrations/aliyun/` | 进行中（VPC/VSwitch 缓存 ✅；阿里云 SLB 实例/监听/服务器组（含主备）/后端 ✅ → 软资产） |
+| T13 | 混合云资源管理 | 云资源入 CI、云内关系（VPC⊃VSwitch⊃ECS/SLB）、云-本地专线/VPN 关系、云清单与成本视图 | `apps/assets/models/cloud.py` + `apps/configs/models/cloud_lb.py` + `core/integrations/aliyun/` | 进行中（VPC/VSwitch/路由表缓存 ✅；阿里云 SLB 实例/监听+协议参数/修饰对象（TLS 策略·ACL·证书）/服务器组（含主备）/后端 ✅ → 软资产） |
 | T14 | 首批 AI 场景 | 自然语言查询、日志摘要、关系推断（Dify 工作流消费 MCP 工具） | MCP 工具域 + Dify | 未开始 |
 
 ## 阶段四：Zabbix 联动与 AI 深化

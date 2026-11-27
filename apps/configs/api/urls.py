@@ -42,6 +42,8 @@ router.register(r"arp-mac", views.ArpMacViewSet, basename="arp-mac")
 # 云平台 SLB 配置行（只读）：实例 → 监听 / 服务器组（含主备）→ 后端服务器
 router.register(r"aliyun-load-balancers", views.AliyunLoadBalancerViewSet, basename="aliyun-load-balancer")
 router.register(r"aliyun-lb-listeners", views.AliyunLbListenerViewSet, basename="aliyun-lb-listener")
+router.register(r"aliyun-protocols", views.AliyunProtocolViewSet, basename="aliyun-protocol")
+router.register(r"aliyun-profiles", views.AliyunProfileViewSet, basename="aliyun-profile")
 router.register(r"aliyun-lb-server-groups", views.AliyunLbServerGroupViewSet, basename="aliyun-lb-server-group")
 router.register(r"aliyun-lb-backend-servers", views.AliyunLbBackendServerViewSet, basename="aliyun-lb-backend-server")
 

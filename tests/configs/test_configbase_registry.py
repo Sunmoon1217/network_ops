@@ -56,9 +56,16 @@ def test_device_config_not_enumerated():
 
 def test_cloud_lb_rows_are_not_configbase_subclasses():
     """云 SLB 配置行没有 Device，不继承 ConfigBase：purge_configs 不会清它们（走 prune 同步）。"""
-    from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbServerGroup, AliyunLoadBalancer
+    from configs.models import (
+        AliyunLbBackendServer,
+        AliyunLbListener,
+        AliyunLbServerGroup,
+        AliyunLoadBalancer,
+        AliyunProfile,
+        AliyunProtocol,
+    )
 
-    for cls in (AliyunLoadBalancer, AliyunLbListener, AliyunLbServerGroup, AliyunLbBackendServer):
+    for cls in (AliyunLoadBalancer, AliyunLbListener, AliyunProtocol, AliyunProfile, AliyunLbServerGroup, AliyunLbBackendServer):
         assert not issubclass(cls, ConfigBase), f"{cls.__name__} 不该继承 ConfigBase"
         assert cls._meta.app_label == "configs"
 

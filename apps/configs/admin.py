@@ -11,6 +11,8 @@ from configs.models import (
     AliyunLbListener,
     AliyunLbServerGroup,
     AliyunLoadBalancer,
+    AliyunProfile,
+    AliyunProtocol,
     ArpMac,
     DeviceAccount,
     DeviceConfig,
@@ -601,10 +603,30 @@ class AliyunLoadBalancerAdmin(admin.ModelAdmin):
 
 @admin.register(AliyunLbListener)
 class AliyunLbListenerAdmin(admin.ModelAdmin):
-    list_display = ("load_balancer", "port", "protocol", "status", "scheduler", "server_group_name", "backend_port")
+    # 协议参数（调度 / 健康检查 / TLS / ACL）在 AliyunProtocol，列表只看身份
+    list_display = ("load_balancer", "port", "protocol", "status", "server_group_name", "backend_port")
     list_filter = ("protocol", "status", ("load_balancer", admin.RelatedOnlyFieldListFilter))
     autocomplete_fields = ("load_balancer",)
     search_fields = ("port", "protocol", "server_group_name", "load_balancer__load_balancer_id")
+    list_select_related = ("load_balancer",)
+
+
+@admin.register(AliyunProtocol)
+class AliyunProtocolAdmin(admin.ModelAdmin):
+    # health_check / payload 是大 JSON，不进列表
+    list_display = ("listener", "protocol", "port", "scheduler", "sticky_session", "tls_cipher_policy_id", "acl_id")
+    list_filter = ("protocol", "sticky_session", "acl_type", "acl_status")
+    autocomplete_fields = ("listener",)
+    search_fields = ("port", "scheduler", "tls_cipher_policy_id", "certificate_id", "acl_id")
+    list_select_related = ("listener__load_balancer",)
+
+
+@admin.register(AliyunProfile)
+class AliyunProfileAdmin(admin.ModelAdmin):
+    list_display = ("profile_id", "name", "profile_type", "load_balancer")
+    list_filter = ("profile_type", ("load_balancer", admin.RelatedOnlyFieldListFilter))
+    autocomplete_fields = ("load_balancer",)
+    search_fields = ("profile_id", "name", "load_balancer__load_balancer_id")
     list_select_related = ("load_balancer",)
 
 
