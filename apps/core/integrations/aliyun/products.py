@@ -19,12 +19,16 @@ Note:
 """
 
 import json
+from types import ModuleType
 from typing import Any
 
 from .client import get_client
 
+#: 请求类或其所在模块——aliyunsdkslb 各版本的 request 包有的导出类、有的导出模块
+RequestSource = type | ModuleType
 
-def _resolve_class(request_cls):
+
+def _resolve_class(request_cls: RequestSource):
     """解析 request_cls：若传入的是模块则从中取出同名类。"""
     if isinstance(request_cls, type):
         return request_cls
@@ -36,7 +40,7 @@ def _resolve_class(request_cls):
     raise TypeError(f"无法从 {request_cls} 中解析出请求类（找不到 {name}）")
 
 
-def _call(account: str, product: str, request_cls, **params) -> dict[str, Any]:
+def _call(account: str, product: str, request_cls: RequestSource, **params) -> dict[str, Any]:
     """通用调用：实例化 request，设置参数，调用并返回解析后的 JSON 字典。
 
     Args:
@@ -72,21 +76,21 @@ def _call(account: str, product: str, request_cls, **params) -> dict[str, Any]:
 # ECS（云服务器）
 
 
-def ecs_call(account: str, request_cls: type, **params) -> dict[str, Any]:
+def ecs_call(account: str, request_cls: RequestSource, **params) -> dict[str, Any]:
     """调用 ECS API（用法见模块文档）。"""
     return _call(account, "Ecs", request_cls, **params)
 
 
-def vpc_call(account: str, request_cls: type, **params) -> dict[str, Any]:
+def vpc_call(account: str, request_cls: RequestSource, **params) -> dict[str, Any]:
     """调用 VPC API（含 VSwitch）。"""
     return _call(account, "Vpc", request_cls, **params)
 
 
-def slb_call(account: str, request_cls: type, **params) -> dict[str, Any]:
+def slb_call(account: str, request_cls: RequestSource, **params) -> dict[str, Any]:
     """调用 SLB API。"""
     return _call(account, "Slb", request_cls, **params)
 
 
-def sls_call(account: str, request_cls: type, **params) -> dict[str, Any]:
+def sls_call(account: str, request_cls: RequestSource, **params) -> dict[str, Any]:
     """调用 SLS API。"""
     return _call(account, "Sls", request_cls, **params)

@@ -38,7 +38,7 @@ network_ops/
 ├── apps/
 │   ├── core/        # 用户与认证、Task/Stage、外部连接实例（integrations/）、Git 配置仓库、运维命令
 │   ├── assets/      # 网络域模型（models/ 包，__init__ 只做 re-export）+ 序列化器 + API
-│   ├── configs/     # 配置行家族（ConfigBase 25 子类 + DeviceConfig）+ TTP 解析 / Saver / 归一 / 序列化器 / API
+│   ├── configs/     # 配置行家族（ConfigBase 25 子类 + DeviceConfig + 云平台 SLB）+ TTP 解析 / Saver / 归一 / 序列化器 / API
 │   ├── ingest/      # 采集与入库编排：pipeline / workflow / device_import(Excel) / 配置仓库读接口 + collectors/（外部数据源）
 │   ├── analysis/    # 只读消费侧：路径追踪、访问流、互联网资产、监控、大屏供数；models/ 是包
 │   └── docs/        # 功能域：表格编辑 + 文档转换 + Dify 推送（与 handbook/ 无关）
@@ -128,7 +128,8 @@ uv run python manage.py queue_status          # 队列积压巡检（--json；�
 uv run python manage.py queue_backlog         # 积压明细（--json / --limit）
 uv run python manage.py reparse | import_server_owners   # 见 handbook/ingest.md
 uv run python scripts/purge_configs.py --device <H> [--yes]   # 清理配置解析产物（默认 dry-run）
-uv run python manage.py sync_soft_assets [--type all|domain|lb] [--dry-run]   # GTM/LTM → 软资产
+uv run python manage.py sync_soft_assets [--type all|domain|lb] [--dry-run]   # GTM/LTM/云 SLB → 软资产
+uv run python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]      # 阿里云 SLB → 配置行
 uv run python manage.py rebuild_access_flows --device <H> [--sync]
 ./scripts/deploy-host.sh deploy | status      # 宿主部署：app / worker / consumer 三进程
 

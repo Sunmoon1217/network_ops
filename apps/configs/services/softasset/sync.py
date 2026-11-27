@@ -33,7 +33,7 @@ def sync_domain_assets() -> SyncStats:
 
 @transaction.atomic
 def sync_load_balancer_services() -> SyncStats:
-    """``LtmVirtualServer`` → 负载均衡服务资产：按 ``VIP#port`` 跨设备归并。"""
+    """本地配置行 + 云 SLB 监听 → 负载均衡服务资产：按 ``VIP#port`` 跨设备 / 跨平台归并。"""
     return _build_and_apply(builder.build_lb_drafts())
 
 

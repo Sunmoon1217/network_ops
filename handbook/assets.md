@@ -164,7 +164,7 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 
 ### 归并链路
 
-1. 数据源：`GtmWideip` / `LtmVirtualServer` 及其从属的 `GtmPool` / `GtmVServer` / `LtmPoolMember` 等。
+1. 数据源：`GtmWideip` / `LtmVirtualServer`（本地 F5 / A10）与 `AliyunLbListener`（云 SLB）及其从属的 `GtmPool` / `GtmVServer` / `LtmPoolMember` / `AliyunLbServerGroup` 等。
 2. 按归一键分组、跨设备去重；同一键在各设备上取值不同时，沿用 `groups/common` 的
    `inconsistent` / `conflict_fields` 口径标注，取主机名序第一台的值。域名比较 `lb_mode` / `ttl`，
    服务比较 `protocol` / `status`；池名与 VIP 列表是并集，不判冲突。
@@ -192,8 +192,11 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 
 - 域名：`rtypes` 是跨设备记录类型并集；`ttl` / `fallback_ips` 取自关联 `GtmPool`；
   `vips` 沿 `pool.members` → `GtmVServer` 折算成 `地址#端口`。
-- 服务：`pools` 是各设备 `vs.pool` 并集；`member_count` 是**单台设备**上关联池成员数之和，
-  再取各设备最大值 —— 主备是同一份配置，不能把两台相加；`profiles` / `rules` 取并集。
+- 服务：`pools` 是各设备 `vs.pool` 与云监听关联服务器组名的并集；`member_count` 是**单个来源**
+  （一台设备 / 一个云监听）上关联池成员数之和，再取各来源最大值 —— 主备是同一份配置、
+  云实例与本地设备也可能是同一个服务，都不能相加；`profiles` / `rules` 取并集。
+- 云监听：VIP 取所属实例的服务地址，`cloud_instances` 记实例 ID；实例地址为空（未绑定
+  公网）时跳过，与透明 VS 同口径。
 - 无地址的透明 VS（`vs_address` 为空）跳过，不构成对外服务资产。
 
 写入只由归并链路负责；人工只允许补登记 / 改标注，不直接改归并产出的配置字段。
@@ -237,15 +240,46 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 
 ## 云资源缓存（`models/cloud.py`）
 
-阿里云 VPC / VSwitch / SLB 的本地副本（`AliyunVPC` / `AliyunVSwitch` / `AliyunLoadBalancer`，
-2026-11-25 自原 `apps/cloud` 迁入）。云 API 有配额与延迟，分析 / 展示链路直接打云 API 既慢
-又容易限流；缓存表让「读」变成纯本地查询，拉取变成显式的同步动作。
+阿里云 VPC / VSwitch 的本地副本（`AliyunVPC` / `AliyunVSwitch`，2026-11-25 自原
+`apps/cloud` 迁入）。云 API 有配额与延迟，分析 / 展示链路直接打云 API 既慢又容易限流；
+缓存表让「读」变成纯本地查询，拉取变成显式的同步动作。
 
-- **外部事实的副本**：可整表重建、**不挂源表外键**、不参与人工归并——与人工维护的台账区别对待。
-- **为什么在 assets 而不单开一个 app**：VPC ⊃ VSwitch ⊃ ECS / SLB 与 IPAM / 软资产是同一张
-  资产图上的节点，同域才能与 `ConfigurationItem` 做跨类型关联。
-- **写入权归 assets**（见 `design/layering.md`「跨域写入」），同步动作由 ingest 的采集器发起（待建）。
+- **外部事实的副本**：可整表重建、**不挂源表外键**——与人工维护的台账区别对待。
+- **为什么在 assets**：VPC ⊃ VSwitch ⊃ ECS 与 IPAM / 软资产是同一张资产图上的节点，
+  同域才能与 `ConfigurationItem` 做跨类型关联。
+- **写入权归 assets**（见 `design/layering.md`「跨域写入」）。
 - 阿里云通道在 `core/integrations/aliyun/`，见 [`integrations.md`](integrations.md)「阿里云通道」。
+- **负载均衡不在这一组**：实例 / 监听 / 服务器组 / 后端是配置行，归 configs，见下节。
+
+## 云平台 SLB（`configs/models/cloud_lb.py`）
+
+云负载均衡按本地 SLB 的结构建模，四张表逐层从属：
+
+| 表 | 对应本地模型 | 关键字段 |
+|---|---|---|
+| `AliyunLoadBalancer` | `Device`（云侧的「设备」，但**没有** `Device` 行） | 实例 ID、服务地址、VPC / 交换机、地域、状态 |
+| `AliyunLbListener` | `LtmVirtualServer` | 前端端口 + 协议（唯一）、调度、健康检查、证书、关联服务器组 |
+| `AliyunLbServerGroup` | `LtmPool` | 组 ID（全局唯一）、`group_type`：`vserver` / `master_slave` |
+| `AliyunLbBackendServer` | `LtmPoolMember` | 后端 ID / 地址 / 端口、权重、`is_backup`（主备组的备机） |
+
+几条约定：
+
+- **不继承 `ConfigBase`**：`ConfigBase.device` 指向 `assets.Device`，云负载均衡没有设备行。
+  代价是 `purge_configs` 按 `ConfigBase.__subclasses__()` 枚举时不会清这四张表——它们靠
+  `--prune` 同步清理（契约测试锁住「不继承」）。
+- **监听冗余 `server_group_name`**：列表页要展示组名，不冗余就变成逐行查组表。
+- **主备服务器组**：阿里云与普通组是两个接口（`DescribeMasterSlaveServerGroups` vs
+  `DescribeVServerGroups`），采集侧合并、`group_type` 区分；主 / 备靠 `is_backup`。
+- **同步链路**：`ingest/collectors/aliyun/slb.py` 只调 API 出 dict →
+  `configs/services/cloud_lb.apply_aliyun_slb` 落库（写入权归 configs）→ 触发软资产刷新。
+  命令 `python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]`。
+  `--prune` 默认关闭：同一张表可能装着多账号 / 多地域资源，按「没出现」删会跨账号误删；
+  空批（全部采集失败）也不会清空。
+- **软资产汇流**：监听按所属实例的服务地址折算成 `VIP#port`，与本地 F5 / A10 的
+  `LtmVirtualServer` 在同一套归并里合并；`LoadBalancerService.cloud_instances` 记云实例 ID，
+  `devices` 只记本地设备主机名（两个字段分开，避免把云实例当设备展示）。
+- **只读接口**：`/api/configs/aliyun-load-balancers/`、`aliyun-lb-listeners/`、
+  `aliyun-lb-server-groups/`、`aliyun-lb-backend-servers/`（写入只由同步命令负责）。
 
 ## API 视图（`api/views.py`）
 

@@ -1,0 +1,212 @@
+"""云平台 SLB 配置行：落库、幂等、主备组、软资产归并。
+
+采集器只在有云凭据的环境跑，这里直接喂「采集产出的 dict」驱动落库，覆盖
+apply_aliyun_slb 的全部形状（普通组 / 主备组 / 监听冗余组名 / prune）。
+"""
+
+import pytest
+
+from assets.models import LoadBalancerService
+from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbServerGroup, AliyunLoadBalancer
+from configs.services.cloud_lb import apply_aliyun_slb
+from configs.services.softasset.build import build_lb_drafts
+from configs.services.softasset.sync import sync_soft_assets
+
+
+def _instance(**overrides) -> dict:
+    """一个最小实例：1 个 HTTPS 监听 + 1 个普通组 + 1 个主备组。"""
+    instance = {
+        "load_balancer_id": "lb-xxxx",
+        "load_balancer_name": "prod-slb",
+        "load_balancer_status": "active",
+        "business_status": "Normal",
+        "spec_type": "slb.s2.small",
+        "address_type": "internet",
+        "region_id": "cn-hangzhou",
+        "vpc_id": "vpc-1",
+        "vswitch_id": "vsw-1",
+        "network_type": "vpc",
+        "address": "1.2.3.4",
+        "address_ip_version": "ipv4",
+        "internet_charge_type": "paybytraffic",
+        "bandwidth": 100,
+        "resource_group_id": "rg-1",
+        "createtime": "2026-01-02T03:04:05Z",
+        "listeners": [
+            {
+                "port": "443",
+                "protocol": "HTTPS",
+                "status": "running",
+                "backend_port": "8080",
+                "scheduler": "wrr",
+                "health_check": {"HealthCheck": "on", "HealthCheckType": "http"},
+                "certificate_id": "cert-1",
+                "server_group_id": "rsp-1",
+                "description": "web",
+            }
+        ],
+        "server_groups": [
+            {
+                "server_group_id": "rsp-1",
+                "name": "web-group",
+                "group_type": "vserver",
+                "backends": [
+                    {"server_id": "i-1", "address": "10.0.0.1", "port": "8080", "weight": 100, "server_type": "ecs", "is_backup": False},
+                    {"server_id": "i-2", "address": "10.0.0.2", "port": "8080", "weight": 50, "server_type": "ecs", "is_backup": False},
+                ],
+            },
+            {
+                "server_group_id": "rsp-ms-1",
+                "name": "ha-group",
+                "group_type": "master_slave",
+                "backends": [
+                    {"server_id": "i-1", "address": "10.0.0.1", "port": "8080", "weight": 100, "server_type": "ecs", "is_backup": False},
+                    {"server_id": "i-3", "address": "10.0.0.3", "port": "8080", "weight": 100, "server_type": "ecs", "is_backup": True},
+                ],
+            },
+        ],
+    }
+    instance.update(overrides)
+    return instance
+
+
+@pytest.mark.django_db
+def test_instance_listeners_groups_and_backends_are_saved():
+    stats = apply_aliyun_slb([_instance()])
+
+    assert (stats.created, stats.updated, stats.deleted) == (1, 0, 0)
+    lb = AliyunLoadBalancer.objects.get()
+    assert (lb.load_balancer_id, lb.address, lb.region_id) == ("lb-xxxx", "1.2.3.4", "cn-hangzhou")
+    assert lb.createtime is not None
+
+    listener = AliyunLbListener.objects.get()
+    assert (listener.port, listener.protocol, listener.backend_port) == ("443", "HTTPS", "8080")
+    assert listener.scheduler == "wrr"
+    assert listener.health_check["HealthCheck"] == "on"
+    # 关联组名是冗余快照：列表页不必逐行查组表
+    assert (listener.server_group_id, listener.server_group_name) == ("rsp-1", "web-group")
+
+    assert AliyunLbServerGroup.objects.count() == 2
+    assert set(AliyunLbServerGroup.objects.values_list("group_type", flat=True)) == {"vserver", "master_slave"}
+
+    backends = AliyunLbBackendServer.objects.filter(server_group__server_group_id="rsp-ms-1")
+    assert {b.server_id: b.is_backup for b in backends} == {"i-1": False, "i-3": True}
+
+
+@pytest.mark.django_db
+def test_sync_is_idempotent():
+    apply_aliyun_slb([_instance()])
+    stats = apply_aliyun_slb([_instance()])
+
+    assert (stats.created, stats.updated, stats.deleted) == (0, 1, 0)
+    assert AliyunLbListener.objects.count() == 1
+    assert AliyunLbServerGroup.objects.count() == 2
+    # 先删后建：组行 pk 会变，但后端数与内容稳定
+    assert AliyunLbBackendServer.objects.count() == 4
+
+
+@pytest.mark.django_db
+def test_children_are_replaced_when_listener_removed():
+    apply_aliyun_slb([_instance()])
+
+    apply_aliyun_slb([_instance(listeners=[])])
+
+    assert not AliyunLbListener.objects.exists()
+
+
+@pytest.mark.django_db
+def test_prune_deletes_instances_absent_from_batch():
+    apply_aliyun_slb([_instance()])
+    # 服务器组 ID 在阿里云侧全局唯一：另一台实例用另一组 ID
+    other = _instance(
+        load_balancer_id="lb-new",
+        server_groups=[
+            {
+                "server_group_id": "rsp-new",
+                "name": "new-group",
+                "group_type": "vserver",
+                "backends": [{"server_id": "i-9", "address": "10.0.0.9", "port": "80", "weight": 100, "server_type": "ecs", "is_backup": False}],
+            }
+        ],
+        listeners=[{"port": "80", "protocol": "TCP", "server_group_id": "rsp-new"}],
+    )
+
+    stats = apply_aliyun_slb([other], prune=True)
+
+    assert stats.deleted == 1
+    assert list(AliyunLoadBalancer.objects.values_list("load_balancer_id", flat=True)) == ["lb-new"]
+    # 级联删除带走了旧实例的子表
+    assert AliyunLbListener.objects.count() == 1
+    assert AliyunLbServerGroup.objects.count() == 1
+    assert AliyunLbBackendServer.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_prune_with_empty_batch_keeps_rows():
+    """全部采集失败（空批）不等于「云上没有实例」，不能整车清空。"""
+    apply_aliyun_slb([_instance()])
+
+    stats = apply_aliyun_slb([], prune=True)
+
+    assert stats.deleted == 0
+    assert AliyunLoadBalancer.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_cloud_listener_merges_into_load_balancer_asset():
+    apply_aliyun_slb([_instance()])
+
+    result = build_lb_drafts()
+
+    assert len(result.drafts) == 1
+    draft = result.drafts[0]
+    assert (draft.kind, draft.key) == ("lb_service", "1.2.3.4#443")
+    assert draft.values["vip"] == "1.2.3.4"
+    assert draft.values["protocol"] == "HTTPS"
+    # 关联组名进 pools（与本地 pool 同列），后端数进 member_count
+    assert draft.values["pools"] == ["web-group"]
+    assert draft.values["member_count"] == 2
+    assert draft.values["cloud_instances"] == ["lb-xxxx"]
+    assert draft.values["devices"] == []
+
+
+@pytest.mark.django_db
+def test_cloud_asset_is_written_by_soft_asset_sync():
+    apply_aliyun_slb([_instance()])
+    stats = sync_soft_assets("lb")
+
+    assert stats.created == 1
+    asset = LoadBalancerService.objects.get()
+    assert (asset.asset_key, asset.vip, asset.port) == ("1.2.3.4#443", "1.2.3.4", "443")
+    assert asset.cloud_instances == ["lb-xxxx"]
+    assert asset.devices == []
+
+
+@pytest.mark.django_db
+def test_listener_without_instance_address_is_skipped():
+    apply_aliyun_slb([_instance(address="")])
+
+    result = build_lb_drafts()
+
+    assert result.drafts == []
+    assert result.skipped == 1
+
+
+@pytest.mark.django_db
+def test_local_and_cloud_same_vip_merge_into_one_asset():
+    """本地 F5 与云 SLB 上同一个 VIP#port 是同一个服务资产：设备与云实例各记各的。"""
+    from assets.models import Device
+    from configs.models import LtmVirtualServer
+
+    device = Device.objects.create(hostname="slb-a", device_type="slb")
+    LtmVirtualServer.objects.create(device=device, name="vs_web", vs_address="1.2.3.4", vs_port="443", protocol="https", status="enabled", pool="pool_web")
+    apply_aliyun_slb([_instance()])
+
+    sync_soft_assets("lb")
+
+    asset = LoadBalancerService.objects.get()
+    assert asset.devices == ["slb-a"]
+    assert asset.cloud_instances == ["lb-xxxx"]
+    assert asset.pools == ["pool_web", "web-group"]
+    # 两侧成员数取最大值而不是相加（主备 / 同服务不重复计数）
+    assert asset.member_count == 2

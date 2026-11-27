@@ -90,6 +90,12 @@ gtm-datacenters, gtm-wideips, gtm-pools, gtm-servers, gtm-vservers,
 address-books, services, policies, nat-rules, routes, arp-mac
 ```
 
+云平台 SLB 的配置行（不继承 `ConfigBase`，只读，写入由 `sync_aliyun_slb` 负责）：
+
+```
+aliyun-load-balancers, aliyun-lb-listeners, aliyun-lb-server-groups, aliyun-lb-backend-servers
+```
+
 `basename` 与拆分前一致（`reverse("vlan-list")` 仍是 `vlan-list`），改的只有 URL 前缀。
 
 ## ingest（`ingest/api/urls.py`，前缀 `/api/ingest/`）
