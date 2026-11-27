@@ -38,6 +38,11 @@ router.register(r"ci-relationships", views.CIRelationshipViewSet, basename="ci-r
 router.register(r"domain-assets", views.DomainAssetViewSet, basename="domain-asset")
 router.register(r"load-balancer-services", views.LoadBalancerServiceViewSet, basename="load-balancer-service")
 
+# 云资源缓存（只读）：VPC / VSwitch / 路由表，写入由 ingest 的同步命令负责
+router.register(r"aliyun-vpcs", views.AliyunVPCViewSet, basename="aliyun-vpc")
+router.register(r"aliyun-vswitches", views.AliyunVSwitchViewSet, basename="aliyun-vswitch")
+router.register(r"aliyun-route-tables", views.AliyunVRouterTableViewSet, basename="aliyun-route-table")
+
 # 只放资产域自己的资源：overview 在 analysis、Excel 导入在 ingest、配置行家族在 configs
 urlpatterns = [
     path("assets/", include(router.urls)),

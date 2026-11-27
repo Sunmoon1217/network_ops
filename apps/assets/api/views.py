@@ -351,3 +351,50 @@ class LoadBalancerServiceViewSet(viewsets.ReadOnlyModelViewSet):
         if params.get("port"):
             qs = qs.filter(port=params["port"])
         return qs
+
+
+# 云资源缓存（只读）：写入只由 ingest 的同步命令负责
+class AliyunVPCViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import AliyunVPC
+    from assets.serializers.asset import AliyunVPCSerializer
+
+    queryset = AliyunVPC.objects.all()
+    serializer_class = AliyunVPCSerializer
+    search_fields = ("vpc_id", "vpc_name", "cidr_block")
+    ordering_fields = ("vpc_id", "vpc_name", "creation_time")
+
+
+class AliyunVSwitchViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import AliyunVSwitch
+    from assets.serializers.asset import AliyunVSwitchSerializer
+
+    queryset = AliyunVSwitch.objects.all()
+    serializer_class = AliyunVSwitchSerializer
+    search_fields = ("vswitch_id", "vswitch_name", "vpc_id", "cidr_block")
+    ordering_fields = ("vswitch_id", "vswitch_name", "available_ip_address_count", "creation_time")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        vpc_id = self.request.query_params.get("vpc")
+        if vpc_id:
+            qs = qs.filter(vpc_id=vpc_id)
+        return qs
+
+
+class AliyunVRouterTableViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import AliyunVRouterTable
+    from assets.serializers.asset import AliyunVRouterTableSerializer
+
+    queryset = AliyunVRouterTable.objects.all()
+    serializer_class = AliyunVRouterTableSerializer
+    search_fields = ("route_table_id", "route_table_name", "vpc_id", "vrouter_id")
+    ordering_fields = ("route_table_id", "route_table_name", "creation_time")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get("vpc"):
+            qs = qs.filter(vpc_id=params["vpc"])
+        if params.get("route_table_type"):
+            qs = qs.filter(route_table_type=params["route_table_type"])
+        return qs

@@ -1,6 +1,9 @@
 from django.contrib import admin
 
 from .models import (
+    AliyunVPC,
+    AliyunVRouterTable,
+    AliyunVSwitch,
     ApplicationService,
     Cabinet,
     CIObjectLink,
@@ -385,3 +388,27 @@ class CIObjectLinkAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+# 云资源缓存（外部事实副本，可整表重建）：只读展示，写入由 ingest 的同步命令负责
+@admin.register(AliyunVPC)
+class AliyunVPCAdmin(admin.ModelAdmin):
+    # 各类 ID 列表是大 JSON，不进列表
+    list_display = ("vpc_id", "vpc_name", "cidr_block", "region_id", "status", "creation_time")
+    list_filter = ("status", "region_id")
+    search_fields = ("vpc_id", "vpc_name", "cidr_block")
+
+
+@admin.register(AliyunVSwitch)
+class AliyunVSwitchAdmin(admin.ModelAdmin):
+    list_display = ("vswitch_id", "vswitch_name", "vpc_id", "cidr_block", "zone_id", "available_ip_address_count", "status")
+    list_filter = ("status", "zone_id")
+    search_fields = ("vswitch_id", "vswitch_name", "vpc_id", "cidr_block")
+
+
+@admin.register(AliyunVRouterTable)
+class AliyunVRouterTableAdmin(admin.ModelAdmin):
+    # routes / vswitch_ids 是大 JSON，不进列表
+    list_display = ("route_table_id", "route_table_name", "vpc_id", "vrouter_id", "route_table_type", "creation_time")
+    list_filter = ("route_table_type", "vpc_id")
+    search_fields = ("route_table_id", "route_table_name", "vpc_id", "vrouter_id")

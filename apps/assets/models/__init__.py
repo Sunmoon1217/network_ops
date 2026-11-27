@@ -15,7 +15,7 @@ from .ci import (
     VirtualMachine,
     _CIExtension,
 )
-from .cloud import AliyunLoadBalancer, AliyunVPC, AliyunVSwitch
+from .cloud import AliyunVPC, AliyunVRouterTable, AliyunVSwitch
 from .network import (
     Cabinet,
     DataCenter,
@@ -56,8 +56,8 @@ __all__ = [
     "PhysicalServer",
     "VirtualMachine",
     "_CIExtension",
-    "AliyunLoadBalancer",
     "AliyunVPC",
+    "AliyunVRouterTable",
     "AliyunVSwitch",
     "Cabinet",
     "DataCenter",

@@ -52,3 +52,22 @@ export const getAddressBooks = (params?: Record<string, any>) =>
 
 export const getServices = (params?: Record<string, any>) =>
   api.get('/api/configs/services/', { params })
+
+// 云平台 SLB 配置行（只读，写入由后端 sync_aliyun_slb 负责）
+export const getAliyunLoadBalancers = (params?: Record<string, any>) =>
+  api.get('/api/configs/aliyun-load-balancers/', { params })
+
+export const getAliyunLbListeners = (params?: Record<string, any>) =>
+  api.get('/api/configs/aliyun-lb-listeners/', { params })
+
+export const getAliyunProtocols = (params?: Record<string, any>) =>
+  api.get('/api/configs/aliyun-protocols/', { params })
+
+export const getAliyunProfiles = (params?: Record<string, any>) =>
+  api.get('/api/configs/aliyun-profiles/', { params })
+
+export const getAliyunLbServerGroups = (params?: Record<string, any>) =>
+  api.get('/api/configs/aliyun-lb-server-groups/', { params })
+
+export const getAliyunLbBackendServers = (params?: Record<string, any>) =>
+  api.get('/api/configs/aliyun-lb-backend-servers/', { params })

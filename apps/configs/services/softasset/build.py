@@ -1,7 +1,8 @@
 """软资产「算」这一半：配置行 → 候选资产值（纯计算，零写操作）。
 
-``GtmWideip`` → 域名资产，``LtmVirtualServer`` → 负载均衡服务资产；配置行只读。
-落库在 ``assets.services.softasset``；``kind`` 用字符串以免 import assets。
+``GtmWideip`` → 域名资产，``LtmVirtualServer``（本地）与 ``AliyunLbListener``（云）→
+负载均衡服务资产；配置行只读。落库在 ``assets.services.softasset``；``kind`` 用字符串
+以免 import assets。
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from dataclasses import dataclass, field
 
 from django.db.models import Count
 
-from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPoolMember, LtmVirtualServer
+from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbServerGroup, GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPoolMember, LtmVirtualServer
 
 #: 地址与端口的分隔符（IPv6 也用 ``#``，与前端 ``types/lb.ts`` 同约定）
 TARGET_SEPARATOR = "#"
@@ -115,8 +116,10 @@ class _ServiceGroup:
     profiles: list[str] = field(default_factory=list)
     rules: list[str] = field(default_factory=list)
     devices: list[str] = field(default_factory=list)
-    #: device_id → 该设备上被这个 VIP 引用的池名（成员数按设备算，避免主备重复计数）
-    pools_by_device: dict[int, list[str]] = field(default_factory=dict)
+    #: 云负载均衡实例 ID（与本地 devices 分开：云实例名不是设备主机名）
+    cloud_instances: list[str] = field(default_factory=list)
+    #: 每个来源自己的成员数（各设备 / 各云实例各一份，取最大值，主备不重复相加）
+    member_counts: list[int] = field(default_factory=list)
 
 
 def _vserver_index(device_ids: set[int]) -> dict[tuple[int, str, str], GtmVServer]:
@@ -201,12 +204,14 @@ def _member_counts(device_ids: set[int]) -> dict[tuple[int, str], int]:
     return {(row["device_id"], row["pool_name"]): row["total"] for row in rows}
 
 
-def _build_service_groups(result: BuildResult) -> tuple[dict[str, _ServiceGroup], dict[tuple[int, str], int]]:
+def _add_local_services(groups: dict[str, _ServiceGroup], result: BuildResult) -> None:
+    """本地设备（F5 / A10 等）的 ``LtmVirtualServer`` → 服务分组。"""
     vservers = list(LtmVirtualServer.objects.select_related("device").order_by("device__hostname", "name", "pk"))
     device_ids = {vserver.device_id for vserver in vservers}
     member_counts = _member_counts(device_ids)
 
-    groups: dict[str, _ServiceGroup] = {}
+    # 同一台设备上一个 VIP 引多个池时成员数求和；一台设备给这个 VIP 一份成员数
+    pools_by_device: dict[str, dict[int, list[str]]] = {}
     for vserver in vservers:
         vip = (vserver.vs_address or "").strip()
         if not vip:
@@ -224,17 +229,51 @@ def _build_service_groups(result: BuildResult) -> tuple[dict[str, _ServiceGroup]
             group.devices.append(vserver.device.hostname)
         if vserver.pool:
             group.pools.append(vserver.pool)
-            group.pools_by_device.setdefault(vserver.device_id, []).append(vserver.pool)
-    return groups, member_counts
+            pools_by_device.setdefault(key, {}).setdefault(vserver.device_id, []).append(vserver.pool)
+
+    for key, per_device in pools_by_device.items():
+        for device_id, pools in per_device.items():
+            groups[key].member_counts.append(sum(member_counts.get((device_id, pool), 0) for pool in pools))
 
 
-def _service_member_count(group: _ServiceGroup, member_counts: dict[tuple[int, str], int]) -> int:
-    """一台设备上一个 VIP 引多个池时求和，再取各设备最大值——主备是同一份配置，不能相加。"""
-    per_device = [sum(member_counts.get((device_id, pool), 0) for pool in pools) for device_id, pools in group.pools_by_device.items()]
-    return max(per_device, default=0)
+def _add_cloud_services(groups: dict[str, _ServiceGroup], result: BuildResult) -> None:
+    """云平台 SLB 监听 → 服务分组（归一键同样起 ``VIP#port``）。
+
+    监听自身不存地址，VIP 取所属实例的服务地址；实例地址缺失的监听没有可归并的键，
+    直接跳过。成员数取监听所关联服务器组的后端数（主备组的备份也计入，与本地池成员
+    数口径一致）。
+    """
+    listeners = list(AliyunLbListener.objects.select_related("load_balancer").order_by("load_balancer_id", "port", "protocol"))
+    if not listeners:
+        return
+
+    group_names = dict(AliyunLbServerGroup.objects.values_list("server_group_id", "name"))
+    backend_rows = AliyunLbBackendServer.objects.values("server_group__server_group_id").annotate(total=Count("id"))
+    backend_counts = {row["server_group__server_group_id"]: row["total"] for row in backend_rows}
+
+    for listener in listeners:
+        vip = (listener.load_balancer.address or "").strip()
+        if not vip:
+            result.skipped += 1
+            continue
+        port = (listener.port or "").strip()
+        key = lb_asset_key(vip, port)
+        group = groups.setdefault(key, _ServiceGroup(asset_key=key, vip=vip, port=port))
+        group.protocols.append(listener.protocol or "")
+        group.statuses.append(listener.status or "")
+        if listener.server_group_id:
+            group.pools.append(group_names.get(listener.server_group_id) or listener.server_group_id)
+            group.member_counts.append(backend_counts.get(listener.server_group_id, 0))
+        if listener.load_balancer.load_balancer_id not in group.cloud_instances:
+            group.cloud_instances.append(listener.load_balancer.load_balancer_id)
 
 
-def _service_draft(group: _ServiceGroup, member_counts: dict[tuple[int, str], int]) -> SoftAssetDraft:
+def _service_member_count(group: _ServiceGroup) -> int:
+    """各来源成员数的最大值：主备是同一份配置、云实例与本地设备也可能同服务，不能相加。"""
+    return max(group.member_counts, default=0)
+
+
+def _service_draft(group: _ServiceGroup) -> SoftAssetDraft:
     conflict_fields = []
     if _differs([protocol for protocol in group.protocols if protocol]):
         conflict_fields.append("protocol")
@@ -249,10 +288,11 @@ def _service_draft(group: _ServiceGroup, member_counts: dict[tuple[int, str], in
             "port": group.port,
             "protocol": group.protocols[0] if group.protocols else "",
             "pools": _union([group.pools]),
-            "member_count": _service_member_count(group, member_counts),
+            "member_count": _service_member_count(group),
             "profiles": _union([group.profiles]),
             "rules": _union([group.rules]),
             "devices": group.devices,
+            "cloud_instances": group.cloud_instances,
             "status": group.statuses[0] if group.statuses else "",
             "inconsistent": bool(conflict_fields),
             "conflict_fields": conflict_fields,
@@ -261,8 +301,10 @@ def _service_draft(group: _ServiceGroup, member_counts: dict[tuple[int, str], in
 
 
 def build_lb_drafts() -> BuildResult:
-    """``LtmVirtualServer`` → 负载均衡服务候选值：按 ``VIP#port`` 跨设备归并。"""
+    """本地配置行 + 云 SLB 监听 → 负载均衡服务候选值：按 ``VIP#port`` 归并。"""
     result = BuildResult()
-    groups, member_counts = _build_service_groups(result)
-    result.drafts = [_service_draft(group, member_counts) for group in groups.values()]
+    groups: dict[str, _ServiceGroup] = {}
+    _add_local_services(groups, result)
+    _add_cloud_services(groups, result)
+    result.drafts = [_service_draft(group) for group in groups.values()]
     return result

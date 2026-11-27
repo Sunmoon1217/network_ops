@@ -41,11 +41,19 @@ export const TABLE_KEYS = {
   routingTable: 'config.routing-table', // 路由表 预留
   arpMac: 'config.arp-mac', // ARP/MAC 预留
 
+  // 云平台 SLB（/config/cloud-lb）：一页四表，实例是主表
+  cloudLbInstances: 'config.cloud-lb.instances',
+  cloudLbListeners: 'config.cloud-lb.listeners',
+  cloudLbServerGroups: 'config.cloud-lb.server-groups',
+  cloudLbProfiles: 'config.cloud-lb.profiles',
+
   // ── asset ────────────────────────────────────────────────
   assetDomains: 'asset.domains', // 域名资产（/asset/domain）
   assetLoadBalancers: 'asset.load-balancers', // 负载均衡资产（/asset/load-balancer）
 
   // ── ipam ─────────────────────────────────────────────────
+  cloudVpcRouteTables: 'ipam.cloud-route-tables', // 云路由表（/asset/cloud-network）
+  cloudVpcSwitches: 'ipam.cloud-vswitches', // 云交换机（同页）
   ipamSubnets: 'ipam.subnets', // 网段（/ipam/subnets）预留
   ipamAddresses: 'ipam.ip-addresses', // IP 地址 预留
   ipamTags: 'ipam.tags', // 标签 预留

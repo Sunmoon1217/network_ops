@@ -154,3 +154,35 @@ class RouteSerializer(ParentClass):
 @model(model=cm.ArpMac)
 class ArpMacSerializer(DeviceRelatedSerializer):
     pass
+
+
+# 云平台 SLB 配置行（不继承 ConfigBase：云负载均衡没有 Device）
+@model(model=cm.AliyunLoadBalancer)
+class AliyunLoadBalancerSerializer(ParentClass):
+    pass
+
+
+@model(model=cm.AliyunLbListener)
+class AliyunLbListenerSerializer(ParentClass):
+    pass
+
+
+@model(model=cm.AliyunProtocol)
+class AliyunProtocolSerializer(ParentClass):
+    load_balancer_id = serializers.CharField(source="listener.load_balancer.load_balancer_id", read_only=True)
+
+
+@model(model=cm.AliyunProfile)
+class AliyunProfileSerializer(ParentClass):
+    load_balancer_id = serializers.CharField(source="load_balancer.load_balancer_id", read_only=True, default="")
+
+
+@model(model=cm.AliyunLbServerGroup)
+class AliyunLbServerGroupSerializer(ParentClass):
+    load_balancer_id = serializers.CharField(source="load_balancer.load_balancer_id", read_only=True)
+    backend_count = serializers.IntegerField(source="backends.count", read_only=True)
+
+
+@model(model=cm.AliyunLbBackendServer)
+class AliyunLbBackendServerSerializer(ParentClass):
+    server_group_id = serializers.CharField(source="server_group.server_group_id", read_only=True)

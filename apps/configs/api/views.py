@@ -10,6 +10,12 @@ from assets.models import Device
 from configs.config_owner import resolve_config_owner
 from configs.models import (
     AddressBook,
+    AliyunLbBackendServer,
+    AliyunLbListener,
+    AliyunLbServerGroup,
+    AliyunLoadBalancer,
+    AliyunProfile,
+    AliyunProtocol,
     ArpMac,
     DeviceAccount,
     DeviceConfig,
@@ -38,6 +44,12 @@ from configs.models import (
 )
 from configs.serializers.config import (
     AddressBookSerializer,
+    AliyunLbBackendServerSerializer,
+    AliyunLbListenerSerializer,
+    AliyunLbServerGroupSerializer,
+    AliyunLoadBalancerSerializer,
+    AliyunProfileSerializer,
+    AliyunProtocolSerializer,
     ArpMacSerializer,
     DeviceAccountSerializer,
     DeviceConfigSerializer,
@@ -424,4 +436,90 @@ class ArpMacViewSet(viewsets.ReadOnlyModelViewSet):
         arp_type = self.request.query_params.get("arp_type")
         if arp_type:
             qs = qs.filter(arp_type=arp_type)
+        return qs
+
+
+# 云平台 SLB 配置行（只读）：写入只由 ingest 的 sync_aliyun_slb 负责
+class AliyunLoadBalancerViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = AliyunLoadBalancer.objects.all()
+    serializer_class = AliyunLoadBalancerSerializer
+    search_fields = ("load_balancer_id", "load_balancer_name", "address", "vpc_id")
+    ordering_fields = ("load_balancer_id", "load_balancer_name", "created_at")
+
+
+class AliyunLbListenerViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = AliyunLbListener.objects.select_related("load_balancer").all()
+    serializer_class = AliyunLbListenerSerializer
+    search_fields = ("port", "protocol", "load_balancer__load_balancer_id", "load_balancer__load_balancer_name", "load_balancer__address")
+    ordering_fields = ("port", "protocol", "created_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        load_balancer_id = self.request.query_params.get("load_balancer")
+        if load_balancer_id:
+            qs = qs.filter(load_balancer__load_balancer_id=load_balancer_id)
+        return qs
+
+
+class AliyunLbServerGroupViewSet(viewsets.ReadOnlyModelViewSet):
+    # backends 预取后 backends.count() 走缓存，不逐行查库
+    queryset = AliyunLbServerGroup.objects.select_related("load_balancer").prefetch_related("backends")
+    serializer_class = AliyunLbServerGroupSerializer
+    search_fields = ("server_group_id", "name", "load_balancer__load_balancer_id")
+    ordering_fields = ("name", "group_type", "created_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        load_balancer_id = self.request.query_params.get("load_balancer")
+        if load_balancer_id:
+            qs = qs.filter(load_balancer__load_balancer_id=load_balancer_id)
+        group_type = self.request.query_params.get("group_type")
+        if group_type:
+            qs = qs.filter(group_type=group_type)
+        return qs
+
+
+class AliyunLbBackendServerViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = AliyunLbBackendServer.objects.select_related("server_group").all()
+    serializer_class = AliyunLbBackendServerSerializer
+    search_fields = ("server_id", "address", "server_group__name", "server_group__server_group_id")
+    ordering_fields = ("address", "weight", "created_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        server_group_id = self.request.query_params.get("server_group")
+        if server_group_id:
+            qs = qs.filter(server_group__server_group_id=server_group_id)
+        return qs
+
+
+class AliyunProtocolViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = AliyunProtocol.objects.select_related("listener__load_balancer").all()
+    serializer_class = AliyunProtocolSerializer
+    search_fields = ("port", "protocol", "scheduler", "tls_cipher_policy_id", "certificate_id", "acl_id")
+    ordering_fields = ("port", "protocol", "created_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get("load_balancer"):
+            qs = qs.filter(listener__load_balancer__load_balancer_id=params["load_balancer"])
+        if params.get("tls_cipher_policy"):
+            qs = qs.filter(tls_cipher_policy_id=params["tls_cipher_policy"])
+        return qs
+
+
+class AliyunProfileViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = AliyunProfile.objects.select_related("load_balancer").all()
+    serializer_class = AliyunProfileSerializer
+    search_fields = ("profile_id", "name", "load_balancer__load_balancer_id")
+    ordering_fields = ("name", "profile_type", "created_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get("profile_type"):
+            qs = qs.filter(profile_type=params["profile_type"])
+        if params.get("load_balancer"):
+            qs = qs.filter(load_balancer__load_balancer_id=params["load_balancer"])
         return qs
