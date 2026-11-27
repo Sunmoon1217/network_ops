@@ -38,6 +38,7 @@ class AliyunVPC(models.Model):
     class Meta:
         verbose_name = "阿里云 VPC"
         verbose_name_plural = verbose_name
+        ordering = ("vpc_id",)
 
     def __str__(self):
         return f"{self.vpc_name} ({self.vpc_id})"
@@ -67,6 +68,7 @@ class AliyunVSwitch(models.Model):
     class Meta:
         verbose_name = "阿里云交换机"
         verbose_name_plural = verbose_name
+        ordering = ("vswitch_id",)
 
     def __str__(self):
         return f"{self.vswitch_name} ({self.vswitch_id})"

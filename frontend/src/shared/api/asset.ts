@@ -12,3 +12,13 @@ export const getLoadBalancerServices = (params?: Record<string, any>) =>
 
 export const getLoadBalancerService = (id: number) =>
   api.get(`/api/assets/load-balancer-services/${id}/`)
+
+/** 云资源缓存（只读，写入由后端 sync_aliyun_vpc 负责） */
+export const getAliyunVRouterTables = (params?: Record<string, any>) =>
+  api.get('/api/assets/aliyun-route-tables/', { params })
+
+export const getAliyunVPCs = (params?: Record<string, any>) =>
+  api.get('/api/assets/aliyun-vpcs/', { params })
+
+export const getAliyunVSwitches = (params?: Record<string, any>) =>
+  api.get('/api/assets/aliyun-vswitches/', { params })

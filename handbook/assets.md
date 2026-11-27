@@ -250,7 +250,9 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 - **写入权归 assets**（见 `design/layering.md`「跨域写入」）。
 - **路由表**：`AliyunVRouterTable` 一张表装系统 / 自定义路由表，条目内嵌在 `routes` JSON
   （目标网段、条目类型、下一跳类型 / ID / 地址、状态），与 `AliyunVSwitch.route_table` 同一取舍。
-  命令 `python manage.py sync_aliyun_vpc [--account] [--prune] [--dry-run]`。
+  命令 `python manage.py sync_aliyun_vpc [--account] [--prune] [--dry-run]`；只读接口
+  `/api/assets/aliyun-vpcs/`、`aliyun-vswitches/`、`aliyun-route-tables/`，
+  前端页 `/asset/cloud-network`（路由表为主，交换机同页）。
 - 阿里云通道在 `core/integrations/aliyun/`，见 [`integrations.md`](integrations.md)「阿里云通道」。
 - **负载均衡不在这一组**：实例 / 监听 / 服务器组 / 后端是配置行，归 configs，见下节。
 
@@ -293,6 +295,9 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 - **只读接口**：`/api/configs/aliyun-load-balancers/`、`aliyun-lb-listeners/`、
   `aliyun-protocols/`、`aliyun-profiles/`、`aliyun-lb-server-groups/`、
   `aliyun-lb-backend-servers/`（写入只由同步命令负责）。
+- **前端页** `/config/cloud-lb`：实例是主表，展开行按实例懒加载「监听 + 协议参数」与
+  「服务器组 + 后端」；修饰对象是账号级清单，放页底独立表（可跨实例复用，挂在实例展开里会重复）。
+  展开时才拉详情，避免整页 N+1。
 
 ## API 视图（`api/views.py`）
 

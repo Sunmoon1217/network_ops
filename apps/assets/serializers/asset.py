@@ -311,3 +311,19 @@ def _format_service_entry(entry) -> str:
 
     label = service_label(entry.protocol, entry.port, entry.port2)
     return label or entry.name
+
+
+# 云资源缓存（外部事实副本，只读；写入由 ingest 的同步命令负责）
+@model(model=models.AliyunVPC)
+class AliyunVPCSerializer(ParentClass):
+    pass
+
+
+@model(model=models.AliyunVSwitch)
+class AliyunVSwitchSerializer(ParentClass):
+    pass
+
+
+@model(model=models.AliyunVRouterTable)
+class AliyunVRouterTableSerializer(ParentClass):
+    pass

@@ -64,7 +64,7 @@ const router = createRouter({
         { path: 'subnets/:id/edit', name: 'asset-subnet-edit', component: () => import('@netops/views/ipam/forms/SubnetForm.vue'), meta: { requiresOperator: true } },
         { path: 'load-balancer', name: 'asset-load-balancer', component: () => import('@netops/views/asset/load-balancer.vue'), meta: { title: '负载均衡（资产）' } },
         { path: 'domain', name: 'asset-domain', component: () => import('@netops/views/asset/domain.vue'), meta: { title: '域名（资产）' } },
-        { path: 'cloud-network', name: 'asset-cloud-network', component: () => import('@netops/views/common/UnderConstruction.vue'), meta: { title: '云资产（VPC/VSwitch）' } },
+        { path: 'cloud-network', name: 'asset-cloud-network', component: () => import('@netops/views/asset/cloud-network.vue'), meta: { title: '云资产（VPC/VSwitch/路由表）' } },
         { path: 'link', name: 'asset-link', component: () => import('@netops/views/common/UnderConstruction.vue'), meta: { title: '链路信息' } },
         // 应用服务：应用系统、数据库实例
         { path: 'application', name: 'asset-application', component: () => import('@netops/views/common/UnderConstruction.vue'), meta: { title: '应用系统' } },
@@ -97,7 +97,7 @@ const router = createRouter({
         // 负载均衡
         { path: 'slb', name: 'config-slb', component: () => import('@netops/views/config/lb/slb.vue') },
         { path: 'gslb', name: 'config-gslb', component: () => import('@netops/views/config/lb/gslb.vue') },
-        { path: 'cloud-lb', name: 'config-cloud-lb', component: () => import('@netops/views/common/UnderConstruction.vue'), meta: { title: '云LB配置' } },
+        { path: 'cloud-lb', name: 'config-cloud-lb', component: () => import('@netops/views/config/lb/cloud-lb.vue'), meta: { title: '云LB配置' } },
         // 网络基础
         { path: 'routing-table', name: 'config-routing-table', component: () => import('@netops/views/config/network/routing-table.vue') },
         { path: 'arp-mac', name: 'config-arp-mac', component: () => import('@netops/views/config/network/arp-mac.vue') },

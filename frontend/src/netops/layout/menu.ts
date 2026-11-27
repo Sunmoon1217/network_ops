@@ -72,7 +72,7 @@ export const menuOptions: MenuItem[] = [
         children: [
           { index: '/config/slb', label: '本地LB(SLB)' },
           { index: '/config/gslb', label: '全局LB(GSLB)' },
-          { index: '/config/cloud-lb', label: '云LB配置' },
+          { index: '/config/cloud-lb', label: '云平台LB（阿里云）' },
         ],
       },
       {
