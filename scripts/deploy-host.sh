@@ -26,6 +26,7 @@ GUNICORN_MAX_REQUESTS_JITTER="${GUNICORN_MAX_REQUESTS_JITTER:-0}"
 GUNICORN_LOG_LEVEL="${GUNICORN_LOG_LEVEL:-info}"
 
 CELERY_CONCURRENCY="${CELERY_CONCURRENCY:-2}"
+CELERY_MAX_TASKS_PER_CHILD="${CELERY_MAX_TASKS_PER_CHILD:-50}"
 CELERY_LOGLEVEL="${CELERY_LOGLEVEL:-info}"
 
 # 前置检查
@@ -175,10 +176,11 @@ cmd_app() {
 }
 
 cmd_worker() {
-    # 命令与 entrypoint/worker.sh 一致：两个队列一起消费，并发默认 2
+    # 命令与 entrypoint/worker.sh 一致：两个队列一起消费，并发默认 2，子进程按任务数轮换
     exec uv run celery -A netops worker \
         -Q celery,access_flow \
         --concurrency="$CELERY_CONCURRENCY" \
+        --max-tasks-per-child="$CELERY_MAX_TASKS_PER_CHILD" \
         --loglevel="$CELERY_LOGLEVEL"
 }
 

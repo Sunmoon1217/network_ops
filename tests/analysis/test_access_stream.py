@@ -4,7 +4,11 @@
 ``handle_message``；消费者命令的 ACK 行为用假 client 验证（成功才 ack、失败留 PEL）。
 """
 
+import inspect
+
 import pytest
+import redis
+from django.conf import settings
 
 from analysis.access_stream import decode_message, encode_message, handle_message
 from analysis.management.commands.access_flow_consumer import Command as ConsumerCommand
@@ -150,9 +154,20 @@ def test_handle_message_clears_device_when_no_policies_left():
 class _FakeClient:
     def __init__(self):
         self.acked: list[str] = []
+        self.deleted: list[str] = []
+        self.deliveries: dict[str, int] = {}
 
     def xack(self, stream: str, group: str, message_id: str) -> None:
         self.acked.append(message_id)
+
+    def xdel(self, stream: str, *message_ids: str) -> None:
+        self.deleted.extend(message_ids)
+
+    # 与 redis-py 真签名同形（count 必填），漏传参数会在测试里直接 TypeError
+    def xpending_range(self, name, groupname, min, max, count, consumername=None, idle=None):
+        if min in self.deliveries:
+            return [{"message_id": min, "times_delivered": self.deliveries[min]}]
+        return []
 
 
 def test_consumer_acks_after_successful_handle(monkeypatch):
@@ -176,6 +191,63 @@ def test_consumer_keeps_message_on_failure(monkeypatch):
     ConsumerCommand()._process(client, "100-0", {"flows": b"[]"})
 
     assert client.acked == []
+
+
+def test_consumer_dead_letters_at_threshold_before_processing(monkeypatch):
+    """已投递 ≥ 阈值的毒消息在处理前判死：XACK + XDEL，不碰载荷。"""
+    handled: list = []
+    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: handled.append(fields) or (1, 0))
+    client = _FakeClient()
+    client.deliveries["100-0"] = settings.ACCESS_FLOW_MAX_DELIVERIES
+
+    ConsumerCommand()._process(client, "100-0", {"flows": b"[]", "hostname": b"fw-1", "device_id": b"7"})
+
+    assert handled == [], "判死的消息不应被处理"
+    assert client.acked == ["100-0"], "XACK 出 PEL，停止重投"
+    assert client.deleted == ["100-0"], "XDEL 释放 redis 里的大载荷"
+
+
+def test_consumer_processes_below_dead_letter_threshold(monkeypatch):
+    """阈值以下照常处理：判死只针对反复失败的毒消息，不误伤正常重投。"""
+    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: (1, 0))
+    client = _FakeClient()
+    client.deliveries["100-0"] = settings.ACCESS_FLOW_MAX_DELIVERIES - 1
+
+    ConsumerCommand()._process(client, "100-0", {"flows": b"[]"})
+
+    assert client.acked == ["100-0"]
+    assert client.deleted == []
+
+
+def test_consumer_fails_open_when_pending_lookup_fails(monkeypatch):
+    """XPENDING 查询失败按首次投递处理：宁可多试一次，也不能把正常消息误判死。"""
+
+    class _BrokenPending(_FakeClient):
+        def xpending_range(self, *args, **kwargs):
+            raise RuntimeError("redis hiccup")
+
+    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: (1, 0))
+    client = _BrokenPending()
+
+    ConsumerCommand()._process(client, "100-0", {"flows": b"[]"})
+
+    assert client.acked == ["100-0"]
+    assert client.deleted == []
+
+
+def test_consumer_count_default_bounds_fetch_memory():
+    """--count 是单轮内存上界：一条消息最坏几十 MB，调大前先想内存。"""
+    parser = ConsumerCommand().create_parser("manage.py", "access_flow_consumer")
+    assert parser.parse_args([]).count == 10
+
+
+def test_fake_pending_signature_matches_redis_py():
+    """假 client 的 xpending_range 必须与 redis-py 同形，漏传 count 才能在测试里暴露。"""
+
+    def shape(fn):
+        return [(p.name, p.default is inspect.Parameter.empty) for p in inspect.signature(fn).parameters.values()]
+
+    assert shape(_FakeClient.xpending_range) == shape(redis.Redis.xpending_range)
 
 
 def test_consumer_startup_message_uses_command_output(monkeypatch):

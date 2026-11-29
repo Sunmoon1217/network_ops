@@ -3,14 +3,16 @@
 **只能跑一个实例**（消费者组会把消息摊给多个成员，多起一个就变成多写者，
 「先查后合并」的前提就没了）——docker-compose 里的 access-flow-consumer 就是这一个。
 
-每条消息 = 一台设备的完整重建；**入库成功才 XACK**，失败不 ack（留在 PEL 等收尸）。
-心跳语义、XAUTOCLAIM 时机与 cast 的理由见 handbook/analysis.md
+每条消息 = 一台设备的完整重建；**入库成功才 XACK**，失败不 ack（留在 PEL 等收尸）；
+重投到阈值则**处理前判死**（XACK + XDEL），防止超大载荷反复打挂进程。
+心跳语义、XAUTOCLAIM 时机与判死理由见 handbook/analysis.md
 """
 
 import signal
 from logging import getLogger
 from typing import cast
 
+from django.conf import settings
 from django.core.management.base import BaseCommand
 
 logger = getLogger(__name__)
@@ -72,14 +74,18 @@ class Command(BaseCommand):
                 continue
 
             for _stream_name, messages in responses or []:
-                for message_id, fields in messages:
+                # 弹出即释放：整轮载荷（每条最坏几十 MB）不压到轮末
+                while messages:
+                    message_id, fields = messages.pop(0)
                     self._process(client, message_id, fields)
 
             # 收尸：上次没来得及 ack 就退出的成员留下的消息。空闲超 60s 才接管，
             # 避免抢还在正常处理中的批次。
             try:
                 claimed = client.xautoclaim(STREAM, GROUP, name, min_idle_time=60_000, start_id="0-0", count=count)
-                for message_id, fields in claimed[1] if len(claimed) >= 2 else []:
+                pending = list(claimed[1]) if len(claimed) >= 2 else []
+                while pending:
+                    message_id, fields = pending.pop(0)
                     self._process(client, message_id, fields)
             except Exception:
                 logger.warning("XAUTOCLAIM 失败（忽略，下一轮再试）", exc_info=True)
@@ -91,12 +97,44 @@ class Command(BaseCommand):
         self.stdout.flush()
 
     def _process(self, client, message_id, fields) -> None:
-        from analysis.access_stream import GROUP, STREAM, handle_message
+        from analysis.access_stream import GROUP, STREAM, as_str, handle_message
+
+        # 判死必须在处理**之前**：超大载荷 OOM 是 SIGKILL，进不了 except
+        deliveries = self._deliveries(client, message_id)
+        if deliveries is not None and deliveries >= settings.ACCESS_FLOW_MAX_DELIVERIES:
+            client.xack(STREAM, GROUP, message_id)
+            client.xdel(STREAM, message_id)
+            hostname = as_str(fields.get(b"hostname", fields.get("hostname")))
+            device_id = as_str(fields.get(b"device_id", fields.get("device_id")))
+            logger.critical(
+                "访问流消息判死（已投递 %s 次 ≥ %s），丢弃并停止重投: message=%s device=%s(%s)；如需重建: manage.py rebuild_access_flows --device %s",
+                deliveries,
+                settings.ACCESS_FLOW_MAX_DELIVERIES,
+                as_str(message_id),
+                device_id,
+                hostname,
+                hostname,
+            )
+            return
 
         try:
             created, updated = handle_message(fields)
             client.xack(STREAM, GROUP, message_id)
-            logger.info("已入库 %s: +%s ~%s", message_id, created, updated)
+            logger.info("已入库 %s: +%s ~%s", as_str(message_id), created, updated)
         except Exception:
             # 不 ack：消息留在 PEL，等 XAUTOCLAIM 重投；持续失败靠日志暴露
-            logger.exception("处理访问流消息失败（不 ack，等待重投）: %s", message_id)
+            logger.exception("处理访问流消息失败（不 ack，等待重投）: %s", as_str(message_id))
+
+    def _deliveries(self, client, message_id) -> int | None:
+        """这条消息已投递多少次；查不到或查询失败返回 None（按首次投递处理）。"""
+        from analysis.access_stream import GROUP, STREAM, as_str
+
+        try:
+            entries = client.xpending_range(STREAM, GROUP, min=message_id, max=message_id, count=1) or []
+        except Exception:
+            logger.warning("XPENDING 查询投递次数失败（按首次投递处理）: %s", as_str(message_id), exc_info=True)
+            return None
+        for entry in entries:
+            if as_str(entry.get("message_id")) == as_str(message_id):
+                return int(entry.get("times_delivered") or 0)
+        return None
