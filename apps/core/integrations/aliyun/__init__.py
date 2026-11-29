@@ -8,14 +8,17 @@
 from .client import AliyunASAPI, aliyunapi, get_client
 from .products import ecs_call, slb_call, sls_call, vpc_call
 from .response import AsapiResponse, LoadBalancesResponse
+from .sls import MAX_LIMIT, query_logs
 
 __all__ = [
     "AliyunASAPI",
     "AsapiResponse",
     "LoadBalancesResponse",
+    "MAX_LIMIT",
     "aliyunapi",
     "ecs_call",
     "get_client",
+    "query_logs",
     "slb_call",
     "sls_call",
     "vpc_call",

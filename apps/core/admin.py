@@ -1,7 +1,7 @@
 from django.contrib import admin
 
 from . import tasktypes
-from .models import IntegrationHealth, Stage, Task, Token, User, UserPreference
+from .models import IntegrationHealth, SlsLogstore, SlsProject, SlsQueryTemplate, Stage, Task, Token, User, UserPreference
 
 admin.site.site_header = "网络运维管理平台"
 admin.site.site_title = "网络运维管理平台"
@@ -188,3 +188,35 @@ class IntegrationHealthAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+class SlsLogstoreInline(admin.TabularInline):
+    model = SlsLogstore
+    extra = 0
+    fields = ("name", "description")
+
+
+@admin.register(SlsProject)
+class SlsProjectAdmin(admin.ModelAdmin):
+    list_display = ("id", "name", "account", "endpoint", "description", "updated_at")
+    list_filter = ("account",)
+    search_fields = ("name", "description", "endpoint")
+    inlines = (SlsLogstoreInline,)
+
+
+@admin.register(SlsLogstore)
+class SlsLogstoreAdmin(admin.ModelAdmin):
+    list_display = ("id", "name", "project", "description", "updated_at")
+    list_filter = (("project", admin.RelatedOnlyFieldListFilter),)
+    search_fields = ("name", "description", "project__name")
+    list_select_related = ("project",)
+    autocomplete_fields = ("project",)
+
+
+@admin.register(SlsQueryTemplate)
+class SlsQueryTemplateAdmin(admin.ModelAdmin):
+    list_display = ("id", "name", "logstore", "time_range", "order", "updated_at")
+    list_filter = (("logstore", admin.RelatedOnlyFieldListFilter),)
+    search_fields = ("name", "query", "logstore__name", "logstore__project__name")
+    list_select_related = ("logstore", "logstore__project")
+    autocomplete_fields = ("logstore",)

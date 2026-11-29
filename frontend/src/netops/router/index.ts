@@ -162,7 +162,7 @@ const router = createRouter({
         { path: 'rack-view', name: 'tools-rack-view', component: () => import('@netops/views/tools/rack-view.vue') },
         { path: 'subnet-calc', name: 'tools-subnet-calc', component: () => import('@netops/views/tools/subnet-calc.vue') },
         { path: 'dns-query', name: 'tools-dns-query', component: () => import('@netops/views/tools/dns-query.vue') },
-        { path: 'sls-query', name: 'tools-sls-query', component: () => import('@netops/views/common/UnderConstruction.vue'), meta: { title: 'SLS 日志查询' } },
+        { path: 'sls-query', name: 'tools-sls-query', component: () => import('@netops/views/tools/sls-query.vue'), meta: { title: 'SLS 日志查询' } },
         { path: 'internet-asset', name: 'tools-internet-asset', component: () => import('@netops/views/tools/internet-asset.vue') },
         { path: 'parser-mapping', name: 'tools-parser-mapping', component: () => import('@netops/views/tools/parser-mapping.vue') },
       ],
