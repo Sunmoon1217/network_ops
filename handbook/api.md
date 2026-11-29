@@ -59,6 +59,8 @@ ingest 的 Excel 导入、analysis 的 overview——四个 app 抢一个前缀�
 | `/api/core/tasks/<id>/cancel/` | 取消任务（已结束的返回 400） |
 | `/api/core/stages/` | 阶段列表（只读，可按 `task` / `stage_type` / `status` 过滤） |
 | `/api/core/integrations/` | 外部连接实例与健康状态（只读）：provider 自描述 + 最近一次探活（`status` / `checked_at` / `error`），未探过为 `unknown` |
+| `/api/core/sls-projects/`、`/api/core/sls-logstores/`、`/api/core/sls-query-templates/` | SLS 查询登记项（只读，维护走 admin）；Logstore 可按 `?project=` 过滤，模板可按 `?logstore=` 过滤 |
+| `/api/core/sls/query/` | 按登记 Logstore 查询 SLS 日志（POST：`logstore` / `query` / `from_time` / `to_time` / `limit` / `reverse`，时间为 epoch 秒）；登录用户均可查询 |
 
 ## assets（`assets/api/urls.py`，前缀 `/api/assets/`）
 

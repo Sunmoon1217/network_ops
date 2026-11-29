@@ -2,12 +2,16 @@ from django.urls import include, path
 from rest_framework.routers import SimpleRouter
 from rest_framework.urls import app_name
 
-from . import auth, preferences, views
+from . import auth, preferences, sls, views
 
 router = SimpleRouter(trailing_slash=True)
 # 任务工作流：新建任务即投递采集阶段，阶段只读
 router.register(r"tasks", views.TaskViewSet, basename="task")
 router.register(r"stages", views.StageViewSet, basename="stage")
+# SLS 日志查询的登记项（只读，维护走 admin）
+router.register(r"sls-projects", sls.SlsProjectViewSet, basename="sls-project")
+router.register(r"sls-logstores", sls.SlsLogstoreViewSet, basename="sls-logstore")
+router.register(r"sls-query-templates", sls.SlsQueryTemplateViewSet, basename="sls-query-template")
 
 app_name = "core-api"  # noqa: F811
 urlpatterns = [
@@ -20,5 +24,6 @@ urlpatterns = [
     # 前端界面偏好（表格列宽等），按用户存取
     path("me/preferences/", preferences.preferences, name="preferences"),
     path("core/integrations/", views.IntegrationHealthView.as_view(), name="integration-health"),
+    path("core/sls/query/", sls.SlsQueryView.as_view(), name="sls-query"),
     path("core/", include(router.urls)),
 ]

@@ -13,4 +13,5 @@ export * from './inspection'
 export * from './spreadsheet'
 export * from './document'
 export * from './cloud'
+export * from './sls'
 

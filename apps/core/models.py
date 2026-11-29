@@ -202,6 +202,76 @@ class Stage(models.Model):
         return tasktypes.label_for(self.stage_type)
 
 
+class SlsProject(models.Model):
+    """SLS Project 登记：查询时按登记项取账号与 endpoint。"""
+
+    ACCOUNT_CHOICES = (
+        ("prod", "生产"),
+        ("test", "测试"),
+    )
+
+    name = models.CharField(max_length=128, unique=True, verbose_name="Project 名称")
+    account = models.CharField(max_length=16, choices=ACCOUNT_CHOICES, default="prod", verbose_name="阿里云账号")
+    endpoint = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        verbose_name="Endpoint",
+        help_text="留空使用 ALIYUN_SLS_ENDPOINT，未配置时按 region 推导 <region>.log.aliyuncs.com",
+    )
+    description = models.CharField(max_length=255, blank=True, default="", verbose_name="说明")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    class Meta:
+        verbose_name = "SLS Project"
+        verbose_name_plural = verbose_name
+        ordering = ("name",)
+
+    def __str__(self):
+        return self.name
+
+
+class SlsLogstore(models.Model):
+    """SLS Logstore 登记，隶属一个 Project。"""
+
+    project = models.ForeignKey(SlsProject, on_delete=models.CASCADE, related_name="logstores", verbose_name="Project")
+    name = models.CharField(max_length=128, verbose_name="Logstore 名称")
+    description = models.CharField(max_length=255, blank=True, default="", verbose_name="说明")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    class Meta:
+        verbose_name = "SLS Logstore"
+        verbose_name_plural = verbose_name
+        ordering = ("project__name", "name")
+        constraints = (models.UniqueConstraint(fields=("project", "name"), name="uni_sls_logstore_project_name"),)
+
+    def __str__(self):
+        return f"{self.project.name}/{self.name}"
+
+
+class SlsQueryTemplate(models.Model):
+    """Logstore 的常用查询模板；``time_range`` 是相对当前时间的秒数。"""
+
+    logstore = models.ForeignKey(SlsLogstore, on_delete=models.CASCADE, related_name="templates", verbose_name="Logstore")
+    name = models.CharField(max_length=128, verbose_name="模板名称")
+    query = models.TextField(verbose_name="查询语句")
+    time_range = models.PositiveIntegerField(default=3600, verbose_name="时间范围（秒）")
+    order = models.PositiveIntegerField(default=0, verbose_name="排序")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    class Meta:
+        verbose_name = "SLS 查询模板"
+        verbose_name_plural = verbose_name
+        ordering = ("order", "id")
+        constraints = (models.UniqueConstraint(fields=("logstore", "name"), name="uni_sls_template_logstore_name"),)
+
+    def __str__(self):
+        return f"{self.logstore} - {self.name}"
+
+
 class IntegrationHealth(models.Model):
     """外部连接的健康快照（跨进程可见），由 beat 探活 upsert，API 只读。
 
