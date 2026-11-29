@@ -105,11 +105,24 @@ def encode_message(device, flows: list[dict]) -> dict[str, str]:
     }
 
 
+#: 载荷告警线：消费端把每条消息整条物化进内存，超过就在生产侧点名内存大户设备
+_WARN_PAYLOAD_BYTES = 5 * 1024 * 1024
+
+
 def publish(device, flows: list[dict], client=None) -> None:
     client = client or get_redis()
     # redis 8.1 的 xadd 形如 ``fields: Dict[FieldT, EncodableT]``：FieldT 是值约束 TypeVar
     # 且嵌在不变位置，pyright 无法从 dict[str, str] 反推——运行期签名兼容，cast 掉即可。
     fields = cast("Any", encode_message(device, flows))
+    size = sum(len(v.encode()) for v in fields.values())
+    if size >= _WARN_PAYLOAD_BYTES:
+        logger.warning(
+            "访问流消息载荷 %s 字节（device=%s %s，%s 条组合）——这台设备是消费端内存大户",
+            size,
+            device.pk,
+            device.hostname,
+            len(flows),
+        )
     client.xadd(STREAM, fields, maxlen=stream_maxlen(), approximate=True)
 
 

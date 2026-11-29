@@ -120,6 +120,14 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
 数组按最终状态重算），重放不脏数据。处理失败**不 ack**：留在 PEL 等下一轮收尸，
 失败在日志里持续可见。
 
+**重投到阈值判死**（`ACCESS_FLOW_MAX_DELIVERIES`，默认 20）：处理**之前**查 XPENDING，
+投递次数达标就 `XACK + XDEL` 并打 `critical` 点名设备。原因是超大载荷 OOM 是 SIGKILL，
+进程进不了 `except`，只有处理前检查能断掉「重投 → 打挂 → 重启 → 再重投」死循环
+（2026-10 事故与 2026-11 复发都是这个形态）。判死丢的只是派生缓存快照，需要时
+`manage.py rebuild_access_flows --device <H>` 重建；阈值刻意**大于**监控告警线
+`max_deliveries=10`，先报警留人工处置窗口。生产侧 `publish` 对 ≥5MB 载荷打 warning，
+直接点名内存大户设备。
+
 ### 生产者侧（`tasks.py`）
 
 - 只做展开与投递，**不写库**；路由到独立队列 `access_flow`；
@@ -139,6 +147,9 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
 | Stream `maxlen` | `ACCESS_FLOW_MAX_QUEUE * 4` | 背压是主动限流，maxlen 是爆内存的最后防线 |
 | 心跳 TTL | 300s | 每轮循环**开头**盖章（不能等 `XREADGROUP` 成功：读超时走 except 也该盖章，否则持续失败会让心跳停更、把活着的进程判死） |
 | 设备锁 | 600s | 超时后 Redis 自动释放，`release()` 失败只告警 |
+| consumer `--count` | 10 | 单轮内存上界：一条消息 = 一台设备整机快照，最坏几十 MB；处理循环弹出即释放 |
+| `ACCESS_FLOW_MAX_DELIVERIES` | 20 | 毒消息判死阈值，必须大于监控告警线 10 |
+| worker `--max-tasks-per-child` | 50 | 子进程按任务数轮换；大设备展开留下的 RSS 不会归还，长期不轮换会持续上涨 |
 
 **积压口径是 `XINFO GROUPS` 的 `lag`，不是 XLEN**：XACK 不删条目，已消费的会一直躺到
 maxlen trim 才走——用 XLEN 会把「消化完了但条目还躺着」误判成积压，阈值调低后必然误触发。
@@ -160,7 +171,8 @@ Redis 不可达时 `backlog()` 返回 0（不背压）：真正的失败会在�
 
 ### 队列与消费者部署
 
-`worker` 以 `-Q celery,access_flow --concurrency=2` 一并消费。曾为它单开过
+`worker` 以 `-Q celery,access_flow --concurrency=2 --max-tasks-per-child=50` 一并消费
+（子进程轮换回收 RSS，`CELERY_MAX_TASKS_PER_CHILD` 可覆盖）。曾为它单开过
 `worker-access` 服务做故障域隔离，**已合并**：两条链皆低频，共享 2 个槽最坏是秒级排队，
 而独占服务是 +677MB / +16 进程的常驻保费；队列本身保持独立，出现主链被饿死的实测证据时
 再把独占服务加回来。

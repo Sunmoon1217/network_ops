@@ -132,7 +132,8 @@ venv / code 镜像并重跑 `code-init`**（技能 `docker-compose-behavior` 第
 `--bind` 与 `--worker-class` **写死、不做成变量**：`--bind` 与 nginx 的 upstream 耦合
 （改地址必须同步 nginx），gunicorn 默认 `127.0.0.1:8000` 一旦漏掉就是 502，且它是 **append**
 语义（追加只会多一个监听）。给变量等于给一个必然配错的旋钮。
-celery 侧只有一个 `CELERY_LOGLEVEL`——`--concurrency` 刻意不暴露（同设备并发会写坏数据，
+celery 侧暴露 `CELERY_LOGLEVEL` 与 `CELERY_MAX_TASKS_PER_CHILD`（子进程处理 N 个任务后
+重建，默认 50，用于回收不归还的 RSS）；`--concurrency` 刻意不暴露（同设备并发会写坏数据，
 见 [`ingest.md`](ingest.md)「并发」）。
 
 **beat 的启动钩子**（`entrypoint/beat.sh`，`scripts/deploy-host.sh` 的 `cmd_beat` 同构）：

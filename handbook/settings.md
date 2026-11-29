@@ -114,6 +114,7 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 | `ACCESS_FLOW_MAX_QUEUE` | `500` | 背压阈值，口径是 Stream **未投递积压**（`XINFO GROUPS` 的 lag，不是 XLEN）。取值理由与事故复盘见 [`analysis.md`](analysis.md) |
 | `ACCESS_FLOW_DISPATCH` | `1` | 投递总开关；测试里 conftest 统一置 False，避免保存策略就往真实 Redis 发消息 |
 | `ACCESS_FLOW_TASK` | `analysis.rebuild_access_flows` | 任务名的**唯一定义处**：装饰器 `name=` 与 `CELERY_TASK_ROUTES` 的 key 必须与之一致，`tests/analysis/test_access_flow_task.py` 对账 |
+| `ACCESS_FLOW_MAX_DELIVERIES` | `20` | consumer 处理前判死阈值（投递次数达标即 XACK+XDEL）；必须大于监控告警线 `max_deliveries=10`，理由见 [`analysis.md`](analysis.md) |
 
 ### 大屏（Dashboard）链路
 

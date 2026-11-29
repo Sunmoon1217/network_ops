@@ -134,6 +134,8 @@ MCP_RATE_LIMIT_PER_MINUTE = int(os.environ.get("MCP_RATE_LIMIT_PER_MINUTE", "60"
 ACCESS_FLOW_MAX_QUEUE = int(os.environ.get("ACCESS_FLOW_MAX_QUEUE", "500"))
 ACCESS_FLOW_DISPATCH = _env_bool("ACCESS_FLOW_DISPATCH", True)
 ACCESS_FLOW_TASK = "analysis.rebuild_access_flows"
+# 毒消息判死阈值（consumer 处理前检查）；必须大于 queue_monitor 的告警线 max_deliveries=10
+ACCESS_FLOW_MAX_DELIVERIES = int(os.environ.get("ACCESS_FLOW_MAX_DELIVERIES", "20"))
 
 # 大屏采集 / 写库两段链路：DASHBOARD_WRITE_TASK 是任务名的唯一定义处，
 # 与 analysis.tasks 的 name= 及测试对账。payload 方案见 handbook/analysis.md。
