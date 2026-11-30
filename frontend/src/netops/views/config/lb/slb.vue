@@ -33,12 +33,6 @@ const loadRows = () =>
 /** 地址与端口用 # 连接：IPv6 自带冒号，':' 分不开两段（与互联网资产分析同约定） */
 const addrPort = (address: string, port: string) => (port ? `${address}#${port}` : address)
 
-const KIND_TAG = { vs: 'primary', pool: 'success', member: 'info', wideip: 'primary' } as const
-const KIND_LABEL = { vs: '虚拟服务器', pool: '池', member: '成员', wideip: '' } as const
-// 插槽 row 是 el-table 的 DefaultRow（any），索引前先收敛成 string，找不到就兜底
-const kindTagOf = (kind: string) => KIND_TAG[kind as keyof typeof KIND_TAG] ?? 'info'
-const kindLabelOf = (kind: string) => KIND_LABEL[kind as keyof typeof KIND_LABEL] ?? kind
-
 /** 池及其成员 → pool 表行：`panel` 是该池的 member 表（严格依赖，展开池行才可见） */
 const buildPoolPanel = (device: number, pool: LtmChainPool, members: LtmChainRow['members']): LbPoolRow => ({
   id: `pool-${device}-${pool.name}`,
@@ -255,7 +249,8 @@ onMounted(loadRows)
               </div>
             </template>
           </DataColumn>
-          <DataColumn prop="label" label="名称" min-width="240">
+          <DataColumn prop="vsName" label="VS名称" min-width="170" show-overflow-tooltip />
+          <DataColumn prop="label" label="IP#端口" min-width="240">
             <template #default="{ row }">
               <el-tooltip v-if="row.tipLines?.length" placement="top">
                 <template #content>
@@ -266,14 +261,7 @@ onMounted(loadRows)
               <span v-else>{{ row.label }}</span>
             </template>
           </DataColumn>
-          <DataColumn prop="device" label="设备" min-width="130" />
-          <DataColumn label="类型" column-key="kind" min-width="90">
-            <template #default="{ row }">
-              <el-tag :type="kindTagOf(row.kind)" size="small">{{ kindLabelOf(row.kind) }}</el-tag>
-            </template>
-          </DataColumn>
-          <!-- 以下六列全是 VS 自身的配置，根行独占；池 / 成员的字段一律不上主表 -->
-          <DataColumn prop="vsName" label="VS名称" min-width="170" show-overflow-tooltip />
+          <!-- 以下五列全是 VS 自身的配置，根行独占；池 / 成员的字段一律不上主表 -->
           <DataColumn prop="protocol" label="协议" min-width="70" />
           <DataColumn prop="poolName" label="关联池" min-width="140" />
           <DataColumn label="Profile" column-key="profiles" min-width="150">
@@ -290,7 +278,6 @@ onMounted(loadRows)
         </template>
         <!-- 扁平宽表列组：按链层级排序——VS 段 → 池段 → 成员段；SNAT/池负载模式/池监控一并上列 -->
         <template v-else>
-          <DataColumn prop="device" label="设备" min-width="120" />
           <DataColumn prop="vsLabel" label="VS地址#端口" min-width="150" show-overflow-tooltip />
           <DataColumn prop="vsName" label="VS名称" min-width="170" show-overflow-tooltip />
           <DataColumn prop="protocol" label="协议" min-width="70" />
