@@ -17,11 +17,10 @@ const { data: tasks, loading, search, page, pageSize, total, fetchData, refetch,
 
 const authStore = useAuthStore()
 const deviceOptions = ref<DeviceOption[]>([])
-const filterDevice = ref<number | ''>('')
 const filterStatus = ref<string>('')
 
-// 设备筛选 / 状态筛选变化都要回到第一页（重新构造请求，首次 fetch 完成前也不会失效）
-watch([filterDevice, filterStatus], () => {
+// 状态筛选变化回到第一页（重新构造请求，首次 fetch 完成前也不会失效）
+watch(filterStatus, () => {
   page.value = 1
   fetchAll()
 })
@@ -30,7 +29,6 @@ const fetchAll = () =>
   fetchData(() =>
     getTasks(
       pageParams({
-        device: filterDevice.value || undefined,
         status: filterStatus.value || undefined,
       })
     )
@@ -94,6 +92,21 @@ const stageTypeLabel = (row: any) => STAGE_TYPE_LABELS[row.stage_type] || row.st
 const stageStatusLabel = (row: any) => statusLabel(row.status, row.status_display)
 const stageStatusTag = (row: any) => statusTag(row.status)
 const resultText = (result: any) => (result ? JSON.stringify(result, null, 2) : '')
+// 接口返回 ISO 时间，去掉 T 与毫秒便于阅读
+const formatTime = (value: string | null) => (value ? value.replace('T', ' ').slice(0, 19) : '-')
+// 耗时：开始到完成；仍在执行时算到当前（有活动任务时列表轮询会刷新）
+const formatDuration = (startedAt: string | null, completedAt: string | null) => {
+  if (!startedAt) return '-'
+  const end = completedAt ? new Date(completedAt) : new Date()
+  const total = Math.floor((end.getTime() - new Date(startedAt).getTime()) / 1000)
+  if (!Number.isFinite(total) || total < 0) return '-'
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  if (hours) return `${hours}小时${minutes}分${seconds}秒`
+  if (minutes) return `${minutes}分${seconds}秒`
+  return `${seconds}秒`
+}
 
 // 自动刷新：列表里还有等待中 / 运行中的任务时每 5 秒拉一次
 const hasActiveTask = computed(() =>
@@ -213,9 +226,6 @@ onMounted(() => {
 <template>
   <PageLayout title="任务中心">
     <template #actions>
-      <el-select v-model="filterDevice" placeholder="设备" clearable style="width: 160px">
-        <el-option v-for="d in deviceOptions" :key="d.id" :label="d.hostname" :value="d.id" />
-      </el-select>
       <el-select v-model="filterStatus" placeholder="状态" clearable style="width: 130px">
         <el-option v-for="item in STATUS_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
       </el-select>
@@ -240,9 +250,17 @@ onMounted(() => {
             <el-progress :percentage="row.progress" :stroke-width="10" />
           </template>
         </DataColumn>
-        <DataColumn prop="created_at" label="创建时间" width="180" />
-        <DataColumn label="完成时间" width="180">
-          <template #default="{ row }">{{ row.completed_at || '-' }}</template>
+        <DataColumn prop="created_at" label="创建时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+        </DataColumn>
+        <DataColumn prop="started_at" label="开始时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
+        </DataColumn>
+        <DataColumn prop="completed_at" label="完成时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.completed_at) }}</template>
+        </DataColumn>
+        <DataColumn column-key="duration" label="耗时" width="140">
+          <template #default="{ row }">{{ formatDuration(row.started_at, row.completed_at) }}</template>
         </DataColumn>
         <DataColumn label="操作" width="150" fixed="right" align="center">
           <template #default="{ row }">
@@ -291,9 +309,10 @@ onMounted(() => {
               </el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="进度">{{ detailTask.progress }}%</el-descriptions-item>
-            <el-descriptions-item label="创建时间">{{ detailTask.created_at }}</el-descriptions-item>
-            <el-descriptions-item label="开始时间">{{ detailTask.started_at || '-' }}</el-descriptions-item>
-            <el-descriptions-item label="完成时间">{{ detailTask.completed_at || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="创建时间">{{ formatTime(detailTask.created_at) }}</el-descriptions-item>
+            <el-descriptions-item label="开始时间">{{ formatTime(detailTask.started_at) }}</el-descriptions-item>
+            <el-descriptions-item label="完成时间">{{ formatTime(detailTask.completed_at) }}</el-descriptions-item>
+            <el-descriptions-item label="耗时">{{ formatDuration(detailTask.started_at, detailTask.completed_at) }}</el-descriptions-item>
           </el-descriptions>
 
           <div class="section-title">阶段列表</div>
