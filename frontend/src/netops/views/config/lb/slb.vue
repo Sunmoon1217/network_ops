@@ -203,13 +203,13 @@ onMounted(loadRows)
               <div class="panel">
                 <div v-if="!row.panel?.length" class="panel-empty">未关联池</div>
                 <!-- pool 表：无表头，格子自带「字段名：」前缀；池行再展开一层才是 member 表 -->
-                <el-table v-else :data="row.panel" row-key="id" :show-header="false" size="small">
+                <el-table v-else class="sub-table" :data="row.panel" row-key="id" :show-header="false" size="small">
                   <DataColumn type="expand" label="">
                     <template #default="{ row: p }">
                       <div class="panel">
                         <div v-if="!p.panel?.length" class="panel-empty">无成员</div>
                         <!-- member 表：同样无表头，字段名前缀与 pool 表一致 -->
-                        <el-table v-else :data="p.panel" row-key="id" :show-header="false" size="small">
+                        <el-table v-else class="sub-table" :data="p.panel" row-key="id" :show-header="false" size="small">
                           <DataColumn prop="name" column-key="mName" label="名称" min-width="200">
                             <template #default="{ row: m }">
                               <span class="cell-k">名称：</span><strong>{{ m.name }}</strong>
@@ -318,6 +318,8 @@ onMounted(loadRows)
 .table-wrapper { flex: 1; min-height: 0; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
 /* 展开面板：右移一个展开列宽（48px），子表首列与主表首列（名称）对齐 */
 .panel { padding-left: 48px; }
+/* 展开面板里的子表按内容宽度收缩，不随主表铺满整行 */
+.sub-table { width: fit-content; max-width: 100%; }
 /* 子表（pool / member 表）无表头：字段名前缀放进格子里，用次要色与值区分 */
 .cell-k { color: var(--el-text-color-secondary); }
 /* 展开面板里的占位文案（VS 未关联池时） */
