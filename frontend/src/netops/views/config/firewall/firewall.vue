@@ -48,7 +48,6 @@ onMounted(() => {
     </template>
     <div class="table-wrapper">
       <DataTable :table-key="TABLE_KEYS.firewall" :data="natRules" :loading="loading">
-        <DataColumn prop="device_hostname" label="设备" width="140" />
         <DataColumn prop="order" label="顺序" width="70" />
         <DataColumn prop="name" label="规则名称" width="160" />
         <DataColumn prop="nat_type" label="类型" width="100">
