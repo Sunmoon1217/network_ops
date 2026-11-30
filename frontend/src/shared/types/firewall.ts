@@ -31,6 +31,41 @@ export interface PolicyItem {
 }
 
 /**
+ * NAT 规则列表行（`/api/configs/nat-rules/`）。
+ *
+ * 后端 `NatRuleSerializer` 把匹配侧（源/目的地址、服务）与转换侧（源/目的地址、服务）
+ * 都预先格式化成展示串：匹配侧是多值数组，转换侧是单值（未配置时为空串）。
+ */
+export interface NatRuleItem {
+  id: number
+  device: number
+  device_hostname: string
+  order: number
+  name: string
+  /** 归一后的转换类型：snat / dnat / dulnat */
+  nat_type: 'snat' | 'dnat' | 'dulnat'
+  enabled: boolean
+  /** M2M / FK 主键（编辑表单用） */
+  source_addresses: number[]
+  destination_addresses: number[]
+  services: number[]
+  translated_source: number | null
+  translated_destination: number | null
+  translated_service: number | null
+  /** 匹配侧展示串数组：地址形如 `name(10.0.0.0/24)`、服务形如 `tcp/80` */
+  source_addresses_display: string[]
+  destination_addresses_display: string[]
+  services_display: string[]
+  /** 转换侧展示串（未配置时为空串） */
+  translated_source_display: string
+  translated_destination_display: string
+  translated_service_display: string
+  description: string
+  is_active: boolean
+  created_at: string
+}
+
+/**
  * 访问流命中的单条策略上下文（`AccessFlow.contexts` 的值）。
  *
  * 键是 `"<device_pk>:<policy_pk>"`；值里冗余了设备与策略的展示信息，

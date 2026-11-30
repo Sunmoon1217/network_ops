@@ -389,7 +389,12 @@ class PolicyViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class NatRuleViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = NatRule.objects.select_related("device").all()
+    # 列表展示匹配侧 M2M 与转换侧 FK 的地址 / 服务，一次取回避免逐行查询（N+1）
+    queryset = (
+        NatRule.objects.select_related("device", "translated_source", "translated_destination", "translated_service")
+        .prefetch_related("source_addresses", "destination_addresses", "services")
+        .all()
+    )
     serializer_class = NatRuleSerializer
     search_fields = ("name", "source_addresses__name", "destination_addresses__name", "device__hostname")
     ordering_fields = ("order", "created_at")

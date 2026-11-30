@@ -18,6 +18,8 @@ withDefaults(
     device?: number | ''
     /** 只列该类型的设备（slb / gslb ...）；不传列全部 */
     deviceType?: string
+    /** 页面要求必须按设备查看：自动选第一台且不可清空 */
+    autoSelect?: boolean
     /** 搜索关键词，对接 useCrudApi 的 search */
     search?: string
     searchPlaceholder?: string
@@ -30,6 +32,7 @@ withDefaults(
   {
     device: '',
     deviceType: undefined,
+    autoSelect: false,
     search: '',
     searchPlaceholder: '搜索',
     searchWidth: '200px',
@@ -49,6 +52,7 @@ const emit = defineEmits<{
     v-if="showDevice"
     :model-value="device"
     :device-type="deviceType"
+    :auto-select="autoSelect"
     @update:model-value="emit('update:device', $event)"
   />
   <slot />
