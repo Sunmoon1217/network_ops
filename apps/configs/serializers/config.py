@@ -141,7 +141,32 @@ class PolicySerializer(DeviceRelatedSerializer):
 
 @model(model=cm.NatRule)
 class NatRuleSerializer(DeviceRelatedSerializer):
-    pass
+    # 与 PolicySerializer 同口径：匹配侧三个 M2M 与转换侧三个 FK 都预先格式化成展示串，
+    # 前端表格直接消费（配合视图侧 prefetch / select_related 避免 N+1）
+    source_addresses_display = serializers.SerializerMethodField()
+    destination_addresses_display = serializers.SerializerMethodField()
+    services_display = serializers.SerializerMethodField()
+    translated_source_display = serializers.SerializerMethodField()
+    translated_destination_display = serializers.SerializerMethodField()
+    translated_service_display = serializers.SerializerMethodField()
+
+    def get_source_addresses_display(self, obj) -> list[str]:
+        return [_format_address_entry(entry) for entry in obj.source_addresses.all()]
+
+    def get_destination_addresses_display(self, obj) -> list[str]:
+        return [_format_address_entry(entry) for entry in obj.destination_addresses.all()]
+
+    def get_services_display(self, obj) -> list[str]:
+        return [_format_service_entry(entry) for entry in obj.services.all()]
+
+    def get_translated_source_display(self, obj) -> str:
+        return _format_address_entry(obj.translated_source) if obj.translated_source else ""
+
+    def get_translated_destination_display(self, obj) -> str:
+        return _format_address_entry(obj.translated_destination) if obj.translated_destination else ""
+
+    def get_translated_service_display(self, obj) -> str:
+        return _format_service_entry(obj.translated_service) if obj.translated_service else ""
 
 
 @model(model=cm.Route)

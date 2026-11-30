@@ -106,7 +106,12 @@ const auditFlags = (contexts: Record<string, FlowContext> | undefined): FlowAudi
 <template>
   <div class="flow-panel">
     <div class="panel-filter">
-      <FilterBar v-model:device="filterDevice" v-model:search="search" search-placeholder="搜索 IP/端口/协议">
+      <FilterBar
+        v-model:device="filterDevice"
+        v-model:search="search"
+        device-type="firewall"
+        search-placeholder="搜索 IP/端口/协议"
+      >
         <el-select
           v-model="filterAction"
           clearable

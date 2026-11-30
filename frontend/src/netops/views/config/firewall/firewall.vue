@@ -7,13 +7,18 @@ import DataPagination from '@/components/DataPagination.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import { useCrudApi } from '@/composables/useCrudApi'
 import api from '@/api/index'
+import type { NatRuleItem } from '@/types'
 
 const { data: natRules, loading, search, page, pageSize, total, fetchData, refetch, pageParams, resetAndFetch } =
-  useCrudApi()
+  useCrudApi<NatRuleItem>()
 const filterDevice = ref<number | ''>('')
 
 const fetchAll = () =>
   fetchData(() => api.get('/api/configs/nat-rules/', { params: pageParams({ device: filterDevice.value || undefined }) }))
+
+/** 匹配侧是多值展示串数组（为空表示 any），转换侧是单值（为空表示不转换） */
+const joinList = (items: string[] | undefined) => (items && items.length ? items.join('、') : 'any')
+const orDash = (value: string | undefined) => value || '-'
 
 watch(filterDevice, resetAndFetch)
 onMounted(fetchAll)
@@ -22,7 +27,7 @@ onMounted(fetchAll)
 <template>
   <PageLayout title="NAT 规则">
     <template #actions>
-      <FilterBar v-model:device="filterDevice" v-model:search="search" search-placeholder="搜索规则名称" />
+      <FilterBar v-model:device="filterDevice" v-model:search="search" device-type="firewall" search-placeholder="搜索规则名称" />
     </template>
     <div class="table-wrapper">
       <DataTable :table-key="TABLE_KEYS.firewall" :data="natRules" :loading="loading">
@@ -38,6 +43,24 @@ onMounted(fetchAll)
           <template #default="{ row }">
             <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '是' : '否' }}</el-tag>
           </template>
+        </DataColumn>
+        <DataColumn prop="source_addresses_display" label="原源地址" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ joinList(row.source_addresses_display) }}</template>
+        </DataColumn>
+        <DataColumn prop="destination_addresses_display" label="原目的地址" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ joinList(row.destination_addresses_display) }}</template>
+        </DataColumn>
+        <DataColumn prop="services_display" label="原服务端口" min-width="120" show-overflow-tooltip>
+          <template #default="{ row }">{{ joinList(row.services_display) }}</template>
+        </DataColumn>
+        <DataColumn prop="translated_source_display" label="转换后源地址" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ orDash(row.translated_source_display) }}</template>
+        </DataColumn>
+        <DataColumn prop="translated_destination_display" label="转换后目的地址" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ orDash(row.translated_destination_display) }}</template>
+        </DataColumn>
+        <DataColumn prop="translated_service_display" label="转换后服务端口" min-width="130" show-overflow-tooltip>
+          <template #default="{ row }">{{ orDash(row.translated_service_display) }}</template>
         </DataColumn>
         <DataColumn prop="description" label="描述" min-width="150" show-overflow-tooltip />
       </DataTable>

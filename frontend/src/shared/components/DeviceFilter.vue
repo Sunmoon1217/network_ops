@@ -5,6 +5,8 @@ const props = defineProps<{
   modelValue: number | ''
   /** 只列该类型的设备（如 slb / gslb）；不传则列全量设备 */
   deviceType?: string
+  /** 页面要求必须按设备查看：加载完自动选第一台，且不允许清空 */
+  autoSelect?: boolean
 }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: number | ''): void; (e: 'change', v: number | ''): void }>()
 
@@ -22,6 +24,10 @@ const loadDevices = async () => {
       ordering: 'hostname',
       ...(props.deviceType ? { device_type: props.deviceType } : {}),
     })
+    // 必选设备的页面（如按单台防火墙看策略）默认落在第一台，避免先拉一次全量
+    if (props.autoSelect && !props.modelValue && devices.value.length) {
+      handleChange(devices.value[0].id)
+    }
   } catch { /* ignore */ }
 }
 
@@ -33,7 +39,7 @@ onMounted(loadDevices)
   <el-select
     :model-value="modelValue"
     placeholder="设备"
-    clearable
+    :clearable="!autoSelect"
     filterable
     style="width: 160px"
     @update:model-value="handleChange"

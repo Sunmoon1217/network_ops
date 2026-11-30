@@ -24,7 +24,9 @@ dependencies = [
     "markdown>=3.11.2",
     "mcp>=2.3.0",
     "openpyxl>=3.1.5",
+    "psycopg[binary]>=3.3.9",
     "pydantic>=2.14.2",
+    "pymysql>=1.2.4",
     "python-docx>=1.2.0",
     "python-dotenv>=1.2.4",
     "requests>=2.34.2",
@@ -34,13 +36,6 @@ dependencies = [
     "zabbix-utils[async]==2.0.2",
 ]
 
-[project.optional-dependencies]
-pg = [
-    "psycopg[binary]",
-]
-mysql = [
-    "pymysql",
-]
 
 [tool.uv]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64' and python_version == '3.12'"]

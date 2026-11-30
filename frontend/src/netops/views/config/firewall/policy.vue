@@ -20,7 +20,6 @@ const {
   fetchData,
   refetch,
   pageParams,
-  resetAndFetch,
 } = useCrudApi<PolicyItem>()
 const filterDevice = ref<number | ''>('')
 
@@ -33,8 +32,9 @@ const activeTab = ref<'policy' | 'flows'>('policy')
 /** 从策略行「展开」带来的访问流过滤条件（id 是 Policy 主键，对接 ?policy=） */
 const flowPolicy = ref<AccessFlowPolicyFilter | null>(null)
 
+/** 访问策略按单台设备查看：设备未选时不请求，避免先拉一次全量 */
 const fetchAll = () =>
-  fetchData(() => api.get('/api/configs/policies/', { params: pageParams({ device: filterDevice.value || undefined }) }))
+  fetchData(() => api.get('/api/configs/policies/', { params: pageParams({ device: filterDevice.value }) }))
 
 /** 策略行 → 访问流标签页，并按该策略过滤命中的访问流 */
 const openFlows = (id: number, name: string, policyId: string) => {
@@ -46,8 +46,18 @@ const actionLabel = (action: string) => (action === 'allow' ? '允许' : '拒绝
 /** 后端已格式化成字符串数组，这里只负责拼接展示（地址簿引用形如 `office(10.0.0.0/24)`） */
 const joinList = (items: string[] | undefined) => (items && items.length ? items.join('、') : 'any')
 
-watch(filterDevice, resetAndFetch)
-onMounted(fetchAll)
+watch(filterDevice, () => {
+  page.value = 1
+  if (filterDevice.value) {
+    fetchAll()
+  } else {
+    policies.value = []
+    total.value = 0
+  }
+})
+onMounted(() => {
+  if (filterDevice.value) fetchAll()
+})
 </script>
 
 <template>
@@ -57,6 +67,8 @@ onMounted(fetchAll)
         v-if="activeTab === 'policy'"
         v-model:device="filterDevice"
         v-model:search="search"
+        device-type="firewall"
+        auto-select
         search-placeholder="搜索策略名称/ID"
       />
     </template>
@@ -72,7 +84,6 @@ onMounted(fetchAll)
       <template v-if="activeTab === 'policy'">
         <div class="table-wrapper">
           <DataTable :table-key="TABLE_KEYS.firewallPolicy" :data="policies" :loading="loading">
-            <DataColumn prop="device_hostname" label="设备" width="140" />
             <DataColumn prop="policy_id" label="策略ID" width="100" />
             <DataColumn prop="name" label="策略名称" width="150" show-overflow-tooltip />
             <DataColumn prop="action" label="动作" width="80" align="center">
