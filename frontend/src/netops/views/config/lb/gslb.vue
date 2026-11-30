@@ -58,11 +58,6 @@ const loadFacets = async () => {
 /** 地址与端口用 # 连接：IPv6 自带冒号，':' 分不开两段（与互联网资产分析同约定） */
 const addrPort = (address: string, port: string) => (port ? `${address}#${port}` : address)
 
-const KIND_TAG = { wideip: 'primary', pool: 'success', member: 'info', vs: 'primary' } as const
-const KIND_LABEL = { wideip: 'Wide IP', pool: '池', member: '成员', vs: '' } as const
-// 插槽 row 是 el-table 的 DefaultRow（any），索引前先收敛成 string，找不到就兜底
-const kindTagOf = (kind: string) => KIND_TAG[kind as keyof typeof KIND_TAG] ?? 'info'
-const kindLabelOf = (kind: string) => KIND_LABEL[kind as keyof typeof KIND_LABEL] ?? kind
 // 成员链路状态 → 标签色与文案（记录式明细里的「状态」字段用）
 const STATE_TAG = { ok: 'success', disabled: 'info', lost: 'warning' } as const
 const STATE_LABEL = { ok: '正常', disabled: '停用', lost: '未找到' } as const
@@ -384,11 +379,6 @@ onMounted(() => {
                 <span>{{ row.label }}</span>
               </el-tooltip>
               <span v-else>{{ row.label }}</span>
-            </template>
-          </DataColumn>
-          <DataColumn label="类型" column-key="kind" min-width="100">
-            <template #default="{ row }">
-              <el-tag :type="kindTagOf(row.kind)" size="small">{{ kindLabelOf(row.kind) }}</el-tag>
             </template>
           </DataColumn>
           <DataColumn prop="rtype" label="记录类型" min-width="90" />
