@@ -23,7 +23,6 @@ const {
   fetchData,
   refetch,
   pageParams,
-  resetAndFetch,
   search,
 } = useCrudApi<LtmChainRow>()
 
@@ -154,8 +153,19 @@ const flatRows = computed(() => {
   return out
 })
 
-watch(filterDevice, resetAndFetch)
-onMounted(loadRows)
+/** 按单台 SLB 查看：设备未选时不请求，避免先拉一次全量 */
+watch(filterDevice, () => {
+  page.value = 1
+  if (filterDevice.value) {
+    loadRows()
+  } else {
+    rows.value = []
+    total.value = 0
+  }
+})
+onMounted(() => {
+  if (filterDevice.value) loadRows()
+})
 </script>
 
 <template>
@@ -179,6 +189,7 @@ onMounted(loadRows)
         v-model:device="filterDevice"
         v-model:search="search"
         device-type="slb"
+        auto-select
         search-placeholder="搜索 名称/地址/地址:端口/池/成员IP:端口"
         search-width="220px"
       />
