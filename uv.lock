@@ -1015,7 +1015,9 @@ dependencies = [
     { name = "markdown" },
     { name = "mcp" },
     { name = "openpyxl" },
+    { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
+    { name = "pymysql" },
     { name = "python-docx" },
     { name = "python-dotenv" },
     { name = "requests" },
@@ -1023,14 +1025,6 @@ dependencies = [
     { name = "uvicorn" },
     { name = "uvicorn-worker" },
     { name = "zabbix-utils", extra = ["async"] },
-]
-
-[package.optional-dependencies]
-mysql = [
-    { name = "pymysql" },
-]
-pg = [
-    { name = "psycopg", extra = ["binary"] },
 ]
 
 [package.dev-dependencies]
@@ -1079,9 +1073,9 @@ requires-dist = [
     { name = "markdown", specifier = ">=3.11.2" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "openpyxl", specifier = ">=3.1.5" },
-    { name = "psycopg", extras = ["binary"], marker = "extra == 'pg'" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
     { name = "pydantic", specifier = ">=2.14.2" },
-    { name = "pymysql", marker = "extra == 'mysql'" },
+    { name = "pymysql", specifier = ">=1.2.4" },
     { name = "python-docx", specifier = ">=1.2.0" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "requests", specifier = ">=2.34.2" },
@@ -1090,7 +1084,6 @@ requires-dist = [
     { name = "uvicorn-worker", specifier = ">=0.4.0" },
     { name = "zabbix-utils", extras = ["async"], specifier = "==2.0.2" },
 ]
-provides-extras = ["pg", "mysql"]
 
 [package.metadata.requires-dev]
 check = [
