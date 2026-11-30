@@ -285,14 +285,14 @@ def _collect_server_groups(account: str, load_balancer_id: str) -> list[dict]:
 def collect_slb(account: str | None = None) -> list[dict]:
     """采集一个账号下所有 SLB 实例（含监听与服务器组）。
 
-    ``account`` 未给时取 ``ALIYUN_CONFIG`` 里第一个凭据齐全的账号。单实例的子结构
+    ``account`` 未给时取配置里第一个凭据齐全的账号。单实例的子结构
     采集失败只 warning、实例本身照常返回，避免一个监听权限不足就让整批同步失败。
     """
-    from django.conf import settings
+    from core.integrations.config import load_aliyun_config
 
-    cfg = settings.ALIYUN_CONFIG
+    cfg = load_aliyun_config()
     if not cfg["enabled"]:
-        raise RuntimeError("阿里云未配置：需要 ALIYUN_REGION 与至少一套 AK/SK")
+        raise RuntimeError("阿里云未配置：请在后台「外部连接配置」中填写 region 与至少一套 AK/SK")
     account = account or next((name for name, cred in cfg["accounts"].items() if cred["access_key_id"] and cred["access_key_secret"]), "")
 
     # 修饰对象是账号级清单：采集一次，挂到每个实例上由落库侧按 profile_id 去重

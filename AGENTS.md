@@ -190,8 +190,9 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `dashboard:link:series`，**不落库**）。broker/backend 都是 Redis，**必须有 worker 消费**；大屏
   三链周期都在 `CELERY_BEAT_SCHEDULE`，仓库外不要再挂调度器。细节：handbook/ingest.md、analysis.md。
 - **采集器边界**：`ingest/collectors/` 只做「调外部接口 → 归一成可 JSON 序列化的 dict」
-  （DTO 用 pydantic + `netops.schema.ExtraModel`），**不碰数据库、不 import `analysis`**；
-  连接配置在 `settings.ZABBIX_CONFIG`（Token 优先于用户名密码）。
+  （DTO 用 pydantic + `netops.schema.ExtraModel`），**不碰业务数据、不 import `analysis`**；
+  连接配置统一经 `core.integrations.config` 从数据库（`core.IntegrationConfig`）读取，
+  不在采集器里直接操作业务模型。
 - **OpenAPI 3 文档**：`/api/schema/` 是浏览器入口（302 → Swagger UI）；描述文件在
   `/api/schema/openapi.yaml`（`name="schema"`，**别把 schema 视图挂回 `/api/schema/`**，否则 UI
   拉到 HTML）；另有 `/api/schema/swagger-ui/`、`/api/schema/redoc/`（**不叫 `/api/docs/`**，那是

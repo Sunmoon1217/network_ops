@@ -35,9 +35,13 @@ apps/core/integrations/
 
 ## 连接配置
 
-四套外部连接（Zabbix / 阿里云 / Dify / autotask）的 settings 字典共用
+四套外部连接（Zabbix / 阿里云 / Dify / autotask）的配置字典共用
 `base_url` / `credential_ref` / `timeout` / `enabled` 四个字段；消费方一律看 `enabled`，
-未配置时抛 `ImproperlyConfigured`（Dify 推送接口据此返回 503）。变量全表见
+未配置时抛 `ImproperlyConfigured`（Dify 推送接口据此返回 503）。
+
+其中 **Zabbix / 阿里云 / autotask 的地址与凭据由数据库提供**：后台「外部连接配置」
+（`core.IntegrationConfig`）按 `(system, instance)` 维护，解析在
+`core/integrations/config.py`；Dify 仍由环境变量提供。变量与配置项清单见
 [`settings.md`](settings.md)。
 
 ## 取用
@@ -123,6 +127,9 @@ def ready(self):
   （不把「没探过」伪装成健康），库里有的行即使本进程没注册也会列出（暴露跨进程差异）；
   admin 同样只读。
 - 探活语义只是「连得上」：Zabbix 登录失败也算 `down`；`degraded` 预留给 T16 对账。
+- **采集 / 巡检门禁**：`core.integrations.health.ensure_healthy(system)` 在任务开始时读最近一次
+  探活结果，`down` 直接抛 `IntegrationUnavailableError`，让任务快速失败——不再等采集器逐个
+  连接超时，也不把「整批连不上」当成「这轮没数据」。`unknown`（还没探过）与 `ok` 放行。
 
 ## 还没做的（设计稿 Step 5 / 多实例）
 
@@ -144,7 +151,7 @@ def ready(self):
 |------|------|
 | `client.py` | `get_client`（`AcsClient` 封装）+ `aliyunapi` 动作表（各产品 `list` / `info` 的 version 与 action 名）+ `AliyunASAPI`（走 ASAPI 网关，`timeout=30`、`verify=False`，异常统一转 `RuntimeError`） |
 | `products.py` | 各产品调用封装：`ecs_call` / `vpc_call` / `slb_call` / `sls_call`，统一走 `_call`（注入 `RegionId`、按 `set_<Param>` 设参数、空响应直接报错） |
-| `sls.py` | SLS 日志查询：`query_logs` 走 `aliyun-log-python-sdk` 的 `LogClient`（endpoint 为 `<region>.log.aliyuncs.com`），凭据与账号复用 `ALIYUN_CONFIG` |
+| `sls.py` | SLS 日志查询：`query_logs` 走 `aliyun-log-python-sdk` 的 `LogClient`（endpoint 为 `<region>.log.aliyuncs.com`），凭据与账号取自 `core.IntegrationConfig` |
 | `response.py` | ASAPI 响应解包（`asapiSuccess` 信封），`LoadBalancesResponse` 是 SLB 列表的范本 |
 
 **现场只有 ASAPI 网关、没有产品 openapi 直连**，所以 `get_client` / `products._call` 这条

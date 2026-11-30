@@ -52,7 +52,7 @@ def _call(account: str, product: str, request_cls: RequestSource, **params) -> d
     Returns:
         API 响应的解析后 dict，包含 RequestId 与业务字段。
     """
-    from django.conf import settings
+    from core.integrations.config import load_aliyun_config
 
     client = get_client(account, product)
     cls = _resolve_class(request_cls)
@@ -60,7 +60,7 @@ def _call(account: str, product: str, request_cls: RequestSource, **params) -> d
 
     # RegionId 自动注入（未显式传入时）
     if "RegionId" not in params:
-        params["RegionId"] = settings.ALIYUN_CONFIG["region"]
+        params["RegionId"] = load_aliyun_config()["region"]
 
     for key, value in params.items():
         setter = getattr(request, f"set_{key}", None)

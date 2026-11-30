@@ -185,6 +185,10 @@ async def _collect_autotask(sampled_at):
     （analysis.write_inspection），``fetch_inspect`` 保留给独立的定时任务。
     """
     cases, slb = await asyncio.gather(fetch_case(), fetch_slb(), return_exceptions=True)
+    if isinstance(cases, BaseException) and isinstance(slb, BaseException):
+        # 两个接口都失败通常意味着 autotask 不可达：整批上抛，别把「连不上」当「今天没数据」
+        raise RuntimeError(f"autotask 采集失败：工单={cases}；SLB={slb}")
+
     metrics, case_rows = [], []
 
     if isinstance(cases, BaseException):
@@ -208,6 +212,18 @@ async def collect(source: str) -> DashboardPayload:
     """采集一个数据源 → 纯 payload（绝不碰数据库、绝不 import analysis）。"""
     started = timezone.now()
     sampled_at = _aligned_now()
+
+    # 前置连接校验放在 try 之外：认证 / 配置失败要直接上抛让任务 FAILURE，
+    # 不能落进下面的 per-group 容错、把「整批连不上」当成「这轮没数据」。
+    if source == "zabbix":
+        from .zabbix import get_zapi
+
+        await get_zapi()
+    elif source == "autotask":
+        from .autotask.client import ensure_configured
+
+        await ensure_configured()
+
     metrics, samples, cases, error = [], [], [], ""
     try:
         if source == "zabbix":
@@ -216,14 +232,19 @@ async def collect(source: str) -> DashboardPayload:
                 return_exceptions=True,
             )
             total = 0
+            succeeded = 0
             for (slug, _), result in zip(DEVICE_GROUPS.items(), grouped, strict=True):
                 if isinstance(result, BaseException):
                     logger.warning("设备组采集失败: %s, err=%s", slug, result)
                     continue
+                succeeded += 1
                 count, group_metrics, group_samples = result
                 total += count
                 metrics.extend(group_metrics)
                 samples.extend(group_samples)
+            if grouped and succeeded == 0:
+                # 全部设备组失败 = Zabbix 这一侧整体不可用，标记 run.status=failed 让任务报错
+                raise RuntimeError(f"Zabbix 设备组采集全部失败（{len(grouped)} 组）")
             metrics.append(_metric("statusbar", "devicecount", "count", list_value=[{"count": total}], sampled_at=sampled_at))
         elif source == "autotask":
             metrics, cases = await _collect_autotask(sampled_at)

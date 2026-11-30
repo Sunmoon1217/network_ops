@@ -255,6 +255,10 @@ def collect_dashboard(source):
     failed: Exception | None = None
     payload: DashboardPayload
     try:
+        from core.integrations.health import ensure_healthy
+
+        # 连接实例状态异常直接失败：不要等采集器逐个超时，也不要把空结果当成功
+        ensure_healthy("autotask" if source == "autotask" else "zabbix")
         payload = asyncio.run(collect(source))
     except Exception as exc:
         logger.exception("Dashboard 采集任务异常: source=%s", source)
@@ -272,6 +276,9 @@ def collect_dashboard(source):
     current_app.send_task(settings.DASHBOARD_WRITE_TASK, args=[_deliver(payload)])
     if failed is not None:
         raise failed
+    # 采集器内部判定为失败（如设备组全部异常）也要让 Celery 记 FAILURE，不能只落一条 failed
+    if payload["run"]["status"] == "failed":
+        raise RuntimeError(f"Dashboard 采集失败: {payload['run']['error'] or '未知错误'}")
 
     logger.info(
         "Dashboard 采集已投递: source=%s, metrics=%d, samples=%d, run=%s",
@@ -328,6 +335,10 @@ def collect_inspection(date_start=None, date_end=None, targets=None, device_host
     failed: Exception | None = None
     payload: InspectionPayload
     try:
+        from core.integrations.health import ensure_healthy
+
+        # Zabbix 连接实例状态异常直接失败，不进入采集
+        ensure_healthy("zabbix")
         payload = asyncio.run(collect(date_start, date_end, targets, device_hosts, window_start, window_end))
     except Exception as exc:
         logger.exception("巡检采集任务异常: %s ~ %s", date_start, date_end)
@@ -352,6 +363,9 @@ def collect_inspection(date_start=None, date_end=None, targets=None, device_host
     current_app.send_task(settings.INSPECTION_WRITE_TASK, args=[payload])
     if failed is not None:
         raise failed
+    # 采集器内部判定为失败（设备 / 接口指标异常）也要让 Celery 记 FAILURE
+    if payload["run"]["status"] == "failed":
+        raise RuntimeError(f"巡检采集失败: {payload['run']['error'] or '未知错误'}")
 
     logger.info(
         "巡检采集已投递: %s ~ %s, devices=%d, interfaces=%d, run=%s",

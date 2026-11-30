@@ -217,7 +217,7 @@ class SlsProject(models.Model):
         blank=True,
         default="",
         verbose_name="Endpoint",
-        help_text="留空使用 ALIYUN_SLS_ENDPOINT，未配置时按 region 推导 <region>.log.aliyuncs.com",
+        help_text="留空使用外部连接配置（system=aliyun）的 Sls endpoint，未配置时按 region 推导 <region>.log.aliyuncs.com",
     )
     description = models.CharField(max_length=255, blank=True, default="", verbose_name="说明")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
@@ -270,6 +270,50 @@ class SlsQueryTemplate(models.Model):
 
     def __str__(self):
         return f"{self.logstore} - {self.name}"
+
+
+class IntegrationConfig(models.Model):
+    """外部连接的接入配置（Zabbix / 阿里云 / Autotask），由 admin 维护、采集侧读取。
+
+    一行对应一个 ``(system, instance)``：Zabbix 与 Autotask 用 ``default``，阿里云按账号
+    拆成 ``prod`` / ``test``。密钥为明文存储（历史约定已由「env 提供」改为「DB 提供」），
+    因此列表页只展示非敏感字段。解析逻辑见 ``core/integrations/config.py``。
+    """
+
+    SYSTEM_CHOICES = (
+        ("zabbix", "Zabbix"),
+        ("aliyun", "阿里云"),
+        ("autotask", "Autotask"),
+    )
+    AUTH_CHOICES = (
+        ("none", "无需认证"),
+        ("token", "Token"),
+        ("password", "用户名密码"),
+    )
+
+    system = models.CharField(max_length=32, choices=SYSTEM_CHOICES, verbose_name="外部系统")
+    instance = models.CharField(max_length=32, default="default", verbose_name="实例", help_text="Zabbix / Autotask 固定 default；阿里云用 prod / test")
+    base_url = models.URLField(max_length=255, blank=True, default="", verbose_name="基础地址")
+    auth_type = models.CharField(max_length=16, choices=AUTH_CHOICES, default="none", verbose_name="认证方式")
+    token = models.CharField(max_length=255, blank=True, default="", verbose_name="API Token")
+    username = models.CharField(max_length=128, blank=True, default="", verbose_name="用户名")
+    password = models.CharField(max_length=255, blank=True, default="", verbose_name="密码")
+    access_key_id = models.CharField(max_length=255, blank=True, default="", verbose_name="AccessKey ID")
+    access_key_secret = models.CharField(max_length=255, blank=True, default="", verbose_name="AccessKey Secret")
+    region = models.CharField(max_length=64, blank=True, default="", verbose_name="Region")
+    endpoints = models.JSONField(default=dict, blank=True, verbose_name="产品 Endpoint", help_text='如 {"Ecs": "...", "Vpc": "...", "Slb": "...", "Sls": "...", "Asapi": "..."}')
+    timeout = models.PositiveIntegerField(default=30, verbose_name="超时（秒）")
+    enabled = models.BooleanField(default=True, verbose_name="启用")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    class Meta:
+        verbose_name = "外部连接配置"
+        verbose_name_plural = verbose_name
+        ordering = ("system", "instance")
+        constraints = (models.UniqueConstraint(fields=("system", "instance"), name="uni_integration_config_key"),)
+
+    def __str__(self):
+        return f"{self.get_system_display()}/{self.instance}"
 
 
 class IntegrationHealth(models.Model):

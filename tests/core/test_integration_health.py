@@ -150,3 +150,28 @@ def test_beat_schedule_matches_task_name():
 
     # 装饰器 name= 与 beat 的 key 同源（celery 的 task 属性在 stubs 里没有 .name）
     assert cast(Any, probe_integration_health).name == settings.INTEGRATION_PROBE_TASK
+
+
+def test_ensure_healthy_allows_unknown_and_ok(db):
+    """没探过（unknown）不算异常，避免首次部署就被拦；ok 更不用说。"""
+    from core.integrations.health import ensure_healthy
+
+    ensure_healthy("zabbix")
+
+    IntegrationHealth.objects.create(system="zabbix", instance="default", status="ok", checked_at=timezone.now())
+    ensure_healthy("zabbix")
+
+
+def test_ensure_healthy_raises_when_down(db):
+    from core.integrations.health import IntegrationUnavailableError, ensure_healthy
+
+    IntegrationHealth.objects.create(
+        system="zabbix",
+        instance="default",
+        status="down",
+        checked_at=timezone.now(),
+        error="connect refused",
+    )
+
+    with pytest.raises(IntegrationUnavailableError, match="状态异常"):
+        ensure_healthy("zabbix")
