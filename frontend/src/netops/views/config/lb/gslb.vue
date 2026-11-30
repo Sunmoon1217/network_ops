@@ -218,11 +218,20 @@ const flatRows = computed(() => {
   return out
 })
 
-watch(filterDevice, resetAndFetch)
+/** 按单台 GSLB 查看：设备未选时不请求，避免先拉一次全量 */
+watch(filterDevice, () => {
+  page.value = 1
+  if (filterDevice.value) {
+    loadRows()
+  } else {
+    rows.value = []
+    total.value = 0
+  }
+})
 watch(filterRtype, resetAndFetch)
 watch(filterMonitor, resetAndFetch)
 onMounted(() => {
-  loadRows()
+  if (filterDevice.value) loadRows()
   loadFacets()
 })
 </script>
@@ -248,6 +257,7 @@ onMounted(() => {
         v-model:device="filterDevice"
         v-model:search="search"
         device-type="gslb"
+        auto-select
         search-placeholder="搜索 域名/池/服务器/虚拟服务器/IP:端口/健康检查"
         search-width="260px"
       >

@@ -9,7 +9,7 @@ import { useCrudApi } from '@/composables/useCrudApi'
 import api from '@/api/index'
 import type { NatRuleItem } from '@/types'
 
-const { data: natRules, loading, search, page, pageSize, total, fetchData, refetch, pageParams, resetAndFetch } =
+const { data: natRules, loading, search, page, pageSize, total, fetchData, refetch, pageParams } =
   useCrudApi<NatRuleItem>()
 const filterDevice = ref<number | ''>('')
 
@@ -20,18 +20,34 @@ const fetchAll = () =>
 const joinList = (items: string[] | undefined) => (items && items.length ? items.join('、') : 'any')
 const orDash = (value: string | undefined) => value || '-'
 
-watch(filterDevice, resetAndFetch)
-onMounted(fetchAll)
+/** 默认按单台防火墙查看：设备未选时不请求，避免先拉一次全量 */
+watch(filterDevice, () => {
+  page.value = 1
+  if (filterDevice.value) {
+    fetchAll()
+  } else {
+    natRules.value = []
+    total.value = 0
+  }
+})
+onMounted(() => {
+  if (filterDevice.value) fetchAll()
+})
 </script>
 
 <template>
   <PageLayout title="NAT 规则">
     <template #actions>
-      <FilterBar v-model:device="filterDevice" v-model:search="search" device-type="firewall" search-placeholder="搜索规则名称" />
+      <FilterBar
+        v-model:device="filterDevice"
+        v-model:search="search"
+        device-type="firewall"
+        auto-select
+        search-placeholder="搜索规则名称"
+      />
     </template>
     <div class="table-wrapper">
       <DataTable :table-key="TABLE_KEYS.firewall" :data="natRules" :loading="loading">
-        <DataColumn prop="device_hostname" label="设备" width="140" />
         <DataColumn prop="order" label="顺序" width="70" />
         <DataColumn prop="name" label="规则名称" width="160" />
         <DataColumn prop="nat_type" label="类型" width="100">
