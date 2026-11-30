@@ -1,7 +1,7 @@
 from django.contrib import admin
 
 from . import tasktypes
-from .models import IntegrationHealth, SlsLogstore, SlsProject, SlsQueryTemplate, Stage, Task, Token, User, UserPreference
+from .models import IntegrationConfig, IntegrationHealth, SlsLogstore, SlsProject, SlsQueryTemplate, Stage, Task, Token, User, UserPreference
 
 admin.site.site_header = "网络运维管理平台"
 admin.site.site_title = "网络运维管理平台"
@@ -172,6 +172,25 @@ class StageAdmin(admin.ModelAdmin):
     autocomplete_fields = ("task",)
     list_select_related = ("task",)
     date_hierarchy = "created_at"
+
+
+@admin.register(IntegrationConfig)
+class IntegrationConfigAdmin(admin.ModelAdmin):
+    """外部连接接入配置：采集侧从这里读取地址 / 凭据 / 超时。"""
+
+    list_display = ("id", "system", "instance", "base_url", "region", "enabled", "timeout", "updated_at")
+    list_filter = ("system", "enabled")
+    search_fields = ("system", "instance", "base_url", "region")
+    fieldsets = (
+        (None, {"fields": ("system", "instance", "enabled", "timeout")}),
+        ("连接", {"fields": ("base_url", "region", "endpoints")}),
+        ("认证", {"fields": ("auth_type", "token", "username", "password", "access_key_id", "access_key_secret")}),
+    )
+
+    def save_model(self, request, obj, form, change):
+        """配置改完后清掉旧健康行：下轮任务重新尝试连接，不必等下一次探活。"""
+        super().save_model(request, obj, form, change)
+        IntegrationHealth.objects.filter(system=obj.system, instance=obj.instance).delete()
 
 
 @admin.register(IntegrationHealth)

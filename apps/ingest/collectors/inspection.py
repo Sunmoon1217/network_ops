@@ -337,6 +337,10 @@ async def collect(
     """
     started = timezone.now()
     today = timezone.localdate()
+
+    # 前置登录放在分桶采集之前：连接 / 认证失败要直接上抛，而不是被逐批容错吞成空结果。
+    await get_zapi()
+
     end_day = _parse_day(date_end, today - timedelta(days=1))
     start_day = _parse_day(date_start, end_day)
     if start_day > end_day:

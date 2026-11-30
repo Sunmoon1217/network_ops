@@ -5,6 +5,9 @@
 > 只剩 Step 5（Dify / 阿里云接入 provider）未做——2026-11-25 起阿里云改按无状态通道落地
 > （`core/integrations/aliyun/`，不注册 provider），实际只剩 Dify。**
 > **现状文档见 [`../integrations.md`](../integrations.md)**——本文保留设计论证与未完成部分。
+> **2026-11-30 变更**：Zabbix / 阿里云 / autotask 的连接配置（地址、token、账号密码、AK/SK、
+> region、endpoint）已改由数据库提供（`core.IntegrationConfig`，admin 维护，解析在
+> `core/integrations/config.py`）；下文「密钥不落库」边界只对 Dify 仍然成立。
 > 分层总图与依赖矩阵见 [`layering.md`](layering.md)；core 的任务机制（已落地）见
 > [`../tasks.md`](../tasks.md)。
 
@@ -24,16 +27,17 @@
 
 | 外部 | 连接配置 | client 实现 | 形态 |
 |---|---|---|---|
-| 阿里云 | `settings.ALIYUN_CONFIG`（region + endpoints + accounts） | `core/integrations/aliyun/client.py` | 同步 SDK，per-call `AcsClient` / ASAPI |
-| Zabbix | `settings.ZABBIX_CONFIG`（url + token/user/password） | `apps/ingest/collectors/zabbix/zabbix.py` | **异步进程级单例**，绑事件循环 |
+| 阿里云 | `core.IntegrationConfig`（region + endpoints + accounts） | `core/integrations/aliyun/client.py` | 同步 SDK，per-call `AcsClient` / ASAPI |
+| Zabbix | `core.IntegrationConfig`（url + token/user/password） | `core/integrations/providers/zabbix/client.py` | **异步进程级单例**，绑事件循环 |
 | Dify | `settings.DIFY_CONFIG`（api_base_url + api_key + dataset_id） | `apps/docs/dify.py` | 同步 `requests`，无状态 |
-| Autotask | **代码里硬编码 `BASE_URL`**（`collectors/autotask/client.py:11`） | `apps/ingest/collectors/autotask/client.py` | 异步 `httpx2`，per-call |
+| Autotask | `core.IntegrationConfig`（base_url / timeout） | `apps/ingest/collectors/autotask/client.py` | 异步 `httpx2`，per-call |
 
 四套配置字段名各不相同（`url` / `api_base_url`）、超时散落、错误语义三套
 （`ImproperlyConfigured` / 返 503 / 直接 KeyError）、「是否已配置」的判定各写各的。
 
 > 上表是 2026-11-16 的盘点原貌。**2026-11-19 Step 1 已统一**：四套配置都有
 > `base_url` / `credential_ref` / `timeout` / `enabled`，autotask 地址走 `AUTOTASK_BASE_URL`。
+> （2026-11-30 起 Zabbix / 阿里云 / autotask 这三套改由 `core.IntegrationConfig` 提供。）
 
 ### Zabbix 单例已经是目标形态，只是住错了地方
 
@@ -75,7 +79,7 @@ SSH / napalm / netmiko 连接（address / port / username / password / enable_pa
 |---|---|---|
 | **依赖单向** | 域 → core。core **不 import 任何域模块**；注册由域在 `AppConfig.ready()` 里完成 | `core → ingest` 反向 = 循环导入 |
 | **循环亲和归 provider** | Zabbix 的 `_zapi_loop is loop` 检查留在 provider 里，core 不懂事件循环 | 每个 Celery 任务 `asyncio.run` 都是新 loop，实例绑死旧 loop 而炸 |
-| **密钥不落库** | `credential_ref` 指向 env / `*_FILE`；DB 只存引用名 | 复制 `DeviceConnection` 存明文 password 的坏先例 |
+| **密钥存储** | Dify 的 `credential_ref` 仍指向 env / `*_FILE`；Zabbix / 阿里云 / autotask 按 2026-11-30 需求改存 DB（`core.IntegrationConfig`） | 不要把设备侧 `DeviceConnection` 的明文密码一起混进来 |
 
 ### 边界一：注册范式
 
@@ -263,6 +267,7 @@ def register_providers():
 
 1. `apps/ingest/collectors/autotask/client.py` 的硬编码 `BASE_URL` 收进
    `settings.AUTOTASK_CONFIG`（`AUTOTASK_BASE_URL` / `AUTOTASK_TIMEOUT`）——全项目最后一处
+   （2026-11-30 起改由 DB 提供）
    游离在配置外的连接信息清零；
 2. 四套 CONFIG 统一字段 `base_url` / `credential_ref` / `timeout` / `enabled`，域特有项保留
    （阿里云的 `region` + `endpoints` + `accounts`、Dify 的 `dataset_id` 与分段规则、

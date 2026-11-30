@@ -111,18 +111,14 @@ def _fake_vpc_call(overrides: dict | None = None):
     return call
 
 
-def _enable_aliyun(monkeypatch):
-    from django.conf import settings
+def _enable_aliyun():
+    from core.models import IntegrationConfig
 
-    cfg = dict(settings.ALIYUN_CONFIG)
-    cfg["enabled"] = True
-    cfg["region"] = "cn-hangzhou"
-    cfg["accounts"] = {"prod": {"access_key_id": "ak", "access_key_secret": "sk"}}
-    monkeypatch.setattr(settings, "ALIYUN_CONFIG", cfg)
+    IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou", access_key_id="ak", access_key_secret="sk")
 
 
-def test_collect_route_tables_normalizes_entries(monkeypatch):
-    _enable_aliyun(monkeypatch)
+def test_collect_route_tables_normalizes_entries(monkeypatch, db):
+    _enable_aliyun()
     monkeypatch.setattr(vpc_collector, "vpc_call", _fake_vpc_call())
 
     tables = vpc_collector.collect_route_tables()
@@ -135,12 +131,6 @@ def test_collect_route_tables_normalizes_entries(monkeypatch):
     assert table["routes"][0]["next_hop_id"] == "i-1"
 
 
-def test_collect_route_tables_requires_configured_account(monkeypatch):
-    from django.conf import settings
-
-    cfg = dict(settings.ALIYUN_CONFIG)
-    cfg["enabled"] = False
-    monkeypatch.setattr(settings, "ALIYUN_CONFIG", cfg)
-
+def test_collect_route_tables_requires_configured_account(db):
     with pytest.raises(RuntimeError, match="阿里云未配置"):
         vpc_collector.collect_route_tables()

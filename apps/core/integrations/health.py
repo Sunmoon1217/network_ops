@@ -16,11 +16,34 @@ from django.utils import timezone
 
 from core.models import IntegrationHealth
 
+from .registry import DEFAULT_INSTANCE
+
 logger = logging.getLogger(__name__)
 
 STATUS_OK = "ok"
+STATUS_DEGRADED = "degraded"
 STATUS_DOWN = "down"
 STATUS_UNKNOWN = "unknown"
+
+#: 视为「连接实例状态异常」、需要阻断采集 / 巡检任务的状态。
+ABNORMAL_STATUSES = frozenset({STATUS_DOWN})
+
+
+class IntegrationUnavailableError(RuntimeError):
+    """外部连接健康状态异常时抛出，让采集 / 巡检任务快速失败。"""
+
+
+def ensure_healthy(system: str, instance: str = DEFAULT_INSTANCE) -> None:
+    """健康行状态异常时直接报错；没有健康行（未探过）或正常时放行。
+
+    beat 探活每 ``INTEGRATION_PROBE_SECONDS`` 秒刷新一次，这里只读最近结果，
+    不重新建立连接，避免任务本身卡在连接超时上。
+    """
+    row = IntegrationHealth.objects.filter(system=system, instance=instance).only("status", "error", "checked_at").first()
+    if row is None or row.status not in ABNORMAL_STATUSES:
+        return
+    detail = f"：{row.error}" if row.error else ""
+    raise IntegrationUnavailableError(f"外部连接 {system}/{instance} 状态异常（{row.get_status_display()}，最近检查 {row.checked_at:%Y-%m-%d %H:%M:%S}）{detail}")
 
 
 async def _probe(provider: Any) -> tuple[str, str]:

@@ -94,19 +94,15 @@ def _fake_call(overrides: dict | None = None):
     return call
 
 
-def _enable_aliyun(monkeypatch):
+def _enable_aliyun():
     """让 collect_slb 认为阿里云已配置（真实凭据不参与，因为 slb_call 已被替换）。"""
-    from django.conf import settings
+    from core.models import IntegrationConfig
 
-    cfg = dict(settings.ALIYUN_CONFIG)
-    cfg["enabled"] = True
-    cfg["region"] = "cn-hangzhou"
-    cfg["accounts"] = {"prod": {"access_key_id": "ak", "access_key_secret": "sk"}}
-    monkeypatch.setattr(settings, "ALIYUN_CONFIG", cfg)
+    IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou", access_key_id="ak", access_key_secret="sk")
 
 
-def test_collect_slb_normalizes_instance_listeners_and_groups(monkeypatch):
-    _enable_aliyun(monkeypatch)
+def test_collect_slb_normalizes_instance_listeners_and_groups(monkeypatch, db):
+    _enable_aliyun()
     monkeypatch.setattr(collector, "slb_call", _fake_call())
 
     instances = collector.collect_slb()
@@ -130,8 +126,8 @@ def test_collect_slb_normalizes_instance_listeners_and_groups(monkeypatch):
     assert [backend["is_backup"] for backend in groups["rsp-ms-1"]["backends"]] == [False, True]
 
 
-def test_listener_attribute_failure_does_not_break_instance(monkeypatch):
-    _enable_aliyun(monkeypatch)
+def test_listener_attribute_failure_does_not_break_instance(monkeypatch, db):
+    _enable_aliyun()
     monkeypatch.setattr(
         collector,
         "slb_call",
@@ -146,8 +142,8 @@ def test_listener_attribute_failure_does_not_break_instance(monkeypatch):
     assert (https["port"], https["protocol"], https["scheduler"]) == ("443", "HTTPS", "")
 
 
-def test_server_group_failure_does_not_break_instance(monkeypatch):
-    _enable_aliyun(monkeypatch)
+def test_server_group_failure_does_not_break_instance(monkeypatch, db):
+    _enable_aliyun()
     monkeypatch.setattr(collector, "slb_call", _fake_call({"DescribeVServerGroupsRequest": RuntimeError("denied")}))
 
     instances = collector.collect_slb()
@@ -155,12 +151,6 @@ def test_server_group_failure_does_not_break_instance(monkeypatch):
     assert instances[0]["server_groups"] == []
 
 
-def test_collect_slb_requires_configured_account(monkeypatch):
-    from django.conf import settings
-
-    cfg = dict(settings.ALIYUN_CONFIG)
-    cfg["enabled"] = False
-    monkeypatch.setattr(settings, "ALIYUN_CONFIG", cfg)
-
+def test_collect_slb_requires_configured_account(db):
     with pytest.raises(RuntimeError, match="阿里云未配置"):
         collector.collect_slb()

@@ -176,3 +176,28 @@ def test_probe_task_failure_records_task_and_raises():
     assert task.status == "failed"
     assert "db down" in task.error_message
     assert task.target_label == "集成探活"
+
+
+def test_ensure_healthy_allows_unknown_and_ok(db):
+    """没探过（unknown）不算异常，避免首次部署就被拦；ok 更不用说。"""
+    from core.integrations.health import ensure_healthy
+
+    ensure_healthy("zabbix")
+
+    IntegrationHealth.objects.create(system="zabbix", instance="default", status="ok", checked_at=timezone.now())
+    ensure_healthy("zabbix")
+
+
+def test_ensure_healthy_raises_when_down(db):
+    from core.integrations.health import IntegrationUnavailableError, ensure_healthy
+
+    IntegrationHealth.objects.create(
+        system="zabbix",
+        instance="default",
+        status="down",
+        checked_at=timezone.now(),
+        error="connect refused",
+    )
+
+    with pytest.raises(IntegrationUnavailableError, match="状态异常"):
+        ensure_healthy("zabbix")

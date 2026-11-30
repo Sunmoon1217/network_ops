@@ -192,34 +192,9 @@ INSPECTION_PRUNE_HOUR = os.environ.get("INSPECTION_PRUNE_HOUR", "6")
 INSPECTION_PRUNE_MINUTE = os.environ.get("INSPECTION_PRUNE_MINUTE", "40")
 INSPECTION_RETENTION_DAYS = int(os.environ.get("INSPECTION_RETENTION_DAYS", "365"))
 
-# 外部连接配置：Zabbix / 阿里云 / Dify / autotask 共用 base_url / credential_ref /
-# timeout / enabled；消费方统一看 enabled。字段语义与变量清单见 handbook/settings.md。
-_ALIYUN_REGION = os.environ.get("ALIYUN_REGION", "")
-_ALIYUN_ACCOUNTS = {
-    "prod": {
-        "access_key_id": _env_or_file("ALIYUN_PROD_ACCESS_KEY_ID"),
-        "access_key_secret": _env_or_file("ALIYUN_PROD_ACCESS_KEY_SECRET"),
-    },
-    "test": {
-        "access_key_id": _env_or_file("ALIYUN_TEST_ACCESS_KEY_ID"),
-        "access_key_secret": _env_or_file("ALIYUN_TEST_ACCESS_KEY_SECRET"),
-    },
-}
-ALIYUN_CONFIG = {
-    "base_url": "",
-    "credential_ref": "ALIYUN_{PROD,TEST}_ACCESS_KEY_ID/_SECRET",
-    "timeout": int(os.environ.get("ALIYUN_TIMEOUT", "30")),
-    "region": _ALIYUN_REGION,
-    "endpoints": {
-        "Ecs": os.environ.get("ALIYUN_ECS_ENDPOINT", ""),
-        "Vpc": os.environ.get("ALIYUN_VPC_ENDPOINT", ""),
-        "Slb": os.environ.get("ALIYUN_SLB_ENDPOINT", ""),
-        "Sls": os.environ.get("ALIYUN_SLS_ENDPOINT", ""),
-        "Asapi": os.environ.get("ALIYUN_ASAPI_ENDPOINT", ""),
-    },
-    "accounts": _ALIYUN_ACCOUNTS,
-    "enabled": bool(_ALIYUN_REGION) and any(a["access_key_id"] and a["access_key_secret"] for a in _ALIYUN_ACCOUNTS.values()),
-}
+# Zabbix / 阿里云 / autotask 的连接地址与凭据已改由数据库提供：
+# 后台「外部连接配置」（core.IntegrationConfig）维护，解析见 core/integrations/config.py。
+# 这里不再从环境变量读取这三套配置。
 
 # Dify 知识库：base_url / api_key / dataset_id 齐备才启用，缺失时推送接口返回 503。
 _DIFY_BASE_URL = os.environ.get("DIFY_API_BASE_URL", "").rstrip("/")
@@ -236,31 +211,6 @@ DIFY_CONFIG = {
     "process_mode": os.environ.get("DIFY_PROCESS_MODE", "automatic"),
     "segment_separator": os.environ.get("DIFY_SEGMENT_SEPARATOR", "\n"),
     "segment_max_tokens": int(os.environ.get("DIFY_SEGMENT_MAX_TOKENS", "500")),
-}
-
-# Zabbix API：单例与登录逻辑在 core/integrations/providers/zabbix/client.py；
-# 显式传参以 settings 为准（不依赖 zabbix_utils 自己读 env）。
-_ZABBIX_BASE_URL = os.environ.get("ZABBIX_URL", "").rstrip("/")
-_ZABBIX_TOKEN = _env_or_file("ZABBIX_TOKEN")
-_ZABBIX_USER = _env_or_file("ZABBIX_USER")
-_ZABBIX_PASSWORD = _env_or_file("ZABBIX_PASSWORD")
-ZABBIX_CONFIG = {
-    "base_url": _ZABBIX_BASE_URL,
-    "credential_ref": "ZABBIX_TOKEN" if _ZABBIX_TOKEN else "ZABBIX_USER/ZABBIX_PASSWORD",
-    "timeout": int(os.environ.get("ZABBIX_TIMEOUT", "30")),
-    "enabled": bool(_ZABBIX_BASE_URL and (_ZABBIX_TOKEN or (_ZABBIX_USER and _ZABBIX_PASSWORD))),
-    "token": _ZABBIX_TOKEN,
-    "user": _ZABBIX_USER,
-    "password": _ZABBIX_PASSWORD,
-}
-
-# autotask：内网 HTTP 服务，无凭据；未配置则大屏的 autotask 源失败。
-_AUTOTASK_BASE_URL = os.environ.get("AUTOTASK_BASE_URL", "").rstrip("/")
-AUTOTASK_CONFIG = {
-    "base_url": _AUTOTASK_BASE_URL,
-    "credential_ref": "",
-    "timeout": int(os.environ.get("AUTOTASK_TIMEOUT", "30")),
-    "enabled": bool(_AUTOTASK_BASE_URL),
 }
 
 

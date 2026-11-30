@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.conf import settings
+from core.integrations.config import load_zabbix_config
 
 from .client import TypedZabbixAPI, close_zapi, get_zapi
 
@@ -27,7 +27,7 @@ class ZabbixProvider:
 
     def describe(self) -> dict[str, Any]:
         """自描述（不含凭据值，只说「用哪种方式登录」）。"""
-        cfg = settings.ZABBIX_CONFIG
+        cfg = load_zabbix_config()
         return {
             "system": self.system,
             "instance": self.instance,

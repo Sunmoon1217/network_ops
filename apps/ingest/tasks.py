@@ -276,6 +276,10 @@ def collect_dashboard(source):
     failed: Exception | None = None
     payload: DashboardPayload
     try:
+        from core.integrations.health import ensure_healthy
+
+        # 连接实例状态异常直接失败：不要等采集器逐个超时，也不要把空结果当成功
+        ensure_healthy("autotask" if source == "autotask" else "zabbix")
         payload = asyncio.run(collect(source))
     except Exception as exc:
         logger.exception("Dashboard 采集任务异常: source=%s", source)
@@ -320,6 +324,9 @@ def collect_dashboard(source):
 
     if failed is not None:
         raise failed
+    # 采集器内部判定为失败（如设备组全部异常）也要让 Celery 记 FAILURE，不能只落一条 failed
+    if payload["run"].get("status") == "failed":
+        raise RuntimeError(f"Dashboard 采集失败: {payload['run'].get('error') or '未知错误'}")
     if send_error is not None:
         raise send_error
 
@@ -409,6 +416,10 @@ def run_inspection_collect_stage(self, stage_id):
     # 两个分支都要对齐 TypedDict：字面量分支若被 join 成宽 dict，run/devices 索引会报错
     payload: InspectionPayload
     try:
+        from core.integrations.health import ensure_healthy
+
+        # Zabbix 连接实例状态异常直接失败，不进入采集（异常走下方 except 落 failed 批次）
+        ensure_healthy("zabbix")
         payload = asyncio.run(
             collect(
                 params.get("date_start"),
@@ -439,6 +450,7 @@ def run_inspection_collect_stage(self, stage_id):
             },
         }
 
+    # 两阶段架构：采集阶段只落产物，任务成败由写库阶段判定（含 payload 内部失败）
     _update_stage_status(stage_id, "success", output_data=payload)
     logger.info(
         "巡检采集完成: %s ~ %s, devices=%d, interfaces=%d, run=%s",

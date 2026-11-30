@@ -4,24 +4,30 @@
 字段（前端表格要 zhixing / shijian / status），不再只拷 case_no / title / shenqing。
 """
 
-from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from httpx2 import AsyncClient
+
+from core.integrations.config import aload_autotask_config
 
 from .schemas import Case, CaseResp, Inspect, InspectResp, Slb, SlbResp
 
 
-def _config() -> dict:
-    """连接配置来自 ``settings.AUTOTASK_CONFIG``（base_url / timeout，见 settings.md）。"""
-    cfg = settings.AUTOTASK_CONFIG
+async def _config() -> dict:
+    """连接配置来自 ``core.IntegrationConfig``（system=autotask，见 config.py）。"""
+    cfg = await aload_autotask_config()
     if not cfg["enabled"]:
-        raise ImproperlyConfigured("autotask 未配置：需要 AUTOTASK_BASE_URL")
+        raise ImproperlyConfigured("autotask 未配置：请在后台「外部连接配置」中添加 autotask/default 并填写地址")
     return cfg
+
+
+async def ensure_configured() -> dict:
+    """采集前的前置校验：未配置直接报错，避免被逐接口异常吞掉。"""
+    return await _config()
 
 
 async def fetch_case():
     results: list[Case] = []
-    cfg = _config()
+    cfg = await _config()
     url = f"{cfg['base_url']}/devices/search-network-gongdan"
     async with AsyncClient(timeout=cfg["timeout"]) as client:
         response = await client.get(url)
@@ -50,7 +56,7 @@ async def fetch_case():
 
 async def fetch_inspect():
     results: list[Inspect] = []
-    cfg = _config()
+    cfg = await _config()
     url = f"{cfg['base_url']}/devices/device-inspect"
     async with AsyncClient(timeout=cfg["timeout"]) as client:
         response = await client.get(url, timeout=300)
@@ -78,7 +84,7 @@ async def fetch_inspect():
 
 async def fetch_slb():
     results: list[Slb] = []
-    cfg = _config()
+    cfg = await _config()
     url = f"{cfg['base_url']}/qianyun/get-slb-info"
     async with AsyncClient(timeout=cfg["timeout"]) as client:
         response = await client.get(url)

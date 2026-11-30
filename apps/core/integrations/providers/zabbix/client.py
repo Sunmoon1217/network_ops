@@ -9,10 +9,11 @@ import logging
 from typing import Any, TypeVar
 
 from aiohttp import ClientSession, ClientTimeout
-from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from pydantic import BaseModel
 from zabbix_utils.aioapi import AsyncZabbixAPI
+
+from core.integrations.config import aload_zabbix_config
 
 from .schemas import ZAPIGroup, ZAPIHistory, ZAPIHost, ZAPIItem, ZAPIProblem, ZAPITrigger
 
@@ -97,9 +98,9 @@ async def get_zapi() -> TypedZabbixAPI:
             await _dispose(_zapi)
             _zapi = None
 
-        cfg = settings.ZABBIX_CONFIG
+        cfg = await aload_zabbix_config()
         if not cfg["enabled"]:
-            raise ImproperlyConfigured("Zabbix 未配置：需要 ZABBIX_URL 与至少一组凭据（ZABBIX_TOKEN 或 ZABBIX_USER/ZABBIX_PASSWORD）")
+            raise ImproperlyConfigured("Zabbix 未配置：请在后台「外部连接配置」中添加 zabbix/default，并填写地址与至少一组凭据")
 
         # session 自己创建、自己关：不依赖库的 __internal_client（它只认 user/password
         # 登录后的 logout 才会关；token 登录或从未登录时没有公开的关闭出口）

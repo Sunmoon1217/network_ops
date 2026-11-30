@@ -1,8 +1,8 @@
 """阿里云 SDK 客户端：按账户（生产/测试）+ 产品获取预配置的 AcsClient。
 
-配置来源：settings.ALIYUN_CONFIG——两套账号（prod/test），共用 region，
-各产品 endpoint 由环境变量传递（不同产品 endpoint 不同）。
-凭据链路 *_FILE > 环境变量，与项目既有风格一致。
+配置来源：``core.IntegrationConfig`` 里 ``system=aliyun`` 的行——每个 ``instance``
+（prod/test）一套 AK/SK，region 与各产品 endpoint 由这些行共同提供（见
+``core/integrations/config.py``）。
 """
 
 import json
@@ -13,8 +13,9 @@ from aliyunsdkasapi.AsapiRequest import AsapiRequest
 from aliyunsdkasapi.ASClient import ASClient
 from aliyunsdkcore.acs_exception.exceptions import ClientException, ServerException
 from aliyunsdkcore.client import AcsClient
-from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+
+from core.integrations.config import load_aliyun_config
 
 aliyunapi_ecs = Ns(
     list=Ns(product="Ecs", version="2014-05-26", action="DescribeInstances"),
@@ -40,14 +41,13 @@ aliyunapi = Ns(
 
 
 def _config(account: str) -> dict:
-    """统一「是否已配置」：settings 算好全局 enabled，账号级再校验一次。"""
-    cfg = settings.ALIYUN_CONFIG
+    """统一「是否已配置」：配置层算好全局 enabled，账号级再校验一次。"""
+    cfg = load_aliyun_config()
     if not cfg["enabled"]:
-        raise ImproperlyConfigured("阿里云未配置：需要 ALIYUN_REGION 与至少一套 AK/SK（ALIYUN_{PROD,TEST}_ACCESS_KEY_ID/_SECRET）")
+        raise ImproperlyConfigured("阿里云未配置：请在后台「外部连接配置」中添加 system=aliyun 的账号行，并填写 region 与 AK/SK")
     acc = cfg["accounts"].get(account)
-    prefix = account.upper()
     if not acc or not acc["access_key_id"] or not acc["access_key_secret"]:
-        raise ImproperlyConfigured(f"阿里云 {account} 账号未配置访问密钥（ALIYUN_{prefix}_ACCESS_KEY_ID / ALIYUN_{prefix}_ACCESS_KEY_SECRET）")
+        raise ImproperlyConfigured(f"阿里云 {account} 账号未配置访问密钥（后台「外部连接配置」中 system=aliyun, instance={account}）")
     return cfg
 
 
