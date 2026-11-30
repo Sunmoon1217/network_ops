@@ -25,12 +25,19 @@
 ## 链路
 
 ```
-create_task()  写 Task(status=running) → dispatch(注册表反查出的首个阶段)
+create_task()  写 Task(status=pending，started_at 为空) → dispatch(注册表反查出的首个阶段)
     ↓
-dispatch()     写 Stage(status=running) → 从注册表取 handler → handler.delay(stage.pk)
+dispatch()     写 Stage(status=pending) → 从注册表取 handler → handler.delay(stage.pk)
     ↓
-worker         执行阶段任务 → UPDATE Stage/Task → Stage 的 post_save 信号推进下一阶段
+worker         阶段开始：Stage → running + started_at；任务的第一个阶段同时写 Task.started_at
+    ↓
+worker         阶段结束：UPDATE Stage/Task → Stage 的 post_save 信号推进下一阶段
 ```
+
+**时间语义**：`Task.created_at` 是建任务、`Task.started_at` 是**第一个阶段真正开始执行**
+（worker 排队时间不算）、`Task.completed_at` 是收尾；每个 `Stage` 各自记 `started_at` /
+`completed_at`。阶段 handler 进入执行后必须先把状态上报为 `running`（ingest 用
+`_update_stage_status`），否则阶段与任务的开始时间会一直是空。
 
 四条不变量，改动时别破：
 

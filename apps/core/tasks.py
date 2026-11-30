@@ -26,12 +26,14 @@ logger = logging.getLogger(__name__)
 def dispatch(task: Task, stage_type: str, input_data: dict[str, Any] | None = None) -> Stage:
     """创建下一阶段并投递 celery 任务，返回新建的 ``Stage``。
 
+    阶段先落 ``pending``（已排队、未执行），由 handler 真正开始执行时改成 ``running`` 并记
+    ``started_at``——否则「开始时间」会把 broker / worker 的排队时间也算进去。
     handler 在投递方进程内解析后 ``.delay()``——函数对象无法序列化过 broker。
     """
     stage = Stage.objects.create(
         task=task,
         stage_type=stage_type,
-        status="running",
+        status="pending",
         input_data=input_data or {},
     )
     handler = tasktypes.handler_for(stage_type)
@@ -62,6 +64,8 @@ def create_task(
     """创建任务并投递第一个阶段——任务工作流的唯一入口。
 
     ``first_stage`` 缺省由注册表按 ``task_type`` 反查。``target_*`` 是软引用，core 只存不校验。
+    建任务时是 ``pending``（等待 worker 领取），真正的 ``started_at`` 由第一个阶段 handler
+    开始执行时写入（见 ``ingest.tasks._update_stage_status``）。
     """
     stage_type = first_stage or tasktypes.first_stage_of(task_type)
     task = Task.objects.create(
@@ -70,8 +74,7 @@ def create_task(
         target_id=target_id,
         target_label=target_label,
         params=params or {},
-        status="running",
-        started_at=timezone.now(),
+        status="pending",
     )
     try:
         dispatch(task, stage_type)

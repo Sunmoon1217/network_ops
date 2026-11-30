@@ -326,8 +326,12 @@ onMounted(() => {
                   <el-tag :type="stageStatusTag(row) as any" size="small">{{ stageStatusLabel(row) }}</el-tag>
                 </template>
               </DataColumn>
-              <DataColumn prop="started_at" label="开始时间" width="180" />
-              <DataColumn prop="completed_at" label="结束时间" width="180" />
+              <DataColumn prop="started_at" label="开始时间" width="170">
+                <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
+              </DataColumn>
+              <DataColumn prop="completed_at" label="结束时间" width="170">
+                <template #default="{ row }">{{ formatTime(row.completed_at) }}</template>
+              </DataColumn>
               <DataColumn prop="error_message" label="错误信息" min-width="160" show-overflow-tooltip />
             </DataTable>
           </div>

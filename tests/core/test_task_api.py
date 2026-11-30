@@ -59,8 +59,9 @@ def test_normal_user_cannot_create_task(api_client, device):
 def test_create_task_dispatches_collection_stage(client, device, eager_celery):
     """POST 建任务即投递采集阶段。
 
-    响应里的 Task 是**投递前**建的那个实例，状态必然是 ``running``——异步语义下这才是
-    对的（真实链路的最终状态要看详请接口）。投递是否真的发生，用数据库里的阶段数验证。
+    响应里的 Task 是**投递前**建的那个实例，状态必然是 ``pending``——worker 领取后
+    由阶段 handler 推进到 ``running`` 并写开始时间（真实链路的最终状态要看详情接口）。
+    投递是否真的发生，用数据库里的阶段数验证。
     """
     DeviceConnection.objects.create(device=device, enabled=True, address="10.0.0.1")
 
@@ -71,7 +72,7 @@ def test_create_task_dispatches_collection_stage(client, device, eager_celery):
     assert body["device"] == device.pk
     assert body["device_hostname"] == device.hostname
     assert body["task_type_display"] == "采集配置"
-    assert body["status"] == "running"
+    assert body["status"] == "pending"
     assert sorted(stage["stage_type"] for stage in body["stages"]) == ["collection", "parsing", "storage"]
 
     assert Task.objects.count() == 1
