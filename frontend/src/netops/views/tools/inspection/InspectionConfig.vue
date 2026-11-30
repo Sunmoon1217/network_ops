@@ -238,7 +238,7 @@ onMounted(() => {
   loadTargets()
 })
 
-const goOverview = () => router.push('/tools/inspection')
+const goOverview = () => router.push('/monitor/inspection')
 </script>
 
 <template>

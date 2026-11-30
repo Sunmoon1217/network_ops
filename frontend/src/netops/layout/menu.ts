@@ -101,6 +101,8 @@ export const menuOptions: MenuItem[] = [
     children: [
       { index: '/monitor/tasks', label: '任务列表', icon: renderIcon(Timer) },
       { index: '/monitor/status', label: '运行监控', icon: renderIcon(DataAnalysis) },
+      { index: '/monitor/inspection', label: '巡检', icon: renderIcon(Timer) },
+      { index: '/monitor/sls-query', label: 'SLS 日志查询' },
     ],
   },
   {
@@ -114,11 +116,9 @@ export const menuOptions: MenuItem[] = [
     index: 'tools', label: '工具', icon: renderIcon(IconTools),
     children: [
       { index: '/tools/path-trace', label: '路径追踪', icon: renderIcon(IconPathTrace) },
-      { index: '/tools/inspection', label: '巡检', icon: renderIcon(Timer) },
       { index: '/tools/rack-view', label: '机柜视图', icon: renderIcon(IconBaseline) },
       { index: '/tools/subnet-calc', label: '子网计算器', icon: renderIcon(IconSubnet) },
       { index: '/tools/dns-query', label: 'DNS 查询', icon: renderIcon(IconDns) },
-      { index: '/tools/sls-query', label: 'SLS 日志查询' },
       { index: '/tools/internet-asset', label: '互联网资产分析', icon: renderIcon(DataAnalysis) },
       { index: '/tools/parser-mapping', label: '解析映射', icon: renderIcon(Connection) },
     ],

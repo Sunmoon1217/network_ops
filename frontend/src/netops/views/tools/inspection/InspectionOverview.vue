@@ -81,7 +81,7 @@ const loadAll = async () => {
 onMounted(loadAll)
 
 const goDetail = (kind: 'device' | 'line') =>
-  router.push(kind === 'device' ? '/tools/inspection/device' : '/tools/inspection/line')
+  router.push(kind === 'device' ? '/monitor/inspection/device' : '/monitor/inspection/line')
 
 const deviceStatus = computed(() => cardStatus(deviceRun.value))
 const lineStatus = computed(() => cardStatus(lineRun.value))
@@ -96,7 +96,7 @@ const lineStatus = computed(() => cardStatus(lineRun.value))
           <span class="head-sched">{{ scheduleHint }}</span>
         </div>
         <div class="head-right">
-          <el-button type="primary" @click="router.push('/tools/inspection/config')">巡检配置</el-button>
+          <el-button type="primary" @click="router.push('/monitor/inspection/config')">巡检配置</el-button>
         </div>
       </div>
 
