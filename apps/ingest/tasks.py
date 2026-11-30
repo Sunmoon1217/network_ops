@@ -11,14 +11,20 @@ logger = logging.getLogger(__name__)
 
 
 def _update_stage_status(stage_id, status, output_data=None, error_message=""):
-    """更新阶段状态"""
-    from core.models import Stage
+    """更新阶段状态；``running`` 同时记阶段开始时间并把任务推进到「运行中」。"""
+    from core.models import Stage, Task
 
     stage = Stage.objects.get(id=stage_id)
     now = timezone.now()
     if status == "running":
+        stage.status = "running"
         stage.started_at = now
-    elif status in ("success", "failed"):
+        stage.save()
+        # 第一个真正开始执行的阶段负责写任务开始时间：排队等待不计入执行耗时；
+        # 已取消的任务不能被这里改回运行中（取消与开始并发时以取消为准）
+        Task.objects.filter(pk=stage.task_id, started_at__isnull=True).exclude(status="cancelled").update(status="running", started_at=now)
+        return
+    if status in ("success", "failed"):
         stage.completed_at = now
     stage.status = status
     if output_data is not None:
@@ -45,6 +51,7 @@ def run_collection_stage(self, stage_id):
         from core.models import Stage
 
         stage = Stage.objects.get(id=stage_id)
+        _update_stage_status(stage_id, "running")
         device = _task_device(stage.task)
         if not device:
             raise ValueError("任务无关联设备")
@@ -73,6 +80,7 @@ def run_parsing_stage(self, stage_id):
         from core.models import Stage
 
         stage = Stage.objects.get(id=stage_id)
+        _update_stage_status(stage_id, "running")
         task = stage.task
         device = _task_device(task)
         if device is None:
@@ -110,6 +118,7 @@ def run_storage_stage(self, stage_id):
         from core.models import Stage
 
         stage = Stage.objects.get(id=stage_id)
+        _update_stage_status(stage_id, "running")
         task = stage.task
         device = _task_device(task)
         if device is None:
@@ -156,6 +165,7 @@ def run_config_pipeline_stage(self, stage_id):
         from core.models import Stage
 
         stage = Stage.objects.get(id=stage_id)
+        _update_stage_status(stage_id, "running")
         config_id = (stage.task.params or {}).get("config_id")
         if not config_id:
             raise ValueError("任务参数缺少 config_id")
