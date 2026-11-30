@@ -417,7 +417,7 @@ analysis.prune_inspection()             # beat：删除 date < today - INSPECTIO
 - **批次与采集对象**：`GET /api/analysis/inspection-runs/?date=` 只读返回每日批次；
   `inspection-config/` 读写调度与时段；`inspection-device-targets/` 维护设备 host 清单；
   `inspection-targets/` 维护专线 host + ifname（itemids 留空时按名称自动搜索）。均对登录用户只读、
-  operator / 超管可写。前端入口「工具 → 巡检」下的三级菜单「设备巡检 / 专线巡检」
-  （`/tools/inspection/device|line`），默认展示今天，另有「历史巡检」「巡检配置」抽屉。
+  operator / 超管可写。前端入口「监控 → 巡检」下的三级菜单「设备巡检 / 专线巡检」
+  （`/monitor/inspection/device|line`），默认展示今天，另有「历史巡检」「巡检配置」抽屉。
 - **旧来源**：Autotask 的 `fetch_inspect` 保留给独立定时任务，但不再写大屏
   `inspection/device/list`——该行由本链路独占，避免两套来源互相覆盖。

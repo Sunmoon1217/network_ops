@@ -22,9 +22,9 @@ const scheduleHint = computed(() => {
   return `每日 ${time} 巡检，采集 ${config.value.window_start.slice(0, 5)}–${config.value.window_end.slice(0, 5)} 的数据`
 })
 
-const goOverview = () => router.push('/tools/inspection')
-const goHistory = () => router.push({ path: '/tools/inspection/history', query: { kind: kind.value } })
-const goConfig = () => router.push('/tools/inspection/config')
+const goOverview = () => router.push('/monitor/inspection')
+const goHistory = () => router.push({ path: '/monitor/inspection/history', query: { kind: kind.value } })
+const goConfig = () => router.push('/monitor/inspection/config')
 
 const loadConfig = async () => {
   try {

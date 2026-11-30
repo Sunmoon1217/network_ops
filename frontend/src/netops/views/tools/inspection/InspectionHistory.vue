@@ -25,10 +25,10 @@ const title = computed(() => (kind.value === 'device' ? '设备巡检历史' : '
 
 const switchKind = (v: string | number | boolean | undefined) => {
   const kindVal = v === 'line' ? 'line' : 'device'
-  router.push({ path: '/tools/inspection/history', query: { ...route.query, kind: kindVal } })
+  router.push({ path: '/monitor/inspection/history', query: { ...route.query, kind: kindVal } })
 }
-const goDetail = () => router.push(kind.value === 'device' ? '/tools/inspection/device' : '/tools/inspection/line')
-const goOverview = () => router.push('/tools/inspection')
+const goDetail = () => router.push(kind.value === 'device' ? '/monitor/inspection/device' : '/monitor/inspection/line')
+const goOverview = () => router.push('/monitor/inspection')
 
 const reset = () => { historyDate.value = defaultDate }
 </script>
