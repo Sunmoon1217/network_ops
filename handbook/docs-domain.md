@@ -64,3 +64,5 @@ chunk，行碎片 `| 甲 | 1 |` 缺列名语义，向量/关键词检索都吃�
 
 推送失败的处理：create 失败置 `push_failed`（可重推）；update 失败时知识库里仍是旧版
 （文档还在），所以**只记错误、保持 `pushed` + `pending_sync`** 等重试，不回滚本地状态。
+投递本身失败（broker / Redis 不可达）时接口把状态退回可重试态并记 `error`，不会卡在
+`converting` / `pushing`。

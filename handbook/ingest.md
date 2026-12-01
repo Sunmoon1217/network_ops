@@ -37,8 +37,9 @@ feeds_device_fields=True)`），阶段任务要拿设备时走 `ingest/tasks.py`
 「下一个阶段是什么」是链路知识，留在这里。
 
 阶段 handler 写完状态（`ingest/tasks.py` 的 `_update_stage_status`）后显式调用
-`advance_stage(stage)`，按 `_NEXT_STAGE = {"collection": "parsing", "parsing": "storage"}`
-推进：storage 成功即整个任务完成（写 `status=success` + `completed_at`）。
+`advance_stage(stage)`，按 `_NEXT_STAGE = {"collection": "parsing", "parsing": "storage",
+"config_parse": "config_storage"}` 推进：`storage` / `config_storage` 成功即整条任务完成
+（写 `status=success` + `completed_at`）。
 
 - **阶段失败必须收尾 Task**：否则任务永远挂在「运行中」，前端只看到一个不动的进度，
   失败原因只留在 Stage 上。
@@ -57,11 +58,12 @@ feeds_device_fields=True)`），阶段任务要拿设备时走 `ingest/tasks.py`
   → ingest 注册的 `workflow.schedule_config_job`：`transaction.on_commit` 后建任务
   （admin 的保存包在事务里，提交前投递 worker 读不到新行）。`configs` 不许 import `ingest`，
   钩子实现在 `ingest/apps.py` 的 `ready()` 里注册。
-- **批量导入**（`_import_configs`）→ `workflow.submit_config_job` 按份建任务，阶段里跑同一条 pipeline。
+- **批量导入**（`_import_configs`）→ `workflow.submit_config_job` 按份建任务：解析阶段写
+  `config_json`，入库阶段再读它分发 Saver。
 
 两类入口都立即返回，解析入库与软资产刷新都在 worker 完成；失败在任务页可见、可重试。
 
-`pipeline.py` 单独成文件（而不是塞进模型或信号）有两个原因：重跑时不必伪造 `created` 标志；
+`pipeline.py` 单独成文件（而不是塞进模型或阶段 handler）有两个原因：重跑时不必伪造 `created` 标志；
 失败原因能作为返回值带出来，由调用方决定报错方式（后台只记日志，批量重跑需要知道是哪台设备、
 哪个 key 失败）。`manage.py reparse` 与管理命令共用这一份逻辑，`force_parse=True`
 表示忽略已有 `config_json` 重新解析（改了 TTP 模板、或补上设备厂商/型号之后需要）。

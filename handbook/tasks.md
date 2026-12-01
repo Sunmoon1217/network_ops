@@ -6,7 +6,11 @@
 
 > 这么分层的理由与依赖矩阵见 [`design/layering.md`](design/layering.md)（已基本落地，
 > 现状与矩阵一致；只剩外部连接的部分步骤未做）。**任务链路的业务视角**——ingest 的三阶段怎么跑、
-> 信号怎么防重入——在 [`ingest.md`](ingest.md)，本文不重复。
+> 阶段怎么推进、跳过后怎么收尾——在 [`ingest.md`](ingest.md)，本文不重复。
+
+并非所有异步都要接 core：需要任务页进度 / 取消 / 历史的多阶段链路才建 `Task`；单次、
+状态简单的领域任务直接用业务状态表达进度（现状：`docs.convert_document` /
+`docs.push_document` 用 `Document.status`，见 [`docs-domain.md`](docs-domain.md)）。
 
 ## 模块分工
 
@@ -208,7 +212,7 @@ AddField(target_type) → AddField(target_id) → AddField(target_label)
 而不是全量（`views.get_queryset` 直接 `qs.none()`）。
 
 **接口不开放改状态**。`/api/core/tasks/` 只有列表 / 详情 / 新建 / 取消，阶段只读；`Task` / `Stage`
-的状态由 celery 阶段任务与业务域推进信号写。放开写会让库里的记录与真实执行状态脱节——
+的状态由 celery 阶段任务与业务域的推进函数写。放开写会让库里的记录与真实执行状态脱节——
 前端进度条说谎，`cancel()` 也无从判断「任务是否还在跑」。
 
 `progress` 由当前阶段列表现算：`success` / `failed` / `skipped` 都算已完成，无阶段时为 0。
