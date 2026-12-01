@@ -89,8 +89,8 @@ def test_collect_healthy_shape():
     stats = collect(client=_healthy_client())
 
     assert stats["redis_ok"] is True
-    # 队列名来自 CELERY_TASK_ROUTES + 默认 celery
-    assert stats["queues"] == {"access_flow": 0, "celery": 0}
+    # 队列名来自 CELERY_TASK_ROUTES + 默认 celery（fast 由 worker-fast 拆分引入）
+    assert stats["queues"] == {"access_flow": 0, "celery": 0, "fast": 0}
     assert stats["unacked"] == 2
     assert stats["stream"]["xlen"] == 47
     assert stats["stream"]["lag"] == 0
@@ -281,7 +281,7 @@ def test_queue_status_api_returns_collect_shape(api_client, monkeypatch):
     assert resp.status_code == 200
     body = resp.json()
     assert body["redis_ok"] is True
-    assert set(body["queues"]) == {"celery", "access_flow"}
+    assert set(body["queues"]) == {"celery", "access_flow", "fast"}
     assert body["stream"]["lag"] == 0
     assert body["alerts"] == []
 
