@@ -4,10 +4,10 @@
 
 set -e
 
-# 同时消费主队列与 access_flow 队列（CELERY_TASK_ROUTES）；并发固定 2，避免同设备并发入库。
-# 子进程按任务数轮换：大设备的整机展开会留下不归还的 RSS，长时间不重启会持续上涨。
+# 消费队列由 CELERY_QUEUES 决定（默认主队列 + access_flow；worker-fast 容器注入 CELERY_QUEUES=fast）。
+# 并发固定 2，避免同设备并发入库；子进程按任务数轮换：大设备的整机展开会留下不归还的 RSS。
 exec celery -A netops worker \
-    -Q celery,access_flow \
+    -Q "${CELERY_QUEUES:-celery,access_flow}" \
     --concurrency="${CELERY_CONCURRENCY:-2}" \
     --max-tasks-per-child="${CELERY_MAX_TASKS_PER_CHILD:-50}" \
     --loglevel="${CELERY_LOGLEVEL:-info}" \

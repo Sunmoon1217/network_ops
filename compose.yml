@@ -108,6 +108,30 @@ services:
     networks:
       - internal
 
+  # fast 队列专用消费者：只跑 beat 周期心跳（探活 / 大屏 / 巡检），与慢任务隔离。
+  # 与 worker 共用入口脚本，靠 CELERY_QUEUES=fast 区分（environment 盖掉默认队列）。
+  worker-fast:
+    <<: *app-base
+    container_name: netops-worker-fast
+    restart: unless-stopped
+    entrypoint: ["/app/entrypoint/worker.sh"]
+    environment:
+      DJANGO_ENV: ${DJANGO_ENV:-container}
+      CELERY_QUEUES: fast
+    env_file:
+      - envs/common.env
+      - envs/celery.env
+      - envs/db.env
+      - envs/container.env
+    secrets: *app-secrets
+    volumes_from:
+      - app:ro
+    depends_on:
+      app:
+        condition: service_started
+    networks:
+      - internal
+
   # 访问流单写者消费者：只能跑一个实例（消费者组会摊消息，多实例即多写者）。
   # 判活看 Redis 的 access_flow:heartbeat（TTL 300s）。
   consumer:

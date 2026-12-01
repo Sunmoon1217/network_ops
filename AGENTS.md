@@ -18,7 +18,7 @@ Excel 导入 / 人工维护）与信息查询（跨类型检索 / 关系 / 详�
   `ingest/collectors/` 接 Zabbix / Autotask 给总览大屏供数。
 - 前端：Vite **双入口**（`index.html` 主站 / `dashboard.html` 大屏），构建产物可由 Django 直接托管（开发调试）。
 - 生产：`docker compose` 起 db / redis / code-init（一次性把代码与静态成品铺进命名卷）/ app / worker /
-  consumer / beat / nginx；nginx 统一入口（静态直出，`/api`、`/mcp` 反代 app）。
+  worker-fast / consumer / beat / nginx；nginx 统一入口（静态直出，`/api`、`/mcp` 反代 app）。
   宿主直跑 `scripts/deploy-host.sh`，与容器共用 `envs/*.env`。
 
 ## 项目拓扑
@@ -54,7 +54,7 @@ network_ops/
 ├── typings/         # 第三方库存根（zabbix_utils 等；pyrefly 的 site-packages-path）
 ├── data/            # 运行期数据（不入库）：config_repo、configs（Excel 源）、run/logs
 ├── dockerfile*      # .base（系统依赖）/ .venv（uv sync）/ .code（源码+静态成品）/ 传统 dockerfile（备选）
-├── compose.yml      # db(MySQL，可切 PostgreSQL) / redis / code-init / app / worker / consumer / beat / nginx
+├── compose.yml      # db(MySQL，可切 PostgreSQL) / redis / code-init / app / worker / worker-fast / consumer / beat / nginx
 └── pyproject.toml   # 依赖、pytest、ruff、pyrefly 配置
 ```
 
@@ -132,7 +132,7 @@ uv run python manage.py sync_soft_assets [--type all|domain|lb] [--dry-run]   # 
 uv run python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]      # 阿里云 SLB → 配置行
 uv run python manage.py sync_aliyun_vpc [--account] [--prune] [--dry-run]      # 阿里云 VPC 路由表 → 资产缓存
 uv run python manage.py rebuild_access_flows --device <H> [--sync]
-./scripts/deploy-host.sh deploy | status      # 宿主部署：app / worker / consumer 三进程
+./scripts/deploy-host.sh deploy | status      # 宿主部署：app / worker / worker-fast / consumer / beat 五进程
 
 # 前端（frontend/）
 pnpm dev | build | type-check
@@ -193,7 +193,8 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   平台高频心跳 `core.integrations.probe_all` 也只记异常：正常探活不建 Task，失败才补一条
   `integration_probe` 记录。
   broker/backend 都是 Redis，**必须有 worker 消费**；大屏三链周期都在 `CELERY_BEAT_SCHEDULE`，
-  仓库外不要再挂调度器。细节：handbook/ingest.md、analysis.md、docs-domain.md。
+  仓库外不要再挂调度器；队列分组（celery / access_flow / fast）见 `CELERY_TASK_ROUTES`，
+  改路由要等旧队列排空再滚动（旧 worker 只认旧 `-Q`）。细节：handbook/ingest.md、analysis.md、docs-domain.md。
 - **采集器边界**：`ingest/collectors/` 只做「调外部接口 → 归一成可 JSON 序列化的 dict」
   （DTO 用 pydantic + `netops.schema.ExtraModel`），**不碰数据库、不 import `analysis`**；
   连接配置在 `settings.ZABBIX_CONFIG`（Token 优先于用户名密码）。
@@ -210,7 +211,10 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
 - **部署**：nginx 是统一入口；静态资源走「宿主机构建 → 镜像 COPY → `code-init` 铺进命名卷 →
   nginx 只读挂载」（**换代码镜像或改源码后必须重跑 `code-init`**：app 挂的是 `code` 卷，不是镜像里的
   `/app`）。`repo` 命名卷、`data` 只读 bind（首次先 `mkdir -p data`）、`conf/` 只读 bind（重跑
-  `code-init` 都不覆盖）。app / worker / consumer / **beat** 四进程并存，beat 单实例、启动先刷链路缓存。
+  `code-init` 都不覆盖）。app / worker / worker-fast / consumer / **beat** 五进程并存：worker 消费
+  `celery,access_flow`，worker-fast 只消费 `fast`（beat 周期心跳，路由在 `CELERY_TASK_ROUTES`）；
+  beat 单实例、调度持久化在 django_celery_beat 的 DB 表（settings 的 `CELERY_BEAT_SCHEDULE`
+  启动时自动 UPSERT），启动先刷链路缓存。
   nginx 用**变量式** upstream + 启动时推 `resolver`；conf.d 必须 `$http_host` 透传 Host（否则后台
   登录 403）。细节：[`handbook/deploy.md`](handbook/deploy.md)。
 - **双入口静态托管**：`frontend/dist/` 有 `index.html`（主站 `#app`）与 `dashboard.html`

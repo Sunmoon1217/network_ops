@@ -143,6 +143,9 @@ ACCESS_FLOW_MAX_DELIVERIES = int(os.environ.get("ACCESS_FLOW_MAX_DELIVERIES", "2
 # 大屏采集 / 写库两段链路：DASHBOARD_WRITE_TASK 是任务名的唯一定义处，
 # 与 analysis.tasks 的 name= 及测试对账。payload 方案见 handbook/analysis.md。
 DASHBOARD_WRITE_TASK = "analysis.write_dashboard"
+# 大屏周期链的采集侧任务名（beat 调度与 CELERY_TASK_ROUTES 共用；与 ingest/tasks.py 对账）。
+DASHBOARD_COLLECT_TASK = "ingest.collect_dashboard"
+DASHBOARD_LINK_CACHE_TASK = "ingest.refresh_link_cache"
 
 # 外部连接健康探活：beat 写 core.IntegrationHealth，API 只读。任务名与 core/tasks.py 对账。
 INTEGRATION_PROBE_TASK = "core.integrations.probe_all"
@@ -308,6 +311,9 @@ INSTALLED_APPS = [
     "drf_spectacular_sidecar",
     # GinIndex（analysis.AccessFlow 的 device_ids / policy_ids）要求这个 app 在册
     "django.contrib.postgres",
+    # beat 调度持久化（DatabaseScheduler）：CELERY_BEAT_SCHEDULE 每次启动自动
+    # UPSERT 进 DB（update_from_dict），页面改动写 PeriodicTasks.last_update 触发增量同步。
+    "django_celery_beat",
     "core.apps.CoreConfig",
     "ingest.apps.OperatorConfig",
     "assets.apps.AssetsConfig",
@@ -437,13 +443,23 @@ CELERY_TIMEZONE = "Asia/Shanghai"
 CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_TIME_LIMIT = 3600
 CELERY_TASK_SOFT_TIME_LIMIT = 3000
-# 访问流重建走独立队列（由 worker 以 -Q celery,access_flow 一并消费）
+# 访问流重建走独立队列（由 worker 以 -Q celery,access_flow 一并消费）；
+# beat 周期心跳走 fast 队列（由 worker-fast 专门消费，避免被慢任务挤占）。
+# 改路由等于换队列：滚动更新时旧消息可能滞留旧队列，需等旧实例排空再下线。
 CELERY_TASK_ROUTES = {
     # 键必须等于 ACCESS_FLOW_TASK；改名/改 payload 要让旧消息消费完再滚
     # （旧任务名会 Unknown task；旧参数会把 device_id 当 stage_id）
     ACCESS_FLOW_TASK: {"queue": "access_flow"},
+    # fast 队列：探活 / 大屏采集与写库 / 链路缓存 / 巡检 tick 与滚存
+    INTEGRATION_PROBE_TASK: {"queue": "fast"},
+    DASHBOARD_COLLECT_TASK: {"queue": "fast"},
+    DASHBOARD_LINK_CACHE_TASK: {"queue": "fast"},
+    DASHBOARD_WRITE_TASK: {"queue": "fast"},
+    INSPECTION_TICK_TASK: {"queue": "fast"},
+    INSPECTION_PRUNE_TASK: {"queue": "fast"},
 }
 # 大屏三条周期链由内置 beat 投递；条目名固定，改名等于换调度。
+# DatabaseScheduler 会在 beat 每次启动时把这里的条目 UPSERT 进 DB 表（django_celery_beat）。
 CELERY_BEAT_SCHEDULE = {
     # 外部连接健康状态：探活结果落 core.IntegrationHealth（API 只读，跨进程可见）
     "integration-health": {
@@ -451,17 +467,17 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": INTEGRATION_PROBE_SECONDS,
     },
     "dashboard-link-cache": {
-        "task": "ingest.refresh_link_cache",
+        "task": DASHBOARD_LINK_CACHE_TASK,
         "schedule": DASHBOARD_LINK_REFRESH_SECONDS,
     },
     # args 就是 collect_dashboard 的 source 参数（未知 source 会抛 ValueError）
     "dashboard-collect-zabbix": {
-        "task": "ingest.collect_dashboard",
+        "task": DASHBOARD_COLLECT_TASK,
         "schedule": DASHBOARD_COLLECT_SECONDS,
         "args": ("zabbix",),
     },
     "dashboard-collect-autotask": {
-        "task": "ingest.collect_dashboard",
+        "task": DASHBOARD_COLLECT_TASK,
         "schedule": DASHBOARD_AUTOTASK_SECONDS,
         "args": ("autotask",),
     },

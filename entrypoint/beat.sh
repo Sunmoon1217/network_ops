@@ -1,6 +1,8 @@
 #!/bin/sh
-# beat 容器入口：先刷一次链路缓存、补投一次采集，再启动 celery beat。
+# beat 容器入口：先刷一次链路缓存、补投一次采集，再启动 celery beat（DatabaseScheduler）。
 # 补投原因（interval 条目首轮要等满周期）与调度自检见 handbook/deploy.md；参数原样追加给 celery beat。
+# 调度存 DB（django_celery_beat）：启动时把 CELERY_BEAT_SCHEDULE 自动 UPSERT 进 DB 调度表，
+# 之后以 DB 为准（页面改动触发增量同步）；pidfile 仍在 /tmp（/app 只读）。
 
 set -e
 
@@ -8,12 +10,11 @@ python manage.py refresh_link_cache || echo "警告：启动时链路缓存刷�
 
 python manage.py collect_dashboard || echo "警告：启动时大屏采集投递失败，beat 继续启动（首个周期会重试）" >&2
 
-python manage.py shell -c "from netops.celery import app; print('[beat] 生效调度:', {name: (entry['task'], entry['schedule']) for name, entry in app.conf.beat_schedule.items()})" \
-    || echo "警告：beat 调度自检失败（不影响调度本身）" >&2
+python manage.py shell -c "from django_celery_beat.models import PeriodicTask; from netops.celery import app; print('[beat] 代码调度条目:', sorted(app.conf.beat_schedule)); print('[beat] DB 调度表现有:', PeriodicTask.objects.count(), '条')" \
+    || echo "警告：beat 调度自检失败（表未迁移或 DB 不可达，不影响代码侧调度）" >&2
 
-# --schedule / --pidfile 放 /tmp：/app 是只读 code 卷，写 cwd 会 EROFS
 exec celery -A netops beat \
     --loglevel="${CELERY_LOGLEVEL:-info}" \
-    --schedule=/tmp/celerybeat-schedule \
+    --scheduler=django_celery_beat.schedulers:DatabaseScheduler \
     --pidfile=/tmp/celerybeat.pid \
     "$@"

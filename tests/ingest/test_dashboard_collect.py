@@ -29,10 +29,15 @@ PAYLOAD = {
 
 
 def test_task_names_match_settings():
-    """任务名唯一定义处 = 写库任务装饰器 name；采集任务名固定在 ingest。"""
+    """任务名唯一定义处 = settings 常量；装饰器 name= 与测试都对账同一处。
+
+    统一走 ``getattr(task, "name")``：shared_task 包装后直接点 ``.name`` 过不了静态检查。
+    """
     assert settings.DASHBOARD_WRITE_TASK == "analysis.write_dashboard"
-    assert ingest_tasks.collect_dashboard.name == "ingest.collect_dashboard"
-    assert analysis_tasks.write_dashboard.name == settings.DASHBOARD_WRITE_TASK
+    assert settings.DASHBOARD_COLLECT_TASK == "ingest.collect_dashboard"
+    assert settings.DASHBOARD_LINK_CACHE_TASK == "ingest.refresh_link_cache"
+    assert getattr(ingest_tasks.collect_dashboard, "name") == settings.DASHBOARD_COLLECT_TASK
+    assert getattr(analysis_tasks.write_dashboard, "name") == settings.DASHBOARD_WRITE_TASK
 
 
 @pytest.mark.django_db

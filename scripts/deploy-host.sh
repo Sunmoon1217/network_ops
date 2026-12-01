@@ -1,5 +1,5 @@
 #!/bin/bash
-# 服务器直接部署（宿主直跑）：四个进程与 compose 的 app / worker / consumer / beat 一一对应，
+# 服务器直接部署（宿主直跑）：五个进程与 compose 的 app / worker / worker-fast / consumer / beat 一一对应，
 # 启动命令与 entrypoint/*.sh 保持一致。用法见下方 case，进程语义与旋钮见 handbook/deploy.md。
 # 不导出业务 env：settings/base.py 自己 load_dotenv（进程环境永远优先）。
 
@@ -81,7 +81,7 @@ do_migrate() {
 }
 
 # 进程管理
-SERVICES=("app" "worker" "consumer" "beat")
+SERVICES=("app" "worker" "worker-fast" "consumer" "beat")
 
 get_pid_file() {
     local service="$1"
@@ -176,9 +176,20 @@ cmd_app() {
 }
 
 cmd_worker() {
-    # 命令与 entrypoint/worker.sh 一致：两个队列一起消费，并发默认 2，子进程按任务数轮换
+    # 命令与 entrypoint/worker.sh 一致：队列由 CELERY_QUEUES 决定（默认主队列+access_flow），
+    # 并发默认 2，子进程按任务数轮换
     exec uv run celery -A netops worker \
-        -Q celery,access_flow \
+        -Q "${CELERY_QUEUES:-celery,access_flow}" \
+        --concurrency="$CELERY_CONCURRENCY" \
+        --max-tasks-per-child="$CELERY_MAX_TASKS_PER_CHILD" \
+        --loglevel="$CELERY_LOGLEVEL"
+}
+
+cmd_worker_fast() {
+    # 与 cmd_worker 同一入口逻辑（容器里与 worker 共用 worker.sh）：只消费 fast 队列，
+    # 隔离 beat 周期心跳（探活 / 大屏 / 巡检），不被慢任务挤占
+    exec uv run celery -A netops worker \
+        -Q fast \
         --concurrency="$CELERY_CONCURRENCY" \
         --max-tasks-per-child="$CELERY_MAX_TASKS_PER_CHILD" \
         --loglevel="$CELERY_LOGLEVEL"
@@ -190,14 +201,14 @@ cmd_consumer() {
 }
 
 cmd_beat() {
-    # 与 entrypoint/beat.sh 一致：先刷链路缓存、补投一次采集，再打印调度自检并起调度。
+    # 与 entrypoint/beat.sh 一致：先刷链路缓存、补投一次采集，再自检调度表并起 DatabaseScheduler。
     uv run python manage.py refresh_link_cache || echo "警告：启动时链路缓存刷新失败，beat 继续启动" >&2
     uv run python manage.py collect_dashboard || echo "警告：启动时大屏采集投递失败，beat 继续启动" >&2
-    uv run python manage.py shell -c "from netops.celery import app; print('[beat] 生效调度:', {name: (entry['task'], entry['schedule']) for name, entry in app.conf.beat_schedule.items()})" \
-        || echo "警告：beat 调度自检失败（不影响调度本身）" >&2
+    uv run python manage.py shell -c "from django_celery_beat.models import PeriodicTask; from netops.celery import app; print('[beat] 代码调度条目:', sorted(app.conf.beat_schedule)); print('[beat] DB 调度表现有:', PeriodicTask.objects.count(), '条')" \
+        || echo "警告：beat 调度自检失败（表未迁移或 DB 不可达，不影响代码侧调度）" >&2
     exec uv run celery -A netops beat \
         --loglevel="$CELERY_LOGLEVEL" \
-        --schedule="$RUN_DIR/celerybeat-schedule" \
+        --scheduler=django_celery_beat.schedulers:DatabaseScheduler \
         --pidfile="$RUN_DIR/celerybeat.pid"
 }
 
@@ -209,17 +220,19 @@ do_start() {
         validate_service "$target"
         echo "==> 启动服务: $target"
         case "$target" in
-            app)      start_service app      "$(get_pid_file app)"      cmd_app ;;
-            worker)   start_service worker   "$(get_pid_file worker)"   cmd_worker ;;
-            consumer) start_service consumer "$(get_pid_file consumer)" cmd_consumer ;;
-            beat)     start_service beat     "$(get_pid_file beat)"     cmd_beat ;;
+            app)         start_service app         "$(get_pid_file app)"         cmd_app ;;
+            worker)      start_service worker      "$(get_pid_file worker)"      cmd_worker ;;
+            worker-fast) start_service worker-fast "$(get_pid_file worker-fast)" cmd_worker_fast ;;
+            consumer)    start_service consumer    "$(get_pid_file consumer)"    cmd_consumer ;;
+            beat)        start_service beat        "$(get_pid_file beat)"        cmd_beat ;;
         esac
     else
-        echo "==> 启动所有四个进程"
-        start_service app      "$(get_pid_file app)"      cmd_app
-        start_service worker   "$(get_pid_file worker)"   cmd_worker
-        start_service consumer "$(get_pid_file consumer)" cmd_consumer
-        start_service beat     "$(get_pid_file beat)"     cmd_beat
+        echo "==> 启动所有五个进程"
+        start_service app         "$(get_pid_file app)"         cmd_app
+        start_service worker      "$(get_pid_file worker)"      cmd_worker
+        start_service worker-fast "$(get_pid_file worker-fast)" cmd_worker_fast
+        start_service consumer    "$(get_pid_file consumer)"    cmd_consumer
+        start_service beat        "$(get_pid_file beat)"        cmd_beat
     fi
 }
 
@@ -231,11 +244,12 @@ do_stop() {
         echo "==> 停止服务: $target"
         stop_service "$target" "$(get_pid_file "$target")"
     else
-        echo "==> 停止所有四个进程"
-        stop_service app      "$(get_pid_file app)"
-        stop_service worker   "$(get_pid_file worker)"
-        stop_service consumer "$(get_pid_file consumer)"
-        stop_service beat     "$(get_pid_file beat)"
+        echo "==> 停止所有五个进程"
+        stop_service app         "$(get_pid_file app)"
+        stop_service worker      "$(get_pid_file worker)"
+        stop_service worker-fast "$(get_pid_file worker-fast)"
+        stop_service consumer    "$(get_pid_file consumer)"
+        stop_service beat        "$(get_pid_file beat)"
     fi
 }
 
@@ -246,10 +260,11 @@ do_status() {
         validate_service "$target"
         status_service "$target" "$(get_pid_file "$target")"
     else
-        status_service app      "$(get_pid_file app)"
-        status_service worker   "$(get_pid_file worker)"
-        status_service consumer "$(get_pid_file consumer)"
-        status_service beat     "$(get_pid_file beat)"
+        status_service app         "$(get_pid_file app)"
+        status_service worker      "$(get_pid_file worker)"
+        status_service worker-fast "$(get_pid_file worker-fast)"
+        status_service consumer    "$(get_pid_file consumer)"
+        status_service beat        "$(get_pid_file beat)"
     fi
 }
 
@@ -263,7 +278,7 @@ case "${1:-}" in
     status)  do_status "${2:-}" ;;
     deploy)  do_build; do_migrate; do_stop; do_start ;;
     *)
-        echo "用法: $0 {build|migrate|start|stop|restart|status|deploy} [app|worker|consumer|beat]"
+        echo "用法: $0 {build|migrate|start|stop|restart|status|deploy} [app|worker|worker-fast|consumer|beat]"
         echo "  deploy = build + migrate + restart（完整发布）"
         echo "  start/stop/restart/status 后可跟服务名，不跟则操作所有服务"
         exit 1
