@@ -52,12 +52,11 @@ class PipelineResult:
         return sum(outcome.updated for outcome in self.outcomes)
 
 
-def run_config_pipeline(device, device_config, *, force_parse: bool = False) -> PipelineResult:
-    """对一条 DeviceConfig 执行「解析 → 分发 Saver」。
+def parse_device_config(device, device_config, *, force_parse: bool = False) -> PipelineResult:
+    """解析阶段：读 Git → 解析 → 写回 ``config_json``（中间产物落库），不碰 Saver。
 
     ``force_parse=True`` 时忽略已有的 ``config_json`` 重新解析（改了 TTP 模板、
     或补上设备的厂商/型号之后需要），否则只在 ``config_json`` 为空时解析。
-
     堆叠组备机的配置归属主设备，这类设备直接跳过并写进 ``result.skipped``。
     """
     result = PipelineResult()
@@ -77,6 +76,28 @@ def run_config_pipeline(device, device_config, *, force_parse: bool = False) -> 
             return result
 
     result.config_json = config_json
+    return result
+
+
+def apply_device_config(device, device_config) -> PipelineResult:
+    """入库阶段：读已落库的 ``config_json`` → 分发 Saver 写库（不再读 Git / 解析）。"""
+    result = PipelineResult()
+
+    from configs.config_owner import resolve_config_owner
+
+    owner = resolve_config_owner(device)
+    if owner.pk != device.pk:
+        result.skipped = f"堆叠备机，配置归属 {owner.hostname}"
+        logger.warning("设备 %s 跳过入库：%s", device.hostname, result.skipped)
+        return result
+
+    config_json = device_config.config_json if isinstance(device_config.config_json, dict) else {}
+    if not config_json:
+        result.skipped = "无解析结果（config_json 为空）"
+        logger.warning("DeviceConfig %s: %s", device_config.pk, result.skipped)
+        return result
+
+    result.config_json = config_json
     _dispatch_savers(device, config_json, result)
     # 一行摘要：同步路径与阶段任务都靠它判断「这条配置到底干了什么」
     logger.info(
@@ -88,6 +109,20 @@ def run_config_pipeline(device, device_config, *, force_parse: bool = False) -> 
         len(result.errors),
     )
     return result
+
+
+def run_config_pipeline(device, device_config, *, force_parse: bool = False) -> PipelineResult:
+    """同步编排「解析 → 入库」（管理命令 ``reparse`` / 脚本用）。
+
+    异步链路按中间产物落库点拆成两个阶段：``config_parse`` 写 ``config_json``，
+    ``config_storage`` 再读它分发给 Saver；这里只是把两段顺序调一遍。
+    """
+    parsed = parse_device_config(device, device_config, force_parse=force_parse)
+    if parsed.skipped:
+        return parsed
+    applied = apply_device_config(device, device_config)
+    applied.parsed = parsed.parsed
+    return applied
 
 
 def _parse_config(device, device_config, result: PipelineResult) -> dict:

@@ -1,7 +1,7 @@
 """Excel 导入配置：批量导入按份建「导入配置」任务。
 
 导入链路不在 HTTP 请求里跑同步流水线（实测单台 0.2–12 s），由
-`ingest.workflow.submit_config_job` 建任务（单阶段：解析 → 入库），任务页可追踪、可取消。
+`ingest.workflow.submit_config_job` 建任务（两阶段：解析 → 入库），任务页可追踪、可取消。
 """
 
 from types import SimpleNamespace

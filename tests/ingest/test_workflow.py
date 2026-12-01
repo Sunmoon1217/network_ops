@@ -129,7 +129,7 @@ def test_orm_create_does_not_auto_ingest(monkeypatch):
 
 @pytest.mark.django_db
 def test_submit_config_job_runs_pipeline_as_task(eager_celery, monkeypatch):
-    """导入投递：建一条「导入配置」任务，单阶段跑完解析 → 入库。"""
+    """导入投递：建一条「导入配置」任务，解析 → 入库两个短阶段顺序推进。"""
     raw = "sysname E2E\nvlan 10\nvlan 20\n"
     monkeypatch.setattr("core.repo.get_config", lambda hostname, commit=None: raw)
     soft_asset_syncs = []
@@ -149,11 +149,12 @@ def test_submit_config_job_runs_pipeline_as_task(eager_celery, monkeypatch):
     assert (task.target_type, task.target_id, task.target_label) == ("device", device.pk, device.hostname)
     assert task.status == "success", task.error_message
     assert task.progress == 100
-    assert [stage.stage_type for stage in task.stages.all()] == ["config_pipeline"]
+    assert [stage.stage_type for stage in task.stages.all()] == ["config_parse", "config_storage"]
 
-    stage = task.stages.get()
-    assert stage.output_data["parsed"] is True
-    assert stage.output_data["created"] >= 0
+    parse_stage = task.stages.get(stage_type="config_parse")
+    assert parse_stage.output_data["parsed"] is True
+    storage_stage = task.stages.get(stage_type="config_storage")
+    assert storage_stage.output_data["created"] >= 0
 
     assert "vlans" in (config.config_json or {})
     assert config.parse_duration is not None

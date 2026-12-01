@@ -18,9 +18,10 @@ def test_ingest_registers_vocabulary_at_startup():
     assert tasktypes.first_stage_of("collect_config") == "collection"
     assert tasktypes.is_registered_task_type("batch_collect")
 
-    # 导入配置：单阶段（解析 → 入库），只能由导入投递，不给用户手工建
-    assert tasktypes.first_stage_of("import_config") == "config_pipeline"
-    assert callable(tasktypes.handler_for("config_pipeline").delay)
+    # 导入配置：解析（config_json 落库）→ 入库两阶段，只能由导入投递，不给用户手工建
+    assert tasktypes.first_stage_of("import_config") == "config_parse"
+    assert callable(tasktypes.handler_for("config_parse").delay)
+    assert callable(tasktypes.handler_for("config_storage").delay)
     assert not tasktypes.is_creatable_task_type("import_config")
     assert tasktypes.is_creatable_task_type("collect_config")
 

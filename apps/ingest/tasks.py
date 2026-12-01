@@ -9,8 +9,8 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
-# 阶段推进表（storage 是最后一个阶段，config_pipeline 是单阶段任务，都不在表里）
-_NEXT_STAGE = {"collection": "parsing", "parsing": "storage"}
+# 阶段推进表（storage / config_storage 是各自链的最后一个阶段）
+_NEXT_STAGE = {"collection": "parsing", "parsing": "storage", "config_parse": "config_storage"}
 
 
 def advance_stage(stage) -> None:
@@ -35,13 +35,24 @@ def advance_stage(stage) -> None:
             )
             return
 
+        if stage.output_data.get("skipped"):
+            # 阶段自报「无事可做」（堆叠备机 / Git 无配置 / 无解析器）：后续阶段没有输入，
+            # 整个任务按成功收尾（写 skipped 会让任务永远停在运行中）
+            reason = stage.output_data["skipped"]
+            type(task).objects.filter(id=task.pk).update(
+                status="success",
+                result={"message": f"{stage.get_stage_type_display()}跳过: {reason}", "skipped": reason},
+                completed_at=timezone.now(),
+            )
+            return
+
         next_stage = _NEXT_STAGE.get(stage.stage_type)
         if next_stage:
             from core.tasks import dispatch
 
             dispatch(task, next_stage)
         else:
-            # storage / config_pipeline 成功 = 整个任务完成
+            # storage / config_storage 成功 = 整个任务完成
             type(task).objects.filter(id=task.pk).update(
                 status="success",
                 result={"message": "All stages completed successfully"},
@@ -195,38 +206,67 @@ def run_storage_stage(self, stage_id):
         raise
 
 
-@shared_task(bind=True, name="ingest.run_config_pipeline_stage")
-def run_config_pipeline_stage(self, stage_id):
-    """导入配置的阶段：对 ``params.config_id`` 那条 DeviceConfig 跑「解析 → 分发 Saver」。
+def _config_from_stage(stage):
+    """取阶段对应的 ``DeviceConfig``（缺失 ``config_id`` 视为阶段失败）。"""
+    config_id = (stage.task.params or {}).get("config_id")
+    if not config_id:
+        raise ValueError("任务参数缺少 config_id")
 
-    复用同步路径的 ``pipeline.run_config_pipeline``——导入、信号、reparse 只有这一份实现。
+    from configs.models import DeviceConfig
+
+    return DeviceConfig.objects.select_related("device").filter(pk=config_id).first(), config_id
+
+
+@shared_task(bind=True, name="ingest.run_config_parse_stage")
+def run_config_parse_stage(self, stage_id):
+    """导入配置·解析阶段：读 Git → 解析 → 写回 ``config_json``（中间产物落库）。
+
     跳过（堆叠备机 / Git 无配置 / 无解析器）记 success + ``output_data.skipped``：
-    信号只认 success / failed，写 ``skipped`` 会让任务永远停在运行中。
+    推进逻辑见 ``advance_stage``，会把整个任务按成功收尾、不再投递入库阶段。
     """
-    logger.info("Starting config pipeline stage %s", stage_id)
+    logger.info("Starting config parse stage %s", stage_id)
     try:
         from core.models import Stage
 
         stage = Stage.objects.get(id=stage_id)
         _update_stage_status(stage_id, "running")
-        config_id = (stage.task.params or {}).get("config_id")
-        if not config_id:
-            raise ValueError("任务参数缺少 config_id")
-
-        from configs.models import DeviceConfig
-
-        config = DeviceConfig.objects.select_related("device").filter(pk=config_id).first()
+        config, config_id = _config_from_stage(stage)
         if config is None:
             # 设备被删会连同快照一起 CASCADE：目标已不存在，按「无事可做」收尾
             _update_stage_status(stage_id, "success", output_data={"skipped": "配置或设备已删除"})
             logger.info("DeviceConfig %s 已不存在，跳过", config_id)
             return
 
-        from ingest.pipeline import run_config_pipeline
+        from ingest.pipeline import parse_device_config
 
-        result = run_config_pipeline(config.device, config)
+        result = parse_device_config(config.device, config)
+        _update_stage_status(stage_id, "success", output_data={"parsed": result.parsed, "skipped": result.skipped})
+    except Exception as e:
+        logger.exception("Config parse stage %s failed", stage_id)
+        _update_stage_status(stage_id, "failed", error_message=str(e))
+        # 同采集/解析/存储阶段：不抛出会让 Celery 记成 SUCCESS
+        raise
+
+
+@shared_task(bind=True, name="ingest.run_config_storage_stage")
+def run_config_storage_stage(self, stage_id):
+    """导入配置·入库阶段：读已落库的 ``config_json`` → 分发 Saver 写库。"""
+    logger.info("Starting config storage stage %s", stage_id)
+    try:
+        from core.models import Stage
+
+        stage = Stage.objects.get(id=stage_id)
+        _update_stage_status(stage_id, "running")
+        config, config_id = _config_from_stage(stage)
+        if config is None:
+            _update_stage_status(stage_id, "success", output_data={"skipped": "配置或设备已删除"})
+            logger.info("DeviceConfig %s 已不存在，跳过", config_id)
+            return
+
+        from ingest.pipeline import apply_device_config
+
+        result = apply_device_config(config.device, config)
         output_data = {
-            "parsed": result.parsed,
             "created": result.created,
             "updated": result.updated,
             "skipped": result.skipped,
@@ -248,7 +288,7 @@ def run_config_pipeline_stage(self, stage_id):
         _update_stage_status(stage_id, "success", output_data=output_data)
     except Exception as e:
         # 同采集/解析/存储阶段：不抛出会让 Celery 记成 SUCCESS
-        logger.exception("Config pipeline stage %s failed", stage_id)
+        logger.exception("Config storage stage %s failed", stage_id)
         _update_stage_status(stage_id, "failed", error_message=str(e))
         raise
 

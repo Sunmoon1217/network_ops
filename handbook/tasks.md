@@ -132,6 +132,11 @@ core 里因此不出现 `"device"` 字面量。
 新域要串多阶段，就在自己的阶段 handler 写完状态后显式调用推进函数；不要再挂 `post_save`
 接收器——隐式触发难测试，也容易在直写状态时意外推进。
 
+**长任务按「中间产物是否需要落库」切阶段**：产物入库即阶段结束，下一阶段重新从库里读
+（例：配置导入 `config_parse` 写 `config_json` → `config_storage` 分发 Saver）。中间产物只在
+内存里、下一步紧接着用掉的不要切——多一次投递只增加排队和中间失败态。阶段自报无事可做时
+写 `success + output_data.skipped`，`advance_stage` 直接收尾任务而不是继续推进。
+
 **取消是尽力而为的**。`cancel()` 里的 `revoke(terminate=True)` 要求 worker 在线、broker
 可达；**真正保证链条停下的是推进函数里那句「`task.status == "cancelled"` 就不再推进」**。
 所以新域的推进函数也必须抄这一句检查，否则取消只对「还没开始跑」的任务有效。

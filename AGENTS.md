@@ -183,7 +183,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `assets.apps.AssetsConfig`、`analysis.apps.AnalysisConfig`、
   `docs.apps.DocsConfig`；另加 `drf_spectacular` / `drf_spectacular_sidecar`。
 - **六条 Celery 链**：① 阶段式工作流（`/api/core/tasks/` 唯一入口，采集→解析→存储由 `Stage` 回写推进）；
-  ② 批量导入配置（每份配置建一条 `core.Task`，单阶段 `config_pipeline` 复用 pipeline）；③ 访问流重建
+  ② 批量导入配置（每份配置建一条 `core.Task`，按中间产物切两阶段：`config_parse` 写 `config_json` → `config_storage` 分发 Saver）；③ 访问流重建
   （`ACCESS_FLOW_TASK` 投独立队列 → 单写者 consumer）；④ 大屏落库（beat 投
   `ingest.collect_dashboard` → `DASHBOARD_WRITE_TASK` → `analysis.write_dashboard` 唯一写库）；
   ⑤ 大屏链路缓存（beat 投 `ingest.refresh_link_cache` → Zabbix `history.get` → Redis

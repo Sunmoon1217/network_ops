@@ -82,7 +82,8 @@ const STAGE_TYPE_LABELS: Record<string, string> = {
   collection: '数据采集',
   parsing: '配置解析',
   storage: '数据存储',
-  config_pipeline: '配置解析入库',
+  config_parse: '配置解析',
+  config_storage: '配置入库',
 }
 
 const statusLabel = (status: string, fallback = '') => STATUS_LABELS[status] || fallback || status
