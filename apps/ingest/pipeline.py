@@ -1,7 +1,7 @@
 """配置处理流水线：读 Git → 解析 → 分发 Saver。
 
-``signals.py`` 的 post_save 接收器与管理命令 ``reparse`` 共用这一份逻辑：
-重跑不必伪造 ``created`` 标志，失败原因也能作为返回值带出来（信号里只打日志）。
+后台新建快照、批量导入阶段与管理命令 ``reparse`` 共用这一份逻辑：
+重跑不必伪造 ``created`` 标志，失败原因也能作为返回值带出来（调用方自己决定报错方式）。
 为什么单独成文件：见 handbook/ingest.md
 """
 
@@ -87,6 +87,19 @@ def run_config_pipeline(device, device_config, *, force_parse: bool = False) -> 
         result.updated,
         len(result.errors),
     )
+    return result
+
+
+def ingest_device_config(device_config) -> PipelineResult:
+    """对一条新建的 ``DeviceConfig`` 同步解析入库，有 Saver 产出时请求刷新软资产。
+
+    后台新增快照走这里；批量导入按份投 celery 链，命令行走 ``reparse``。
+    """
+    result = run_config_pipeline(device_config.device, device_config)
+    if result.outcomes:
+        from configs.refresh import request_soft_asset_sync
+
+        request_soft_asset_sync("DeviceConfig 同步解析入库")
     return result
 
 

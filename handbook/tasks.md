@@ -31,7 +31,7 @@ dispatch()     写 Stage(status=pending) → 从注册表取 handler → handler
     ↓
 worker         阶段开始：Stage → running + started_at；任务的第一个阶段同时写 Task.started_at
     ↓
-worker         阶段结束：UPDATE Stage/Task → Stage 的 post_save 信号推进下一阶段
+worker         阶段结束：UPDATE Stage/Task → advance_stage() 推进下一阶段
 ```
 
 **时间语义**：`Task.created_at` 是建任务、`Task.started_at` 是**第一个阶段真正开始执行**
@@ -128,12 +128,13 @@ core 里因此不出现 `"device"` 字面量。
 ## 阶段推进与取消
 
 **推进表留在业务域**。「下一个阶段是什么」是链路知识，不是通用机制——现状是
-`ingest/signals.py` 的 `_NEXT_STAGE`，core 只提供 `dispatch` 这个动作。新域要串多阶段，
-就在自己的 `signals.py` 里监听 `core.Stage` 的 `post_save` 并调 `core.tasks.dispatch`。
+`ingest/tasks.py` 的 `_NEXT_STAGE` + `advance_stage`，core 只提供 `dispatch` 这个动作。
+新域要串多阶段，就在自己的阶段 handler 写完状态后显式调用推进函数；不要再挂 `post_save`
+接收器——隐式触发难测试，也容易在直写状态时意外推进。
 
 **取消是尽力而为的**。`cancel()` 里的 `revoke(terminate=True)` 要求 worker 在线、broker
-可达；**真正保证链条停下的是业务域信号里那句「`task.status == "cancelled"` 就不再推进」**。
-所以新域的信号里也必须抄这一句检查，否则取消只对「还没开始跑」的任务有效。
+可达；**真正保证链条停下的是推进函数里那句「`task.status == "cancelled"` 就不再推进」**。
+所以新域的推进函数也必须抄这一句检查，否则取消只对「还没开始跑」的任务有效。
 
 ## 迁移手法：外键 → 软引用（`core/0006_task_soft_target`）
 

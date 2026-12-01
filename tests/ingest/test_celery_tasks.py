@@ -53,8 +53,8 @@ def test_parsing_failure_marks_task_as_failure(eager_celery):
 def _stage_with_parsed_data(task, parsed_data) -> Stage:
     """造一个「已成功的解析阶段」。
 
-    用 ``.update()`` 而不是 ``create(status="success")``：后者会触发
-    ``on_stage_complete`` 信号、自动把 storage 阶段也跑起来，测试就重复执行了。
+    用 ``.update()`` 而不是 ``create(status="success")``：后者不会经过
+    ``_update_stage_status``，避免测试里再触发一次阶段推进。
     """
     parsing = Stage.objects.create(task=task, stage_type="parsing")
     Stage.objects.filter(pk=parsing.pk).update(status="success", output_data=parsed_data)
@@ -209,7 +209,6 @@ def test_config_pipeline_stage_fails_when_saver_errors(eager_celery, monkeypatch
 
     device = Device.objects.create(hostname="celery-import-fail", device_type="switch")
     config = DeviceConfig(device=device, git_commit_hash="a" * 40, config_json={"interfaces": [{"interface": "GE0/1"}]})
-    config._defer_pipeline = True
     config.save()
 
     task = Task.objects.create(task_type="import_config", params={"config_id": config.pk}, status="running")

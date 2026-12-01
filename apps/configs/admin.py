@@ -3,6 +3,8 @@
 列表 / 搜索 / 筛选口径与 assets/admin.py 一致。
 """
 
+import logging
+
 from django.contrib import admin
 
 from configs.models import (
@@ -43,6 +45,8 @@ from configs.models import (
 # 全库约 500 台设备：外键过滤器一律 RelatedOnly（与 assets/admin.py 同一口径）
 DEVICE_FILTER = ("device", admin.RelatedOnlyFieldListFilter)
 
+logger = logging.getLogger(__name__)
+
 
 @admin.register(DeviceConfig)
 class DeviceConfigAdmin(admin.ModelAdmin):
@@ -60,6 +64,19 @@ class DeviceConfigAdmin(admin.ModelAdmin):
     search_fields = ("device__hostname", "git_commit_hash")
     list_select_related = ("device",)
     date_hierarchy = "updated_at"
+
+    def save_model(self, request, obj, form, change):
+        """新建快照后同步解析入库；编辑已有快照不重跑。"""
+        super().save_model(request, obj, form, change)
+        if change:
+            return
+
+        from configs.hooks import ingest_new_device_config
+
+        try:
+            ingest_new_device_config(obj)
+        except Exception:
+            logger.exception("DeviceConfig %s 解析入库失败", obj.pk)
 
 
 @admin.register(Vlan)

@@ -37,7 +37,7 @@ class Command(BaseCommand):
                 self.stdout.write(f"[dry-run] 采集到 {len(instances)} 个实例，未写库")
                 return
 
-            from configs.signals import request_soft_asset_sync
+            from configs.refresh import request_soft_asset_sync
 
             request_soft_asset_sync(reason="sync_aliyun_slb")
 

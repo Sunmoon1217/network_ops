@@ -173,9 +173,9 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 4. 列表读主表 + `select_related` 扩展表，`StandardPagination` SQL 分页 → **换页零全量重算**；
    详情 / 展开才反查配置行作证据。
 5. 触发有两路（共用同一把 PG 事务级咨询锁，不会并发写重）：
-   - **自动**：配置解析 / 存储完成后由 `ingest` 发 `configs.signals.soft_assets_stale`
+   - **自动**：配置解析 / 存储完成后调 `configs.refresh.request_soft_asset_sync`
      （`DeviceConfig` 同步入库、阶段工作流的 storage 阶段、批量导入的「导入配置」阶段、
-     `reparse` 命令收尾各一处）。接收器在**事务提交后**执行全量归并，同一事务多次请求
+     `reparse` 命令收尾各一处）。刷新在**事务提交后**执行全量归并，同一事务多次请求
      只跑最后一次；失败只记日志，不影响配置入库。
    - **手动**：`python manage.py sync_soft_assets [--type all|domain|lb] [--dry-run]`
      全量重建（异常兜底 / 对账）。
@@ -184,8 +184,8 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 实现分两段（域拆分后）：**算**在 `apps/configs/services/softasset/build.py`（只读配置行，
 产出 `SoftAssetDraft`，零写操作），**写**在 `apps/assets/services/softasset.py`
 （`apply_soft_assets`，只写 CI 台账与两张扩展表）；编排 `sync_soft_assets` /
-`sync_domain_assets` / `sync_load_balancer_services` 与信号、命令都在 configs
-（`configs/services/softasset/sync.py`、`configs/signals.py`、`configs/management/commands/`）。
+`sync_domain_assets` / `sync_load_balancer_services` 与刷新入口、命令都在 configs
+（`configs/services/softasset/sync.py`、`configs/refresh.py`、`configs/management/commands/`）。
 依赖方向 `configs → assets`，assets 不认识 configs。
 
 **字段映射要点**：

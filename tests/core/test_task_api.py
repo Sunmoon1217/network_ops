@@ -189,8 +189,7 @@ def test_cancel_rejects_finished_task(client, device, status):
 @pytest.mark.django_db
 def test_stages_endpoint_is_read_only_and_filterable(client, device):
     task = Task.objects.create(task_type="collect_config", target_type="device", target_id=device.pk, target_label=device.hostname)
-    # 用 update() 落状态：save() 会触发阶段联动信号，把下一个阶段也建出来
-    # （非 eager 模式下还会真的往 broker 投递任务）
+    # 用 update() 落状态：这里只想造数据，不需要经过阶段推进逻辑
     collection = Stage.objects.create(task=task, stage_type="collection")
     parsing = Stage.objects.create(task=task, stage_type="parsing")
     Stage.objects.filter(pk=collection.pk).update(status="success")

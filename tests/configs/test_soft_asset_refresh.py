@@ -1,6 +1,6 @@
-"""软资产刷新信号（T4）的契约测试：提交后执行、同批合并、失败不抛出、入库链路接入。
+"""软资产刷新（T4）的契约测试：提交后执行、同批合并、失败不抛出、入库链路接入。
 
-信号与接收器住在 configs（语义是「配置行变了」）；落库能力在 assets，
+刷新入口与实现住在 configs（语义是「配置行变了」）；落库能力在 assets，
 调用方向 ``configs → assets``。
 """
 
@@ -8,7 +8,7 @@ import pytest
 
 from assets.models import Device, DomainAsset
 from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip
-from configs.signals import request_soft_asset_sync
+from configs.refresh import request_soft_asset_sync
 
 
 def _gtm(hostname: str, fqdn: str) -> None:
@@ -66,20 +66,21 @@ def test_sync_failure_does_not_propagate(django_capture_on_commit_callbacks, mon
 
 
 @pytest.mark.django_db
-def test_device_config_pipeline_requests_sync(monkeypatch):
-    """同步解析入库（DeviceConfig post_save）完成后请求刷新"""
+def test_device_config_ingest_requests_sync(monkeypatch):
+    """同步解析入库（创建点显式调用）完成后请求刷新"""
     from configs.models import DeviceConfig
-    from ingest.pipeline import PipelineResult, SaverOutcome
+    from ingest.pipeline import PipelineResult, SaverOutcome, ingest_device_config
 
     calls: list[str] = []
-    monkeypatch.setattr("configs.signals.request_soft_asset_sync", lambda reason="": calls.append(reason))
+    monkeypatch.setattr("configs.refresh.request_soft_asset_sync", lambda reason="": calls.append(reason))
     monkeypatch.setattr(
         "ingest.pipeline.run_config_pipeline",
         lambda *args, **kwargs: PipelineResult(outcomes=[SaverOutcome(keys=["vlans"], created=1)]),
     )
 
     device = Device.objects.create(hostname="sw-1", device_type="switch")
-    DeviceConfig.objects.create(device=device, git_commit_hash="a" * 40, config_json={"vlans": []})
+    config = DeviceConfig.objects.create(device=device, git_commit_hash="a" * 40, config_json={"vlans": []})
+    ingest_device_config(config)
 
     assert calls == ["DeviceConfig 同步解析入库"]
 
@@ -88,13 +89,14 @@ def test_device_config_pipeline_requests_sync(monkeypatch):
 def test_device_config_without_saver_outcomes_does_not_request_sync(monkeypatch):
     """没跑到任何 Saver（无解析器 / 堆叠备机）时不触发全量归并"""
     from configs.models import DeviceConfig
-    from ingest.pipeline import PipelineResult
+    from ingest.pipeline import PipelineResult, ingest_device_config
 
     calls: list[str] = []
-    monkeypatch.setattr("configs.signals.request_soft_asset_sync", lambda reason="": calls.append(reason))
+    monkeypatch.setattr("configs.refresh.request_soft_asset_sync", lambda reason="": calls.append(reason))
     monkeypatch.setattr("ingest.pipeline.run_config_pipeline", lambda *args, **kwargs: PipelineResult(skipped="无匹配解析器"))
 
     device = Device.objects.create(hostname="sw-2", device_type="switch")
-    DeviceConfig.objects.create(device=device, git_commit_hash="b" * 40, config_json={})
+    config = DeviceConfig.objects.create(device=device, git_commit_hash="b" * 40, config_json={})
+    ingest_device_config(config)
 
     assert calls == []

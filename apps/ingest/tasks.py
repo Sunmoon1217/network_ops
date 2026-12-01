@@ -9,6 +9,47 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
+# 阶段推进表（storage 是最后一个阶段，config_pipeline 是单阶段任务，都不在表里）
+_NEXT_STAGE = {"collection": "parsing", "parsing": "storage"}
+
+
+def advance_stage(stage) -> None:
+    """阶段结束（success / failed）后推进下一阶段，或收尾整个任务。
+
+    异常只记日志：推进失败不影响当前阶段的结果。
+    """
+    try:
+        task = stage.task
+
+        # 已取消就不再推进：也避免 storage 收尾时把 cancelled 改回 success
+        if task.status == "cancelled":
+            logger.info("任务 %s 已取消，停止推进 %s 阶段", task.pk, stage.stage_type)
+            return
+
+        if stage.status == "failed":
+            # 阶段失败必须收尾 Task，否则任务永远挂在「运行中」，失败原因只留在 Stage 上
+            type(task).objects.filter(id=task.pk).update(
+                status="failed",
+                error_message=f"{stage.get_stage_type_display()}阶段失败: {stage.error_message}",
+                completed_at=timezone.now(),
+            )
+            return
+
+        next_stage = _NEXT_STAGE.get(stage.stage_type)
+        if next_stage:
+            from core.tasks import dispatch
+
+            dispatch(task, next_stage)
+        else:
+            # storage / config_pipeline 成功 = 整个任务完成
+            type(task).objects.filter(id=task.pk).update(
+                status="success",
+                result={"message": "All stages completed successfully"},
+                completed_at=timezone.now(),
+            )
+    except Exception as e:
+        logger.error("Stage %s 联动失败: %s", stage.pk, e, exc_info=True)
+
 
 def _update_stage_status(stage_id, status, output_data=None, error_message=""):
     """更新阶段状态；``running`` 同时记阶段开始时间并把任务推进到「运行中」。"""
@@ -32,6 +73,8 @@ def _update_stage_status(stage_id, status, output_data=None, error_message=""):
     if error_message:
         stage.error_message = error_message
     stage.save()
+    if status in ("success", "failed"):
+        advance_stage(stage)
 
 
 def _task_device(task):
@@ -141,8 +184,8 @@ def run_storage_stage(self, stage_id):
 
         _update_stage_status(stage_id, "success", output_data={"created": total_created, "updated": total_updated})
 
-        # 配置行已更新 → 请求刷新软资产（信号内合并到事务提交后执行）
-        from configs.signals import request_soft_asset_sync
+        # 配置行已更新 → 请求刷新软资产（刷新入口合并到事务提交后执行）
+        from configs.refresh import request_soft_asset_sync
 
         request_soft_asset_sync("存储阶段完成")
     except Exception as e:
@@ -192,7 +235,7 @@ def run_config_pipeline_stage(self, stage_id):
 
         # 配置行可能被 Saver 改过 → 请求刷新域名 / 负载均衡资产（事务提交后执行）
         if result.outcomes:
-            from configs.signals import request_soft_asset_sync
+            from configs.refresh import request_soft_asset_sync
 
             request_soft_asset_sync(f"导入配置入库完成: DeviceConfig {config_id}")
 

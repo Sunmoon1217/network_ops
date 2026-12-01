@@ -1,8 +1,6 @@
-"""Excel 导入配置：批量导入改成按份建「导入配置」任务。
+"""Excel 导入配置：批量导入按份建「导入配置」任务。
 
-原先 `_import_configs` 每行 `get_or_create(DeviceConfig)` 都会触发同步流水线，
-几十行配置就在**一个 HTTP 请求**里串行跑几十次「解析 + 全部 Saver 入库」
-（实测单台 0.2–12 s）。现在挂 `_defer_pipeline` 让信号跳过同步处理，改由
+导入链路不在 HTTP 请求里跑同步流水线（实测单台 0.2–12 s），由
 `ingest.workflow.submit_config_job` 建任务（单阶段：解析 → 入库），任务页可追踪、可取消。
 """
 

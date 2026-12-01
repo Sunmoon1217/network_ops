@@ -24,7 +24,7 @@ def test_chain_from_parsing_to_storage_completes_task(eager_celery):
 
     采集阶段目前是占位实现（``tasks.py`` 里的 TODO，只会返回 ``# placeholder config``，
     解析出来是空 dict，存储阶段会以「无成功的解析阶段」拒绝），所以这里直接造一个成功的
-    采集阶段，从解析阶段起跑——覆盖信号推进与 storage 收尾这两段。
+    采集阶段，从解析阶段起跑——覆盖阶段推进与 storage 收尾这两段。
     """
     device = _switch("_t_wf_ok")
     task = Task.objects.create(
@@ -35,8 +35,8 @@ def test_chain_from_parsing_to_storage_completes_task(eager_celery):
         status="running",
         started_at=timezone.now(),
     )
-    # 用 update() 落状态：直接 create(status="success") 会触发阶段联动信号、自己把整条链
-    # 跑起来，这里要测的是显式投递 + 信号推进，所以先造一个「已成功但不触发信号」的采集阶段。
+    # 用 update() 落状态：直接 create(status="success") 不经过阶段推进，这里要控制
+    # 「已成功的采集阶段」这个前置条件，再显式投递 parsing。
     collection = Stage.objects.create(task=task, stage_type="collection")
     Stage.objects.filter(pk=collection.pk).update(
         status="success",
@@ -81,14 +81,17 @@ def test_cancelled_task_is_not_advanced():
     """任务取消后，阶段即使成功也不再推进。
 
     ``core.tasks.cancel`` 里的 revoke 只是尽力而为（需要 worker 在线），
-    真正兜底的是信号里的这个检查。
+    真正兜底的是 ``advance_stage`` 里的这个检查。
     """
+    from ingest.tasks import advance_stage
+
     device = _switch("_t_wf_cancel")
     task = Task.objects.create(task_type="collect_config", target_type="device", target_id=device.pk, target_label=device.hostname, status="cancelled")
     stage = Stage.objects.create(task=task, stage_type="collection")
 
     stage.status = "success"
     stage.save()
+    advance_stage(stage)
 
     assert Stage.objects.filter(task=task).count() == 1, "已取消的任务还在推进阶段"
     task.refresh_from_db()
@@ -109,24 +112,19 @@ def test_cancel_task_marks_cancelled():
     assert task.completed_at is not None
 
 
-# DeviceConfig：同步默认 + 批量导入的异步开关
+# DeviceConfig：创建点显式同步 + 批量导入走任务
 
 
 @pytest.mark.django_db
-def test_defer_pipeline_skips_sync_pipeline(monkeypatch):
-    """save 之前挂 ``_defer_pipeline``，信号就跳过同步流水线（属性必须能被 post_save 看到）"""
+def test_orm_create_does_not_auto_ingest(monkeypatch):
+    """创建 DeviceConfig 不再隐式解析：入口必须显式调 ``ingest_device_config`` 或投任务。"""
     calls = []
     monkeypatch.setattr("ingest.pipeline.run_config_pipeline", lambda device, config: calls.append(config.pk))
 
-    device = _switch("_t_wf_defer")
+    device = _switch("_t_wf_manual")
+    DeviceConfig.objects.create(device=device, git_commit_hash="c" * 40, config_json={})
 
-    DeviceConfig.objects.create(device=device, git_commit_hash="d" * 40, config_json={})
-    assert len(calls) == 1, "默认应该走同步流水线"
-
-    deferred = DeviceConfig(device=device, git_commit_hash="e" * 40, config_json={})
-    deferred._defer_pipeline = True
-    deferred.save()
-    assert len(calls) == 1, "_defer_pipeline 没有跳过同步流水线"
+    assert calls == [], "ORM 直写不该自动跑流水线"
 
 
 @pytest.mark.django_db
@@ -135,11 +133,10 @@ def test_submit_config_job_runs_pipeline_as_task(eager_celery, monkeypatch):
     raw = "sysname E2E\nvlan 10\nvlan 20\n"
     monkeypatch.setattr("core.repo.get_config", lambda hostname, commit=None: raw)
     soft_asset_syncs = []
-    monkeypatch.setattr("configs.signals.request_soft_asset_sync", lambda reason: soft_asset_syncs.append(reason))
+    monkeypatch.setattr("configs.refresh.request_soft_asset_sync", lambda reason: soft_asset_syncs.append(reason))
     device = _switch("_t_wf_chain")
 
     config = DeviceConfig(device=device, git_commit_hash="f" * 40, config_json={})
-    config._defer_pipeline = True
     config.save()
 
     from ingest.workflow import submit_config_job

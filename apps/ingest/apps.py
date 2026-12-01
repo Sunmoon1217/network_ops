@@ -11,10 +11,16 @@ class OperatorConfig(AppConfig):
 
     def ready(self):
         # Saver 注册点已随 Registry 迁到 configs.apps（本域不再负责触发）
-        import ingest.signals  # noqa: F401
-
+        self._register_config_ingest_hook()
         self._register_integrations()
         self._register_task_vocabulary()
+
+    def _register_config_ingest_hook(self):
+        """configs 不许 import ingest：后台新建 DeviceConfig 后的解析入库由本域注册。"""
+        from configs.hooks import register_device_config_ingestor
+        from ingest.pipeline import ingest_device_config
+
+        register_device_config_ingestor(ingest_device_config)
 
     def _register_integrations(self):
         """把本域用到的外部系统 provider 登记进 core（方向：域 → core）。
