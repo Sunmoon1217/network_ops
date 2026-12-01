@@ -324,9 +324,6 @@ def collect_dashboard(source):
 
     if failed is not None:
         raise failed
-    # 采集器内部判定为失败（如设备组全部异常）也要让 Celery 记 FAILURE，不能只落一条 failed
-    if payload["run"].get("status") == "failed":
-        raise RuntimeError(f"Dashboard 采集失败: {payload['run'].get('error') or '未知错误'}")
     if send_error is not None:
         raise send_error
 

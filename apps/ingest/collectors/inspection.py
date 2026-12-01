@@ -206,13 +206,14 @@ async def collect(
     started = timezone.now()
     today = timezone.localdate()
 
-    # 前置登录放在分桶采集之前：连接 / 认证失败要直接上抛，而不是被逐批容错吞成空结果。
-    await get_zapi()
-
+    # 日期校验放最前：纯参数检查不该依赖 Zabbix 连接（get_zapi 现在会读外部连接配置表）
     end_day = _parse_day(date_end, today - timedelta(days=1))
     start_day = _parse_day(date_start, end_day)
     if start_day > end_day:
         raise ValueError(f"date_start 不能晚于 date_end: {start_day} > {end_day}")
+
+    # 前置登录放在分桶采集之前：连接 / 认证失败要直接上抛，而不是被逐批容错吞成空结果。
+    await get_zapi()
 
     days = {start_day + timedelta(days=offset) for offset in range((end_day - start_day).days + 1)}
     window = _parse_window(window_start, window_end)

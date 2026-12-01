@@ -117,8 +117,9 @@ def test_acquire_sync_rejects_async_only_provider(registry):
         acquire_sync("fake")
 
 
+@pytest.mark.django_db
 def test_zabbix_provider_registered_by_ingest(registry):
-    """ingest 在 ready() 里注册 Zabbix —— Django 起来后注册表里就该有它。"""
+    """ingest 在 ready() 里注册 Zabbix —— Django 起来后注册表里就该有它。（describe 会读外部连接配置表）"""
     assert ("zabbix", "default") in registered()
     described = next(item for item in describe_all() if item["system"] == "zabbix")
     assert described["instance"] == "default"

@@ -55,8 +55,9 @@ def test_a_delivers_payload_directly(settings):
     assert not Task.objects.exists(), "正常心跳不入表"
 
 
+@pytest.mark.django_db
 def test_c_delivers_only_redis_key(settings):
-    """C：payload 暂存 Redis，消息里只带 key。"""
+    """C：payload 暂存 Redis，消息里只带 key。（django_db：入口会查外部连接健康门禁）"""
     settings.DASHBOARD_PAYLOAD_VIA_REDIS = True
     client = MagicMock()
     with (
