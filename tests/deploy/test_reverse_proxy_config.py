@@ -118,8 +118,8 @@ def test_app_and_worker_share_the_django_runtime_env_file():
     环境变量按「谁读」分三处（`.env` 给 compose 插值、`envs/*.env` 给容器、`envs/secrets/*`
     给凭据），所以这条契约现在守的是「文件内容 + 所有运行时服务都注入它」，而不是锚点。
 
-    当前注入方：app / worker（celery 双队列）/ consumer（访问流单写者消费者）/
-    beat（大屏链路缓存调度）——新增服务时这个计数要跟着加。
+    当前注入方：app / worker（celery 双队列）/ worker-fast（fast 队列心跳消费者）/
+    consumer（访问流单写者消费者）/ beat（大屏链路缓存调度）——新增服务时这个计数要跟着加。
     db 只读 envs/db.env（数据库连接参数），不读 common/container。
     """
     compose = COMPOSE_FILE.read_text(encoding="utf-8")
@@ -127,7 +127,7 @@ def test_app_and_worker_share_the_django_runtime_env_file():
     common_env = _env_file("common.env")
 
     assert "DJANGO_CSRF_TRUSTED_ORIGINS=" in common_env
-    assert compose.count("- envs/common.env") == 4
+    assert compose.count("- envs/common.env") == 5
     # db 的两个模板也要读 common.env（库名/账号在里面），外加只给容器的 db.env
     assert db_templates.count("- envs/common.env") == 2
     assert db_templates.count("- envs/db.env") == 2
@@ -202,13 +202,13 @@ def test_db_credentials_come_from_secrets_not_plaintext_env():
     assert "DB_PASSWORD_FILE=" not in container_env
 
     # compose 声明了这两个 secret，并挂给全部需要数据库的服务：
-    # consumer 只拿数据库凭据（*db-secrets），app / worker / beat 拿 *app-secrets
+    # consumer 只拿数据库凭据（*db-secrets），app / worker / worker-fast / beat 拿 *app-secrets
     # （数据库凭据 + 阿里云 API 凭据的超集）——新增服务时跟着加；
     # db 本身由 extends 引入，凭据在 compose.db.yml 的模板里显式列出（锚点不能跨文件）
     assert "file: ${DB_USER_SECRET_FILE:-./envs/secrets/db_user}" in compose
     assert "file: ${DB_PASSWORD_SECRET_FILE:-./envs/secrets/db_password}" in compose
     assert compose.count("secrets: *db-secrets") == 1
-    assert compose.count("secrets: *app-secrets") == 3
+    assert compose.count("secrets: *app-secrets") == 4
     # 两个锚点都必须包含数据库凭据（app-secrets 是超集，漏掉就是凭据缺失）
     for anchor in ("x-secrets: &db-secrets", "x-app-secrets: &app-secrets"):
         block = compose.split(anchor)[1].split("\n\n")[0]
