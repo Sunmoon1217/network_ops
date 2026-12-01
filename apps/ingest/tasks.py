@@ -404,8 +404,10 @@ def run_inspection_collect_stage(self, stage_id):
     _update_stage_status(stage_id, "running")
     params = stage.task.params or {}
 
-    from ingest.collectors.inspection import collect
+    from ingest.collectors.inspection import InspectionPayload, collect
 
+    # 两个分支都要对齐 TypedDict：字面量分支若被 join 成宽 dict，run/devices 索引会报错
+    payload: InspectionPayload
     try:
         payload = asyncio.run(
             collect(

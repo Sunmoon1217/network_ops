@@ -60,7 +60,8 @@ class SpreadsheetRevision(models.Model):
         verbose_name_plural = verbose_name
 
     def __str__(self):
-        return f"{self.spreadsheet_id} v{self.revision}"
+        # _id 是外键 attname（隐式属性，pyrefly 不识别）；不用 .pk 是为了避免 __str__ 里逐行查库
+        return f"{self.spreadsheet_id} v{self.revision}"  # pyrefly: ignore
 
 
 class Document(models.Model):
@@ -162,4 +163,5 @@ class DocumentRevision(models.Model):
         verbose_name_plural = verbose_name
 
     def __str__(self):
-        return f"{self.document_id} v{self.revision}"
+        # _id 是外键 attname（隐式属性，pyrefly 不识别）；不用 .pk 是为了避免 __str__ 里逐行查库
+        return f"{self.document_id} v{self.revision}"  # pyrefly: ignore

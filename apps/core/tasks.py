@@ -152,7 +152,8 @@ def update_stage_status(
         stage.status = "running"
         stage.started_at = now
         stage.save()
-        Task.objects.filter(pk=stage.task_id, started_at__isnull=True).exclude(status="cancelled").update(status="running", started_at=now)
+        # task_id 是外键 attname（隐式属性，pyrefly 不识别）；不走 stage.task.pk 以免多一次查库
+        Task.objects.filter(pk=stage.task_id, started_at__isnull=True).exclude(status="cancelled").update(status="running", started_at=now)  # pyrefly: ignore
         return
 
     if status in ("success", "failed"):

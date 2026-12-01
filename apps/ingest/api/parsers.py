@@ -62,7 +62,8 @@ def parser_mapping(request):
     for (device_type, key), saver_cls in savers.items():
         consumers_by_type.setdefault(device_type, {})[key] = saver_cls.__name__
 
-    parsers_payload = []
+    # 值类型异构（str / bool / list 嵌套），标 dict 让汇总处的 len() 不吃联合类型报错
+    parsers_payload: list[dict] = []
     produced_by_type: dict[str, set[str]] = {}
     for (vendor, device_type), parser_cls in sorted(ParserFactory._registry.items()):
         template_keys_actual = template_keys(parser_cls.template_name)

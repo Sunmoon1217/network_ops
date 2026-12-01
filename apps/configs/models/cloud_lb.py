@@ -99,7 +99,8 @@ class AliyunLbListener(models.Model):
         ordering = ("load_balancer", "port", "protocol")
 
     def __str__(self):
-        return f"{self.load_balancer_id} {self.protocol}:{self.port}"
+        # _id 是外键 attname（隐式属性，pyrefly 不识别）；不用 .pk 是为了避免 __str__ 里逐行查库
+        return f"{self.load_balancer_id} {self.protocol}:{self.port}"  # pyrefly: ignore
 
 
 class AliyunProtocol(models.Model):

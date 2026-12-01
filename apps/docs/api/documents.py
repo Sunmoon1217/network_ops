@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 def _summary(doc: Document) -> dict:
     return {
-        "id": doc.id,
+        "id": doc.pk,
         "name": doc.name,
         "source_format": doc.source_format,
         "target_format": doc.target_format,
@@ -54,7 +54,7 @@ def _detail(doc: Document) -> dict:
 
 def _revision_summary(rev: DocumentRevision) -> dict:
     return {
-        "id": rev.id,
+        "id": rev.pk,
         "revision": rev.revision,
         "note": rev.note,
         "target_format": rev.target_format,
@@ -87,7 +87,7 @@ def _enqueue_conversion(doc: Document, user_id: int, note: str) -> None:
 
     def _submit() -> None:
         try:
-            docs_tasks.convert_document.delay(doc.pk, user_id, note)
+            docs_tasks.convert_document.delay(doc.pk, user_id, note)  # pyrefly: ignore
         except Exception as e:
             logger.exception("投递文档转换任务失败: document=%s", doc.pk)
             Document.objects.filter(pk=doc.pk, status=Document.STATUS_CONVERTING).update(status=Document.STATUS_CONVERT_FAILED, error=f"任务投递失败：{e}"[:2000])
@@ -100,7 +100,7 @@ def _enqueue_push(doc: Document, user_id: int, is_update: bool, prev_status: str
 
     def _submit() -> None:
         try:
-            docs_tasks.push_document.delay(doc.pk, user_id, is_update)
+            docs_tasks.push_document.delay(doc.pk, user_id, is_update)  # pyrefly: ignore
         except Exception as e:
             logger.exception("投递文档推送任务失败: document=%s", doc.pk)
             Document.objects.filter(pk=doc.pk, status=Document.STATUS_PUSHING).update(status=prev_status, pending_sync=prev_pending, error=f"任务投递失败：{e}"[:2000])
@@ -246,7 +246,8 @@ def document_reconvert(request, pk):
 def revision_list(request, pk):
     """版本历史列表（新版本在前）。"""
     doc = get_object_or_404(Document, pk=pk)
-    return Response({"results": [_revision_summary(rev) for rev in doc.revisions.all()]})
+    # related manager 是 Django 隐式属性（pyrefly 不识别），统一走显式 filter
+    return Response({"results": [_revision_summary(rev) for rev in DocumentRevision.objects.filter(document=doc)]})
 
 
 @api_view(["GET"])
