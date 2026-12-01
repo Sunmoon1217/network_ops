@@ -9,13 +9,14 @@
 """
 
 from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
 from django.conf import settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core.models import IntegrationHealth, User
+from core.models import IntegrationHealth, Task, User
 
 INTEGRATIONS_URL = "/api/core/integrations/"
 
@@ -150,3 +151,28 @@ def test_beat_schedule_matches_task_name():
 
     # 装饰器 name= 与 beat 的 key 同源（celery 的 task 属性在 stubs 里没有 .name）
     assert cast(Any, probe_integration_health).name == settings.INTEGRATION_PROBE_TASK
+
+
+@pytest.mark.django_db
+def test_probe_task_success_does_not_create_task():
+    """正常探活是高频心跳，不入任务表（provider down 只进 IntegrationHealth）。"""
+    from core import tasks as core_tasks
+
+    with patch("core.integrations.health.probe_all", return_value=2):
+        assert core_tasks.probe_integration_health() == 2
+
+    assert not Task.objects.exists()
+
+
+@pytest.mark.django_db
+def test_probe_task_failure_records_task_and_raises():
+    """任务级异常（DB / 未预期）：补一条失败 Task，再照常上抛。"""
+    from core import tasks as core_tasks
+
+    with patch("core.integrations.health.probe_all", side_effect=RuntimeError("db down")), pytest.raises(RuntimeError, match="db down"):
+        core_tasks.probe_integration_health()
+
+    task = Task.objects.get(task_type=settings.INTEGRATION_PROBE_TASK_TYPE)
+    assert task.status == "failed"
+    assert "db down" in task.error_message
+    assert task.target_label == "集成探活"

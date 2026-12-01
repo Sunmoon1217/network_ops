@@ -140,6 +140,7 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 | 变量 | 默认 | 说明 |
 |------|------|------|
 | `INTEGRATION_PROBE_TASK` | `core.integrations.probe_all` | 任务名的**唯一定义处**：`apps/core/tasks.py` 的装饰器 `name=` 与 beat key 必须与之一致（`tests/core/test_integration_health.py` 对账） |
+| `INTEGRATION_PROBE_TASK_TYPE` | `integration_probe` | 探活**失败记录**的 core 类型键（成功心跳不建 Task；provider down 只进 `IntegrationHealth`，`creatable=False`） |
 | `INTEGRATION_PROBE_SECONDS` | `300` | beat 探活周期（秒）；结果 upsert 到 `core.IntegrationHealth`，`GET /api/core/integrations/` 只读 |
 
 ### MCP 工具出口（`/mcp`）

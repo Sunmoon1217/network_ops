@@ -147,6 +147,8 @@ DASHBOARD_WRITE_TASK = "analysis.write_dashboard"
 # 外部连接健康探活：beat 写 core.IntegrationHealth，API 只读。任务名与 core/tasks.py 对账。
 INTEGRATION_PROBE_TASK = "core.integrations.probe_all"
 INTEGRATION_PROBE_SECONDS = int(os.environ.get("INTEGRATION_PROBE_SECONDS", "300"))
+# 探活是高频心跳：成功不建 Task，任务级异常才补失败记录（provider down 只进 IntegrationHealth）。
+INTEGRATION_PROBE_TASK_TYPE = "integration_probe"
 
 # 大屏 payload 投递方案：False = 随消息直投；True = 暂存 Redis、只投 key（TTL 见下一项）。
 DASHBOARD_PAYLOAD_VIA_REDIS = _env_bool("DASHBOARD_PAYLOAD_VIA_REDIS", False)

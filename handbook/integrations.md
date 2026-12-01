@@ -118,7 +118,8 @@ def ready(self):
 - `core.IntegrationHealth`：唯一键 `(system, instance)`，存 `status` / `checked_at` / `error`；
 - beat 每 `INTEGRATION_PROBE_SECONDS`（默认 300 秒）投递 `core.integrations.probe_all`，
   逐 provider `acquire()` 一次（成功记 `ok`、异常记 `down` + 错误）后**立刻释放**，
-  探活后不长期占用 worker 的 session；
+  探活后不长期占用 worker 的 session；正常探活**不建 Task**，provider `down` 只进健康表
+  （否则每 5 分钟一条噪音），任务级异常（DB / 未预期）才补一条 `integration_probe` 失败记录；
 - `GET /api/core/integrations/` 只读返回「已注册实例 ∪ 健康行」：没探过的记 `unknown`
   （不把「没探过」伪装成健康），库里有的行即使本进程没注册也会列出（暴露跨进程差异）；
   admin 同样只读。

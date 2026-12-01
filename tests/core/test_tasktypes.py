@@ -49,6 +49,15 @@ def test_dashboard_failure_types_are_registered_not_creatable():
         assert not tasktypes.is_creatable_task_type(task_type)
 
 
+def test_integration_probe_type_is_registered_not_creatable():
+    """平台探活也只记异常：失败记录类型需注册，但不给用户手工建。"""
+    from django.conf import settings
+
+    assert tasktypes.first_stage_of(settings.INTEGRATION_PROBE_TASK_TYPE) == settings.INTEGRATION_PROBE_TASK_TYPE
+    assert callable(tasktypes.handler_for(settings.INTEGRATION_PROBE_TASK_TYPE).delay)
+    assert not tasktypes.is_creatable_task_type(settings.INTEGRATION_PROBE_TASK_TYPE)
+
+
 def test_labels_come_from_registry():
     assert tasktypes.label_for("collection") == "数据采集"
     assert tasktypes.label_for("collect_config") == "采集配置"

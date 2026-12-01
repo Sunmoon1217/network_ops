@@ -242,7 +242,23 @@ def cancel(task: Task) -> None:
 
 @shared_task(name=settings.INTEGRATION_PROBE_TASK)
 def probe_integration_health() -> int:
-    """beat 周期任务：探活全部已注册 provider，结果写 ``core.IntegrationHealth``。"""
+    """beat 周期任务：探活全部已注册 provider，结果写 ``core.IntegrationHealth``。
+
+    只记异常：正常探活不建 Task（provider ``down`` 只进健康表，避免每 5 分钟一条噪音）；
+    整个任务失败（DB / 未预期异常）才补一条失败记录。
+    """
     from core.integrations.health import probe_all
 
-    return probe_all()
+    try:
+        return probe_all()
+    except Exception as exc:
+        try:
+            record_failed_task(
+                settings.INTEGRATION_PROBE_TASK_TYPE,
+                settings.INTEGRATION_PROBE_TASK_TYPE,
+                f"集成探活失败: {exc}",
+                target_label="集成探活",
+            )
+        except Exception:
+            logger.exception("集成探活失败任务记录失败")
+        raise

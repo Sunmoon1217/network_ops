@@ -190,6 +190,8 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `dashboard:link:series`，**不落库**；成功不建 Task，失败才补失败记录）；⑥ 巡检（tick 到点建 `core.Task`：采集 → 写库两阶段，
   tick 本身不建任务）；⑦ 文档转换 / Dify 推送（`docs.convert_document` /
   `docs.push_document`，领域内普通任务不接 core Task，进度用 `Document.status` 表达）。
+  平台高频心跳 `core.integrations.probe_all` 也只记异常：正常探活不建 Task，失败才补一条
+  `integration_probe` 记录。
   broker/backend 都是 Redis，**必须有 worker 消费**；大屏三链周期都在 `CELERY_BEAT_SCHEDULE`，
   仓库外不要再挂调度器。细节：handbook/ingest.md、analysis.md、docs-domain.md。
 - **采集器边界**：`ingest/collectors/` 只做「调外部接口 → 归一成可 JSON 序列化的 dict」
