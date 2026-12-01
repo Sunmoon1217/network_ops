@@ -182,6 +182,9 @@ INSPECTION_RUN_TASK_TYPE = "inspection_run"
 INSPECTION_COLLECT_TASK = "ingest.run_inspection_collect_stage"
 INSPECTION_WRITE_TASK = "analysis.run_inspection_write_stage"
 INSPECTION_PRUNE_TASK = "analysis.prune_inspection"
+# 每日滚存：beat 的 prune_inspection 只建 Task，真正的清理在单阶段 handler 里执行。
+INSPECTION_PRUNE_TASK_TYPE = "inspection_prune"
+INSPECTION_PRUNE_STAGE_TASK = "analysis.run_inspection_prune_stage"
 INSPECTION_PRUNE_HOUR = os.environ.get("INSPECTION_PRUNE_HOUR", "6")
 INSPECTION_PRUNE_MINUTE = os.environ.get("INSPECTION_PRUNE_MINUTE", "40")
 INSPECTION_RETENTION_DAYS = int(os.environ.get("INSPECTION_RETENTION_DAYS", "365"))

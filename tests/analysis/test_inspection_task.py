@@ -31,6 +31,7 @@ def test_task_names_match_settings():
     assert getattr(analysis_tasks.dispatch_inspection, "name") == settings.INSPECTION_DISPATCH_TASK
     assert getattr(analysis_tasks.run_inspection_write_stage, "name") == settings.INSPECTION_WRITE_TASK
     assert getattr(analysis_tasks.prune_inspection, "name") == settings.INSPECTION_PRUNE_TASK
+    assert getattr(analysis_tasks.run_inspection_prune_stage, "name") == settings.INSPECTION_PRUNE_STAGE_TASK
     assert getattr(ingest_tasks.run_inspection_collect_stage, "name") == settings.INSPECTION_COLLECT_TASK
 
 
@@ -40,6 +41,10 @@ def test_inspection_registers_task_type_and_stages():
     assert tasktypes.handler_for("inspection_collect") is ingest_tasks.run_inspection_collect_stage
     assert tasktypes.handler_for("inspection_write") is analysis_tasks.run_inspection_write_stage
     assert not tasktypes.is_creatable_task_type(settings.INSPECTION_RUN_TASK_TYPE)
+
+    assert tasktypes.first_stage_of(settings.INSPECTION_PRUNE_TASK_TYPE) == settings.INSPECTION_PRUNE_TASK_TYPE
+    assert tasktypes.handler_for(settings.INSPECTION_PRUNE_TASK_TYPE) is analysis_tasks.run_inspection_prune_stage
+    assert not tasktypes.is_creatable_task_type(settings.INSPECTION_PRUNE_TASK_TYPE)
 
 
 @pytest.mark.django_db
@@ -222,7 +227,22 @@ def test_write_stage_without_collect_payload_fails():
 
 
 @pytest.mark.django_db
-def test_prune_removes_rows_older_than_retention(settings):
+def test_prune_scheduler_creates_task(monkeypatch):
+    """beat 的 prune_inspection 只建任务，不在调度进程里做清理。"""
+    calls: list[tuple[str, dict]] = []
+
+    def _fake_create(task_type, **kwargs):
+        calls.append((task_type, kwargs))
+        return SimpleNamespace(pk=7)
+
+    monkeypatch.setattr("core.tasks.create_task", _fake_create)
+
+    assert analysis_tasks.prune_inspection() == {"task_id": 7}
+    assert calls == [(settings.INSPECTION_PRUNE_TASK_TYPE, {"target_label": "巡检滚存"})]
+
+
+@pytest.mark.django_db
+def test_prune_stage_removes_rows_older_than_retention(settings):
     settings.INSPECTION_RETENTION_DAYS = 365
     today = timezone.localdate()
     old = today - timedelta(days=400)
@@ -233,7 +253,9 @@ def test_prune_removes_rows_older_than_retention(settings):
     InterfaceMetricDaily.objects.create(date=old, host="OLD", ifname="GE1/0/1")
     InspectionRun.objects.create(date=old, status="success", started_at=timezone.now())
 
-    result = analysis_tasks.prune_inspection()
+    task = Task.objects.create(task_type=settings.INSPECTION_PRUNE_TASK_TYPE, target_label="巡检滚存")
+    stage = Stage.objects.create(task=task, stage_type=settings.INSPECTION_PRUNE_TASK_TYPE, status="pending")
+    result = analysis_tasks.run_inspection_prune_stage(stage.pk)
 
     assert result["devices"] == 1
     assert result["interfaces"] == 1
@@ -242,11 +264,26 @@ def test_prune_removes_rows_older_than_retention(settings):
     assert not InterfaceMetricDaily.objects.exists()
     assert not InspectionRun.objects.exists()
 
+    stage.refresh_from_db()
+    task.refresh_from_db()
+    assert stage.status == "success"
+    assert stage.output_data["devices"] == 1
+    assert task.status == "success"
+
 
 @pytest.mark.django_db
-def test_prune_skipped_when_retention_is_zero(settings):
+def test_prune_stage_skipped_when_retention_is_zero(settings):
     settings.INSPECTION_RETENTION_DAYS = 0
     DeviceMetricDaily.objects.create(date=timezone.localdate() - timedelta(days=1000), host="KEEP")
 
-    assert analysis_tasks.prune_inspection() == {"skipped": True}
+    task = Task.objects.create(task_type=settings.INSPECTION_PRUNE_TASK_TYPE, target_label="巡检滚存")
+    stage = Stage.objects.create(task=task, stage_type=settings.INSPECTION_PRUNE_TASK_TYPE, status="pending")
+    assert analysis_tasks.run_inspection_prune_stage(stage.pk) == {"skipped": True}
+
+    task.refresh_from_db()
+    stage.refresh_from_db()
     assert DeviceMetricDaily.objects.count() == 1
+    assert stage.status == "success"
+    assert "保留期为 0" in stage.output_data["skipped"]
+    assert task.status == "success"
+    assert task.result["skipped"]

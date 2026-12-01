@@ -188,7 +188,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `ingest.collect_dashboard` → `DASHBOARD_WRITE_TASK` → `analysis.write_dashboard` 唯一写库；成功不建 Task，失败才补失败记录）；
   ⑤ 大屏链路缓存（beat 投 `ingest.refresh_link_cache` → Zabbix `history.get` → Redis
   `dashboard:link:series`，**不落库**；成功不建 Task，失败才补失败记录）；⑥ 巡检（tick 到点建 `core.Task`：采集 → 写库两阶段，
-  tick 本身不建任务）；⑦ 文档转换 / Dify 推送（`docs.convert_document` /
+  tick 本身不建任务；每日滚存另建一条单阶段清理任务），⑦ 文档转换 / Dify 推送（`docs.convert_document` /
   `docs.push_document`，领域内普通任务不接 core Task，进度用 `Document.status` 表达）。
   平台高频心跳 `core.integrations.probe_all` 也只记异常：正常探活不建 Task，失败才补一条
   `integration_probe` 记录。

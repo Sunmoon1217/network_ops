@@ -1,6 +1,7 @@
 """巡检模型：设备 CPU / 内存日指标、接口带宽日指标、巡检批次、带宽采集目标。
 
-每天一行、按 ``date`` 独立保留（滚存由 ``analysis.prune_inspection`` 清理）；同一天
+每天一行、按 ``date`` 独立保留（滚存由 ``analysis.prune_inspection`` 建任务、
+``analysis.run_inspection_prune_stage`` 清理）；同一天
 重跑走 upsert，不产生重复。设计链路见 handbook/analysis.md「巡检」。
 """
 

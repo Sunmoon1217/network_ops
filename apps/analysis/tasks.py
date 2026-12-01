@@ -450,25 +450,54 @@ def run_inspection_write_stage(self, stage_id):
 
 @shared_task(name=settings.INSPECTION_PRUNE_TASK)
 def prune_inspection():
-    """滚存：删除业务日期早于保留期的日指标与批次；``INSPECTION_RETENTION_DAYS <= 0`` 跳过。"""
+    """beat 每日调度：建一条巡检滚存 ``core.Task``（真正的清理在单阶段 handler 里）。"""
+    from core.tasks import create_task
+
+    task = create_task(settings.INSPECTION_PRUNE_TASK_TYPE, target_label="巡检滚存")
+    logger.info("巡检滚存任务已创建: task=%s", task.pk)
+    return {"task_id": task.pk}
+
+
+@shared_task(bind=True, name=settings.INSPECTION_PRUNE_STAGE_TASK)
+def run_inspection_prune_stage(self, stage_id):
+    """巡检滚存阶段：删除业务日期早于保留期的日指标与批次；保留期为 0 时跳过。
+
+    单阶段任务，成功/失败都直接反映到任务页；``INSPECTION_RETENTION_DAYS <= 0`` 走
+    ``skipped`` 收尾（任务成功但标注跳过），不产生误导性的「清理了 0 行」。
+    """
     from datetime import timedelta
 
     from django.db import transaction
     from django.utils import timezone
 
     from analysis.models import DeviceMetricDaily, InspectionRun, InterfaceMetricDaily
+    from core.models import Stage
+    from core.tasks import update_stage_status
 
+    stage = Stage.objects.select_related("task").filter(pk=stage_id).first()
+    if stage is None:
+        logger.info("Stage %s 已不存在，跳过巡检滚存", stage_id)
+        return {}
+
+    update_stage_status(stage_id, "running")
     days = settings.INSPECTION_RETENTION_DAYS
     if days <= 0:
         logger.info("巡检保留期为 0（永久保留），跳过清理")
+        update_stage_status(stage_id, "success", output_data={"skipped": "保留期为 0（永久保留）"})
         return {"skipped": True}
 
     cutoff = timezone.localdate() - timedelta(days=days)
-    with transaction.atomic():
-        device_deleted = DeviceMetricDaily.objects.filter(date__lt=cutoff).delete()[0]
-        interface_deleted = InterfaceMetricDaily.objects.filter(date__lt=cutoff).delete()[0]
-        run_deleted = InspectionRun.objects.filter(date__lt=cutoff).delete()[0]
+    try:
+        with transaction.atomic():
+            device_deleted = DeviceMetricDaily.objects.filter(date__lt=cutoff).delete()[0]
+            interface_deleted = InterfaceMetricDaily.objects.filter(date__lt=cutoff).delete()[0]
+            run_deleted = InspectionRun.objects.filter(date__lt=cutoff).delete()[0]
+    except Exception as exc:
+        logger.exception("巡检滚存阶段失败: stage=%s", stage_id)
+        update_stage_status(stage_id, "failed", error_message=str(exc))
+        raise
 
     summary = {"cutoff": cutoff.isoformat(), "devices": device_deleted, "interfaces": interface_deleted, "runs": run_deleted}
     logger.info("巡检滚存完成: %s", summary)
+    update_stage_status(stage_id, "success", output_data=summary)
     return summary

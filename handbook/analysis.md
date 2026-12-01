@@ -413,13 +413,14 @@ analysis.run_inspection_collect_stage(stage)   # 读 Task.params，只调 Zabbix
   → Stage.output_data = payload（中间产物落阶段输出）
   → advance_stage → analysis.run_inspection_write_stage(stage)
 analysis.run_inspection_write_stage(stage)     # 读采集阶段的 payload；唯一写库入口
-analysis.prune_inspection()                    # beat：删除 date < today - INSPECTION_RETENTION_DAYS
+analysis.prune_inspection()                    # beat 每日：只建一条 inspection_prune Task
+analysis.run_inspection_prune_stage(stage)     # 单阶段清理：删除 date < today - INSPECTION_RETENTION_DAYS
 ```
 
 - **任务记录**：每分钟的 tick 不建 `Task`（绝大多数是空跑）；真正到点由 `dispatch_inspection`
   建一条 `inspection_run`，采集 / 写库两个阶段在任务页可见（耗时、失败原因）。
-  采集失败时仍把 `failed` payload 交给写库阶段落批次，写库阶段再把任务判失败——
-  巡检页能看到当天新鲜度，任务页也不会把故障藏成成功。
+  每日滚存由 `prune_inspection` 建一条 `inspection_prune` 单阶段任务（保留期为 0 时任务成功但标
+  `skipped`）；巡检页能看到当天新鲜度，任务页也不会把故障藏成成功。
 - **升级注意**：任务名从 `ingest.collect_inspection` / `analysis.write_inspection` 改为
   `ingest.run_inspection_collect_stage` / `analysis.run_inspection_write_stage`，参数也从
   业务参数 / payload 变成 `stage_id`。升级前要停 worker、让默认队列里旧消息消费完再滚，
