@@ -99,6 +99,25 @@ def test_cancelled_task_is_not_advanced():
 
 
 @pytest.mark.django_db
+def test_dispatch_failure_fails_task(monkeypatch):
+    """下一阶段投递失败：任务必须收尾为失败，不能永远挂在运行中。"""
+    from core.tasks import advance_stage
+
+    task = Task.objects.create(task_type="collect_config", status="running")
+    stage = Stage.objects.create(task=task, stage_type="collection", status="success")
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("broker down")
+
+    monkeypatch.setattr("core.tasks.dispatch", _boom)
+    advance_stage(stage, "parsing")
+
+    task.refresh_from_db()
+    assert task.status == "failed"
+    assert "broker down" in task.error_message
+
+
+@pytest.mark.django_db
 def test_cancel_task_marks_cancelled():
     from core.tasks import cancel
 

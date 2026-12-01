@@ -1,7 +1,8 @@
 """巡检任务：任务名对账、调度投递、写库幂等与物化、滚存清理边界。"""
 
 from datetime import timedelta
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from django.conf import settings
@@ -17,7 +18,10 @@ from analysis.models import (
     InspectionTarget,
     InterfaceMetricDaily,
 )
+from core import tasktypes
+from core.models import Stage, Task
 from ingest import tasks as ingest_tasks
+from ingest.collectors import inspection as inspection_collector
 
 DAY = "2026-11-24"
 
@@ -25,44 +29,67 @@ DAY = "2026-11-24"
 def test_task_names_match_settings():
     assert getattr(analysis_tasks.inspection_tick, "name") == settings.INSPECTION_TICK_TASK
     assert getattr(analysis_tasks.dispatch_inspection, "name") == settings.INSPECTION_DISPATCH_TASK
-    assert getattr(analysis_tasks.write_inspection, "name") == settings.INSPECTION_WRITE_TASK
+    assert getattr(analysis_tasks.run_inspection_write_stage, "name") == settings.INSPECTION_WRITE_TASK
     assert getattr(analysis_tasks.prune_inspection, "name") == settings.INSPECTION_PRUNE_TASK
-    assert getattr(ingest_tasks.collect_inspection, "name") == settings.INSPECTION_COLLECT_TASK
+    assert getattr(ingest_tasks.run_inspection_collect_stage, "name") == settings.INSPECTION_COLLECT_TASK
+
+
+def test_inspection_registers_task_type_and_stages():
+    """巡检一次采集 = 一条 Task：首阶段采集（ingest 注册），写库阶段由 analysis 注册。"""
+    assert tasktypes.first_stage_of(settings.INSPECTION_RUN_TASK_TYPE) == "inspection_collect"
+    assert tasktypes.handler_for("inspection_collect") is ingest_tasks.run_inspection_collect_stage
+    assert tasktypes.handler_for("inspection_write") is analysis_tasks.run_inspection_write_stage
+    assert not tasktypes.is_creatable_task_type(settings.INSPECTION_RUN_TASK_TYPE)
 
 
 @pytest.mark.django_db
-def test_dispatch_sends_only_enabled_targets_and_window():
+def test_dispatch_creates_task_with_enabled_targets_and_window(monkeypatch):
     InspectionTarget.objects.create(host="SW-1", ifname="GE1/0/1", enabled=True)
     InspectionTarget.objects.create(host="SW-2", ifname="GE1/0/2", enabled=False)
     InspectionDeviceTarget.objects.create(host="SW-1", enabled=True)
     InspectionDeviceTarget.objects.create(host="SW-9", enabled=False)
+    calls: list[tuple[str, dict]] = []
 
-    with patch("celery.current_app.send_task") as send:
-        result = analysis_tasks.dispatch_inspection(DAY, DAY)
+    def _fake_create(task_type, **kwargs):
+        calls.append((task_type, kwargs))
+        return SimpleNamespace(pk=1)
+
+    monkeypatch.setattr("core.tasks.create_task", _fake_create)
+
+    result = analysis_tasks.dispatch_inspection(DAY, DAY)
 
     assert result == {"date_start": DAY, "date_end": DAY, "targets": 1, "device_hosts": 1}
-    assert send.call_args.args[0] == settings.INSPECTION_COLLECT_TASK
-    kwargs = send.call_args.kwargs["kwargs"]
-    assert (kwargs["date_start"], kwargs["date_end"]) == (DAY, DAY)
-    assert [row["host"] for row in kwargs["targets"]] == ["SW-1"]
-    assert kwargs["device_hosts"] == ["SW-1"]
-    assert kwargs["window_start"] == "00:00:00"
-    assert kwargs["window_end"] == "23:59:00"
+    assert calls[0][0] == settings.INSPECTION_RUN_TASK_TYPE
+    kwargs = calls[0][1]
+    assert kwargs["target_label"] == f"巡检 {DAY} ~ {DAY}"
+    params = kwargs["params"]
+    assert (params["date_start"], params["date_end"]) == (DAY, DAY)
+    assert [row["host"] for row in params["targets"]] == ["SW-1"]
+    assert params["device_hosts"] == ["SW-1"]
+    assert params["window_start"] == "00:00:00"
+    assert params["window_end"] == "23:59:00"
 
 
 @pytest.mark.django_db
-def test_tick_only_dispatches_at_configured_minute_once_per_day():
+def test_tick_only_dispatches_at_configured_minute_once_per_day(monkeypatch):
     config = InspectionConfig.load()
     config.schedule_hour = 6
     config.schedule_minute = 30
     config.save()
     now = timezone.localtime().replace(hour=6, minute=30, second=0, microsecond=0)
+    calls: list[str] = []
 
-    with patch("django.utils.timezone.localtime", return_value=now), patch("celery.current_app.send_task") as send:
+    def _fake_create(task_type, **kwargs):
+        calls.append(task_type)
+        return SimpleNamespace(pk=1)
+
+    monkeypatch.setattr("core.tasks.create_task", _fake_create)
+
+    with patch("django.utils.timezone.localtime", return_value=now):
         first = analysis_tasks.inspection_tick()
         second = analysis_tasks.inspection_tick()
 
-    assert send.call_count == 1
+    assert calls == [settings.INSPECTION_RUN_TASK_TYPE]
     assert first["device_hosts"] == 0
     assert second == {"skipped": "already-dispatched"}
     config.refresh_from_db()
@@ -70,17 +97,24 @@ def test_tick_only_dispatches_at_configured_minute_once_per_day():
 
 
 @pytest.mark.django_db
-def test_tick_skips_before_configured_time():
+def test_tick_skips_before_configured_time(monkeypatch):
     config = InspectionConfig.load()
     config.schedule_hour = 6
     config.schedule_minute = 30
     config.save()
     now = timezone.localtime().replace(hour=5, minute=0, second=0, microsecond=0)
+    calls: list[str] = []
 
-    with patch("django.utils.timezone.localtime", return_value=now), patch("celery.current_app.send_task") as send:
+    def _fake_create(task_type, **kwargs):
+        calls.append(task_type)
+        return SimpleNamespace(pk=1)
+
+    monkeypatch.setattr("core.tasks.create_task", _fake_create)
+
+    with patch("django.utils.timezone.localtime", return_value=now):
         assert analysis_tasks.inspection_tick() == {"skipped": "not-scheduled"}
 
-    assert send.call_count == 0
+    assert calls == []
 
 
 def _payload(devices=None, interfaces=None):
@@ -113,8 +147,8 @@ def _payload(devices=None, interfaces=None):
 
 @pytest.mark.django_db
 def test_write_is_idempotent_and_materializes_dashboard():
-    analysis_tasks.write_inspection(_payload())
-    analysis_tasks.write_inspection(_payload())
+    analysis_tasks.write_inspection_payload(_payload())
+    analysis_tasks.write_inspection_payload(_payload())
 
     assert DeviceMetricDaily.objects.count() == 1
     assert InterfaceMetricDaily.objects.count() == 1
@@ -127,11 +161,64 @@ def test_write_is_idempotent_and_materializes_dashboard():
 @pytest.mark.django_db
 def test_write_without_devices_keeps_previous_materialization():
     """采集失败 / 无数据时不清空上次成功的大屏数据。"""
-    analysis_tasks.write_inspection(_payload())
-    analysis_tasks.write_inspection(_payload(devices=[], interfaces=[]))
+    analysis_tasks.write_inspection_payload(_payload())
+    analysis_tasks.write_inspection_payload(_payload(devices=[], interfaces=[]))
 
     metric = DashboardMetric.objects.get(panel="inspection", group="device", name="list")
     assert len(metric.list_value) == 1
+
+
+def _run_task(params=None):
+    return Task.objects.create(task_type=settings.INSPECTION_RUN_TASK_TYPE, params=params or {}, target_label="巡检", status="pending")
+
+
+@pytest.mark.django_db
+def test_collect_stage_advances_to_write_and_completes_task(eager_celery):
+    """采集阶段把 payload 落在 Stage.output_data，写库阶段接着跑完，任务两阶段成功。"""
+    task = _run_task({"date_start": DAY, "date_end": DAY})
+    stage = Stage.objects.create(task=task, stage_type="inspection_collect", status="pending")
+
+    with patch.object(inspection_collector, "collect", new=AsyncMock(return_value=_payload())):
+        ingest_tasks.run_inspection_collect_stage(stage.pk)
+
+    task.refresh_from_db()
+    assert [s.stage_type for s in task.stages.all()] == ["inspection_collect", "inspection_write"]
+    assert task.status == "success"
+    assert InspectionRun.objects.get(date=DAY).status == "success"
+    assert DeviceMetricDaily.objects.filter(date=DAY).exists()
+
+
+@pytest.mark.django_db
+def test_collect_failure_still_writes_failed_run_and_fails_task(eager_celery):
+    """采集失败：failed payload 仍交给写库阶段落批次，但任务必须收尾为失败。"""
+    task = _run_task({"date_start": DAY, "date_end": DAY})
+    stage = Stage.objects.create(task=task, stage_type="inspection_collect", status="pending")
+
+    with patch.object(inspection_collector, "collect", new=AsyncMock(side_effect=RuntimeError("zabbix down"))):
+        ingest_tasks.run_inspection_collect_stage(stage.pk)
+
+    task.refresh_from_db()
+    stages = {s.stage_type: s for s in task.stages.all()}
+    assert stages["inspection_collect"].status == "success"
+    assert stages["inspection_write"].status == "failed"
+    assert "zabbix down" in stages["inspection_write"].error_message
+    assert task.status == "failed"
+
+    run = InspectionRun.objects.get(date=DAY)
+    assert run.status == "failed"
+    assert "zabbix down" in run.error
+
+
+@pytest.mark.django_db
+def test_write_stage_without_collect_payload_fails():
+    task = _run_task()
+    stage = Stage.objects.create(task=task, stage_type="inspection_write", status="pending")
+
+    with pytest.raises(ValueError, match="采集结果缺失"):
+        analysis_tasks.run_inspection_write_stage(stage.pk)
+
+    task.refresh_from_db()
+    assert task.status == "failed"
 
 
 @pytest.mark.django_db

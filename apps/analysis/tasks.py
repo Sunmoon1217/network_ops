@@ -239,31 +239,31 @@ def inspection_tick():
 
 @shared_task(name=settings.INSPECTION_DISPATCH_TASK)
 def dispatch_inspection(date_start=None, date_end=None):
-    """读启用的设备 / 接口对象与时间范围 → 投递 ingest 巡检采集任务（本任务不碰 Zabbix）。
+    """读启用的设备 / 接口对象与时间范围 → 建一条巡检 ``core.Task``（采集 → 写库）。
 
     日期为空时由采集器取「昨天」，手动补数可传 ``date_start`` / ``date_end``；
     定时触发由 ``inspection_tick`` 传入当天日期与配置的采集时段。
+    任务页因此能看到每次巡检的采集 / 写库进度与失败原因。
     """
-    from celery import current_app
-
     from analysis.models import InspectionConfig, InspectionDeviceTarget, InspectionTarget
+    from core.tasks import create_task
 
     config = InspectionConfig.load()
     targets = list(InspectionTarget.objects.filter(enabled=True).values("host", "ifname", "itemids"))
     device_hosts = list(InspectionDeviceTarget.objects.filter(enabled=True).values_list("host", flat=True))
-    current_app.send_task(
-        settings.INSPECTION_COLLECT_TASK,
-        kwargs={
-            "date_start": date_start,
-            "date_end": date_end,
-            "targets": targets,
-            "device_hosts": device_hosts,
-            "window_start": config.window_start.isoformat(),
-            "window_end": config.window_end.isoformat(),
-        },
-    )
+    params = {
+        "date_start": date_start,
+        "date_end": date_end,
+        "targets": targets,
+        "device_hosts": device_hosts,
+        "window_start": config.window_start.isoformat(),
+        "window_end": config.window_end.isoformat(),
+    }
+    label = f"巡检 {date_start} ~ {date_end}" if (date_start or date_end) else "巡检"
+    task = create_task(settings.INSPECTION_RUN_TASK_TYPE, params=params, target_label=label)
     logger.info(
-        "巡检采集已投递: %s ~ %s, window=%s-%s, targets=%d, device_hosts=%d",
+        "巡检任务已创建: task=%s %s ~ %s, window=%s-%s, targets=%d, device_hosts=%d",
+        task.pk,
         date_start,
         date_end,
         config.window_start,
@@ -279,11 +279,11 @@ def dispatch_inspection(date_start=None, date_end=None):
     }
 
 
-@shared_task(name=settings.INSPECTION_WRITE_TASK)
-def write_inspection(payload):
-    """巡检唯一写库入口：upsert 日指标与批次，并把当天设备行物化成大屏巡检面板。
+def write_inspection_payload(payload):
+    """巡检唯一写库实现：upsert 日指标与批次，并把当天设备行物化成大屏巡检面板。
 
     物化只在当天有设备数据时进行——一次采集失败不清空上次成功的结果。
+    任务入口是 ``run_inspection_write_stage``（两阶段巡检任务的写库阶段）。
     """
     from django.db import transaction
     from django.utils import timezone
@@ -382,6 +382,46 @@ def write_inspection(payload):
 
     logger.info("巡检写库完成: date_end=%s, devices=%d, interfaces=%d", payload.get("date_end"), len(devices), len(interfaces))
     return {"devices": len(devices), "interfaces": len(interfaces)}
+
+
+@shared_task(bind=True, name=settings.INSPECTION_WRITE_TASK)
+def run_inspection_write_stage(self, stage_id):
+    """巡检写库阶段：读采集阶段的 payload → 落日表 / 批次 / 大屏物化。
+
+    采集失败的 payload（``run.status == "failed"``）也会先落一条 failed 批次，
+    再把阶段 / 任务收尾为失败——巡检页因此仍能看到当天的新鲜度。
+    """
+    from core.models import Stage
+    from core.tasks import update_stage_status
+
+    stage = Stage.objects.select_related("task").filter(pk=stage_id).first()
+    if stage is None:
+        logger.info("Stage %s 已不存在，跳过巡检写库", stage_id)
+        return {}
+
+    update_stage_status(stage_id, "running")
+    collect_stage = stage.task.stages.filter(stage_type="inspection_collect").first()
+    payload = collect_stage.output_data if collect_stage and isinstance(collect_stage.output_data, dict) else {}
+    if not payload.get("run"):
+        update_stage_status(stage_id, "failed", error_message="巡检采集结果缺失")
+        raise ValueError("巡检采集结果缺失")
+
+    try:
+        result = write_inspection_payload(payload)
+    except Exception as exc:
+        logger.exception("巡检写库阶段失败: stage=%s", stage_id)
+        update_stage_status(stage_id, "failed", error_message=str(exc))
+        raise
+
+    run = payload.get("run") or {}
+    if run.get("status") == "failed":
+        # 采集失败但 failed 批次已经落库：任务仍要判失败，别把故障藏成成功
+        error = run.get("error") or "巡检采集失败"
+        update_stage_status(stage_id, "failed", output_data=result, error_message=error)
+        raise RuntimeError(f"巡检采集失败: {error}")
+
+    update_stage_status(stage_id, "success", output_data=result)
+    return result
 
 
 @shared_task(name=settings.INSPECTION_PRUNE_TASK)

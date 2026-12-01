@@ -2,7 +2,7 @@
 
 设备侧只采 ``device_hosts`` 清单内主机（``None`` 表示不限），专线侧只采 ``targets``。
 只调 Zabbix、返回可 JSON 序列化的 dict，**不碰数据库、不 import analysis**；写库由
-``analysis.write_inspection`` 唯一负责。区间内按本地时区的自然日分桶，一天一行。
+``analysis.run_inspection_write_stage`` 唯一负责。区间内按本地时区的自然日分桶，一天一行。
 方向识别与字段口径见 handbook/analysis.md「巡检」。
 """
 

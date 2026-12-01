@@ -48,7 +48,7 @@ const loadAll = async () => {
   interfaceLoading.value = true
   try {
     const runs = (await getInspectionRuns({ date: today, page_size: 10 })).data.results
-    // 一个 run 同时包含设备和专线统计（由 write_inspection 写入），但 card 分开展示
+    // 一个 run 同时包含设备和专线统计（由 run_inspection_write_stage 写入），但 card 分开展示
     deviceRun.value = runs[0] ?? null
     lineRun.value = runs[0] ?? null
   } catch {

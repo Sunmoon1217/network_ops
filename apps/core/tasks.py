@@ -149,10 +149,11 @@ def advance_stage(stage: Stage, next_stage: str | None = None) -> None:
             )
             return
 
-        if stage.output_data.get("skipped"):
+        output_data = stage.output_data or {}
+        if output_data.get("skipped"):
             # 阶段自报「无事可做」（设备已删 / Git 无配置 / 无解析器）：后续阶段没有输入，
             # 整个任务按成功收尾
-            reason = stage.output_data["skipped"]
+            reason = output_data["skipped"]
             type(task).objects.filter(id=task.pk).update(
                 status="success",
                 result={"message": f"{stage.get_stage_type_display()}跳过: {reason}", "skipped": reason},
@@ -161,7 +162,16 @@ def advance_stage(stage: Stage, next_stage: str | None = None) -> None:
             return
 
         if next_stage:
-            dispatch(task, next_stage)
+            try:
+                dispatch(task, next_stage)
+            except Exception as e:
+                # 投递失败不能把任务留在 running：它已经没有后续执行者了
+                type(task).objects.filter(id=task.pk).update(
+                    status="failed",
+                    error_message=f"投递 {next_stage} 阶段失败: {e}",
+                    completed_at=timezone.now(),
+                )
+                raise
         else:
             # 最后一个阶段成功 = 整个任务完成
             type(task).objects.filter(id=task.pk).update(

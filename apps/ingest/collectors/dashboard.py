@@ -182,7 +182,7 @@ async def _collect_autotask(sampled_at):
     """工单 / SLB 两个接口并发；工单保留外部原字段供前端表格用。
 
     巡检不再走这条链路：大屏 ``inspection/device/list`` 由每日 Zabbix 巡检物化
-    （analysis.write_inspection），``fetch_inspect`` 保留给独立的定时任务。
+    （analysis.run_inspection_write_stage），``fetch_inspect`` 保留给独立的定时任务。
     """
     cases, slb = await asyncio.gather(fetch_case(), fetch_slb(), return_exceptions=True)
     metrics, case_rows = [], []

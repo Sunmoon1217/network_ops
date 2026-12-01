@@ -171,8 +171,10 @@ DASHBOARD_LINK_WINDOW_HOURS = int(os.environ.get("DASHBOARD_LINK_WINDOW_HOURS", 
 # 链路与口径见 handbook/analysis.md「巡检」。
 INSPECTION_TICK_TASK = "analysis.inspection_tick"
 INSPECTION_DISPATCH_TASK = "analysis.dispatch_inspection"
-INSPECTION_COLLECT_TASK = "ingest.collect_inspection"
-INSPECTION_WRITE_TASK = "analysis.write_inspection"
+# 巡检一次采集 = 一条 core.Task（两阶段：采集 → 写库），beat 的每分钟 tick 不建任务。
+INSPECTION_RUN_TASK_TYPE = "inspection_run"
+INSPECTION_COLLECT_TASK = "ingest.run_inspection_collect_stage"
+INSPECTION_WRITE_TASK = "analysis.run_inspection_write_stage"
 INSPECTION_PRUNE_TASK = "analysis.prune_inspection"
 INSPECTION_PRUNE_HOUR = os.environ.get("INSPECTION_PRUNE_HOUR", "6")
 INSPECTION_PRUNE_MINUTE = os.environ.get("INSPECTION_PRUNE_MINUTE", "40")

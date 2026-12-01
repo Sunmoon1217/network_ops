@@ -393,17 +393,26 @@ target label（不含 host / ifname），前端一次请求拿全。缓存未生
 大屏巡检面板由写库任务物化，前端 `InspectionWidget` 的数据契约不变。
 
 ```
-beat: crontab(minute="*") → analysis.inspection_tick()
+beat: crontab(minute="*") → analysis.inspection_tick()      # 每分钟空跑，不建 Task
   ← 读 InspectionConfig（调度时间点 / 采集时段 / last_dispatch_date）
   → 到点且今天未投递 → analysis.dispatch_inspection(date_start=today, date_end=today)
        ← 读 InspectionDeviceTarget（设备 host）与 InspectionTarget（专线 host+ifname）
-       → send_task(ingest.collect_inspection, window_start/window_end)
-ingest.collect_inspection(...)          # 只调 Zabbix、产纯 dict；ingest 不 import analysis
-  → send_task(analysis.write_inspection)
-analysis.write_inspection(payload)      # 唯一写库入口：一个事务内 upsert + 物化 inspection/device/list
-analysis.prune_inspection()             # beat：删除 date < today - INSPECTION_RETENTION_DAYS
+       → core.tasks.create_task("inspection_run", params=目标+日期+时段)   # 任务页可查
+analysis.run_inspection_collect_stage(stage)   # 读 Task.params，只调 Zabbix、产纯 dict
+  → Stage.output_data = payload（中间产物落阶段输出）
+  → advance_stage → analysis.run_inspection_write_stage(stage)
+analysis.run_inspection_write_stage(stage)     # 读采集阶段的 payload；唯一写库入口
+analysis.prune_inspection()                    # beat：删除 date < today - INSPECTION_RETENTION_DAYS
 ```
 
+- **任务记录**：每分钟的 tick 不建 `Task`（绝大多数是空跑）；真正到点由 `dispatch_inspection`
+  建一条 `inspection_run`，采集 / 写库两个阶段在任务页可见（耗时、失败原因）。
+  采集失败时仍把 `failed` payload 交给写库阶段落批次，写库阶段再把任务判失败——
+  巡检页能看到当天新鲜度，任务页也不会把故障藏成成功。
+- **升级注意**：任务名从 `ingest.collect_inspection` / `analysis.write_inspection` 改为
+  `ingest.run_inspection_collect_stage` / `analysis.run_inspection_write_stage`，参数也从
+  业务参数 / payload 变成 `stage_id`。升级前要停 worker、让默认队列里旧消息消费完再滚，
+  否则旧消息会被新签名误读（设备参数被当成 stage_id）。
 - **调度**：配置存 `InspectionConfig` 单例（默认 23:50），可随时在「巡检配置」里改；beat 每分钟
   tick 一次，`last_dispatch_date` 防止同一天重复投递。修改时间点无需重启 beat。
 - **时间范围**：`window_start` / `window_end` 为自然日内的采集时段（默认 00:00–23:59），
@@ -417,7 +426,7 @@ analysis.prune_inspection()             # beat：删除 date < today - INSPECTIO
   （`net.if.in` / `net.if.out`、`ifInOctets` / `ifOutOctets`），再看名称（入 / 接收、出 / 发送）；
   识别不出方向的监控项不进方向字段，原文留 `payload` 溯源。
 - **history 取数**：20 项一批并发，`limit = max(2000, 400 × 天数)`（一天 288 点）；单组 / 单接口
-  失败只 warning 并跳过，全部失败由采集任务投递 `failed` 批次并上抛。
+  失败只 warning 并跳过，全部失败由写库阶段落 `failed` 批次并把任务判失败。
 - **物化**：`panel=inspection, group=device, name=list`，形状对齐前端 `InspectItem`
   （`name / cpu_avg / cpu_max / memory_avg / memory_max`）。**只在当天有设备行时写**，
   一次采集失败不清空上次成功的数据。

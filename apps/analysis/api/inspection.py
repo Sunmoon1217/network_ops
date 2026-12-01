@@ -2,7 +2,7 @@
 （``inspection-runs/``）、全局配置（``inspection-config/``）与两类巡检对象增删改查
 （``inspection-device-targets/`` 设备 CPU/内存、``inspection-targets/`` 接口带宽）。
 
-日指标写入只有 ``analysis.write_inspection`` 一个入口；大屏免认证的数据不在这里，而是由写库任务
+日指标写入只有 ``analysis.run_inspection_write_stage`` 一个入口；大屏免认证的数据不在这里，而是由写库任务
 物化到 ``DashboardMetric(inspection/device/list)``。``?date=`` 缺省取最新有数据的那天。
 """
 

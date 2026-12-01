@@ -9,8 +9,13 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
-# 阶段推进表（storage / config_storage 是各自链的最后一个阶段）
-_NEXT_STAGE = {"collection": "parsing", "parsing": "storage", "config_parse": "config_storage"}
+# 阶段推进表（storage / inspection_write 是各自链的最后一个阶段）
+_NEXT_STAGE = {
+    "collection": "parsing",
+    "parsing": "storage",
+    "config_parse": "config_storage",
+    "inspection_collect": "inspection_write",
+}
 
 
 def _update_stage_status(stage_id, status, output_data=None, error_message=""):
@@ -326,32 +331,48 @@ def refresh_link_cache_task():
 # 巡检采集任务：采集与存储分离（采集编排见 ingest/collectors/inspection.py）
 
 
-@shared_task(name=settings.INSPECTION_COLLECT_TASK)
-def collect_inspection(date_start=None, date_end=None, targets=None, device_hosts=None, window_start=None, window_end=None):
-    """巡检采集（日期缺省=昨天，可传区间补数）→ 投递给 analysis 写库任务；**本任务不写数据库**。
+@shared_task(bind=True, name=settings.INSPECTION_COLLECT_TASK)
+def run_inspection_collect_stage(self, stage_id):
+    """巡检采集阶段：读 ``Task.params`` → Zabbix 采集 → 把 payload 落在阶段输出。
 
-    ingest 侧只认 ``settings.INSPECTION_WRITE_TASK`` 字符串，不 import analysis。
-    采集整体失败仍投递一条 failed 批次让巡检表可见新鲜度，随后上抛让 Celery 记 FAILURE。
+    中间产物（采集结果）落 ``Stage.output_data``，写库阶段从同一任务的采集阶段读取——
+    ingest 只认阶段类型字符串，不 import analysis。采集失败也交给写库阶段落 failed 批次，
+    任务最终由写库阶段判失败（巡检页仍能看到当天的新鲜度）。
     """
     import asyncio
     from datetime import timedelta
 
-    from celery import current_app
+    from core.models import Stage
 
-    from ingest.collectors.inspection import InspectionPayload, collect
+    stage = Stage.objects.select_related("task").filter(pk=stage_id).first()
+    if stage is None:
+        logger.info("Stage %s 已不存在，跳过巡检采集", stage_id)
+        return {}
 
-    failed: Exception | None = None
-    payload: InspectionPayload
+    _update_stage_status(stage_id, "running")
+    params = stage.task.params or {}
+
+    from ingest.collectors.inspection import collect
+
     try:
-        payload = asyncio.run(collect(date_start, date_end, targets, device_hosts, window_start, window_end))
+        payload = asyncio.run(
+            collect(
+                params.get("date_start"),
+                params.get("date_end"),
+                params.get("targets"),
+                params.get("device_hosts"),
+                params.get("window_start"),
+                params.get("window_end"),
+            )
+        )
     except Exception as exc:
-        logger.exception("巡检采集任务异常: %s ~ %s", date_start, date_end)
-        failed = exc
+        # 采集失败也产出一条 failed payload：写库阶段会落失败批次，保证巡检页可见新鲜度
+        logger.exception("巡检采集任务异常: %s ~ %s", params.get("date_start"), params.get("date_end"))
         now = timezone.now()
         fallback_day = (timezone.localdate() - timedelta(days=1)).isoformat()
         payload = {
-            "date_start": date_start or fallback_day,
-            "date_end": date_end or fallback_day,
+            "date_start": params.get("date_start") or fallback_day,
+            "date_end": params.get("date_end") or fallback_day,
             "devices": [],
             "interfaces": [],
             "run": {
@@ -364,12 +385,9 @@ def collect_inspection(date_start=None, date_end=None, targets=None, device_host
             },
         }
 
-    current_app.send_task(settings.INSPECTION_WRITE_TASK, args=[payload])
-    if failed is not None:
-        raise failed
-
+    _update_stage_status(stage_id, "success", output_data=payload)
     logger.info(
-        "巡检采集已投递: %s ~ %s, devices=%d, interfaces=%d, run=%s",
+        "巡检采集完成: %s ~ %s, devices=%d, interfaces=%d, run=%s",
         payload["date_start"],
         payload["date_end"],
         len(payload["devices"]),

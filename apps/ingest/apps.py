@@ -44,6 +44,7 @@ class OperatorConfig(AppConfig):
             run_collection_stage,
             run_config_parse_stage,
             run_config_storage_stage,
+            run_inspection_collect_stage,
             run_parsing_stage,
             run_storage_stage,
         )
@@ -66,3 +67,5 @@ class OperatorConfig(AppConfig):
         register_stage("storage", "数据存储", run_storage_stage)
         register_stage("config_parse", "配置解析", run_config_parse_stage)
         register_stage("config_storage", "配置入库", run_config_storage_stage)
+        # 巡检采集阶段：任务类型由 analysis 注册（inspection_run），这里只登记 ingest 的实现
+        register_stage("inspection_collect", "巡检采集", run_inspection_collect_stage)

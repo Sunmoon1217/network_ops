@@ -11,7 +11,7 @@ class AnalysisConfig(AppConfig):
     # 运行监控的任务时间埋点挂在 Celery 信号上，web / worker / beat 都要连。
     def ready(self) -> None:
         from analysis.monitor.task_clock import connect_signals
-        from analysis.tasks import rebuild_access_flows
+        from analysis.tasks import rebuild_access_flows, run_inspection_write_stage
         from core.tasktypes import register_stage, register_task_type
 
         connect_signals()
@@ -20,3 +20,8 @@ class AnalysisConfig(AppConfig):
         # 不给用户手工建（creatable=False），只能由配置链路或管理命令触发。
         register_task_type(settings.ACCESS_FLOW_TASK_TYPE, "访问流重建", first_stage=settings.ACCESS_FLOW_TASK_TYPE, creatable=False)
         register_stage(settings.ACCESS_FLOW_TASK_TYPE, "访问流重建", rebuild_access_flows)
+
+        # 巡检：每日 tick 到点建一条 Task（采集 → 写库两阶段），tick 本身不建任务。
+        # 采集阶段由 ingest 注册（inspection_collect），这里注册任务类型与写库阶段。
+        register_task_type(settings.INSPECTION_RUN_TASK_TYPE, "巡检", first_stage="inspection_collect", creatable=False)
+        register_stage("inspection_write", "巡检写库", run_inspection_write_stage)
