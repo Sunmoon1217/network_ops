@@ -1,7 +1,7 @@
 # 部署与容器化
 
 compose 起 **db（PostgreSQL/TimescaleDB 或 MySQL，由根 `.env` 的 `DB_SERVICE` 选）/ redis /
-code-init（一次性）/ app / worker / consumer / beat / nginx**，
+code-init（一次性）/ app / worker / worker-fast / consumer / beat / nginx**，
 nginx 是统一入口。本文档收「部署侧的硬要求与代价」；构建顺序、分层取舍、`uv sync` 参数、
 冒烟清单契约见 `entrypoint/README.md`。第三方软件的实测行为（compose 插值、挂载属主、容器里
 git、健康检查、nginx resolver、uv）在 `.dsh/skills`，本文只点名。
@@ -17,7 +17,7 @@ git、健康检查、nginx resolver、uv）在 `.dsh/skills`，本文只点名�
 宿主机（pnpm build + collectstatic）
   → dockerfile.code COPY 源码到 /opt/netops/code、静态成品到 /opt/netops/http
   → code-init（entrypoint/code_init.sh）把这两份**权威**铺进 code / static 两个命名卷
-  → app / worker / consumer / beat 挂 code:/app:ro 运行；nginx 只读挂 static:/usr/share/nginx/html:ro
+  → app / worker / worker-fast / consumer / beat 挂 code:/app:ro 运行；nginx 只读挂 static:/usr/share/nginx/html:ro
 ```
 
 **换代码镜像或改源码后必须重跑 `code-init` 再 `up -d`**：app 用的是卷里的代码，不是镜像里的
@@ -31,9 +31,9 @@ git、健康检查、nginx resolver、uv）在 `.dsh/skills`，本文只点名�
 `emptyOutDir`），互不干扰。为什么非要绕一层卷（跨容器只能靠卷；卷遮住镜像内容且只播种一次）：
 技能 `nginx-container-proxy` 第 6 节。
 
-**nginx 侧显式写卷、worker / consumer / beat 用 `volumes_from`**：nginx 只写
+**nginx 侧显式写卷、worker / worker-fast / consumer / beat 用 `volumes_from`**：nginx 只写
 `static:/usr/share/nginx/html:ro` 才能只读、挑卷、放在自己的路径上（`volumes_from` 会把源容器
-**所有**卷带过来且路径被绑死）；反过来 worker / consumer / beat 正是要**完全一致**的代码、
+**所有**卷带过来且路径被绑死）；反过来 worker / worker-fast / consumer / beat 正是要**完全一致**的代码、
 配置仓库与 `conf/` 路径，所以用 `volumes_from: [app:ro]`（`code` 是只读卷，不会引入多写者）。
 
 **nginx 侧与本项目耦合的两条硬要求**：
@@ -75,9 +75,9 @@ Django `path("")`、`vite dev` 中间件），主站入口挪到 `/overview`、�
 | `/configs`（`CONFIG_REPO_PATH`） | **命名卷** `repo`（读写） | 解析流水线的内部工作目录，**不需要宿主可见**；属主继承自镜像、容器 root 写自己的卷，无需 uid 对齐（技能 `docker-mounts-and-ownership`） |
 | `/data` | **bind** `${PWD}/data`（`driver_opts: type none, o bind`） | 运维放文件的地方（Excel「配置文件」sheet 的 `config_dir` 默认 `/data/configs`）；宿主目录不存在时 `up` 直接失败，**首次部署要先 `mkdir -p data`**；同名卷已存在时 `driver_opts` 被静默忽略，换绑定点要先 `docker volume rm network-ops-extradata` |
 | `/etc/netops/conf` | **bind** `./conf`（`ro`） | 平台自身的结构化配置（`conf/links.json`）：入库、随版本走；不在 code/static 卷里，**重跑 `code-init` / recreate 都不会覆盖现场内容**；挂载点刻意避开容器内已有的 `/configs`（repo 卷）与 `/data/configs` |
-| `/app`（代码） | **命名卷** `code`（`ro` 挂进 app / worker / consumer / beat） | 由 `code-init` 铺入，跨沙箱只传镜像不复制源码 |
+| `/app`（代码） | **命名卷** `code`（`ro` 挂进 app / worker / worker-fast / consumer / beat） | 由 `code-init` 铺入，跨沙箱只传镜像不复制源码 |
 
-worker / consumer / beat 用 `volumes_from: [app:ro]` 继承同一组卷（导入配置是 app 的接口）。
+worker / worker-fast / consumer / beat 用 `volumes_from: [app:ro]` 继承同一组卷（导入配置是 app 的接口）。
 
 `config_repo` 是**每台设备一个独立仓库**（`init_repo(hostname)` 在
 `<CONFIG_REPO_PATH>/<hostname>/` 下 git init + 初始 commit），`save_config` / `get_config` /
@@ -116,7 +116,7 @@ docker compose exec app python scripts/purge_configs.py --all --purge-repo --yes
 - worker 的 `entrypoint: ["/bin/sh","-c"]` + `command:`（`exec celery ...`）
 
 **环境分发在 compose 层**：`x-app-base.environment` 注入 `DJANGO_ENV: ${DJANGO_ENV:-container}`，
-四个应用进程共用；生产容器在根 `.env` 写 `DJANGO_ENV=prod` 即切到 `settings/prod.py`
+五个应用进程共用；生产容器在根 `.env` 写 `DJANGO_ENV=prod` 即切到 `settings/prod.py`
 （`DEBUG` 硬关 + 5 项守卫）。`environment` 的优先级高于 `env_file`，所以能盖掉
 `envs/container.env` 里的同名值。
 
@@ -136,6 +136,29 @@ celery 侧暴露 `CELERY_LOGLEVEL` 与 `CELERY_MAX_TASKS_PER_CHILD`（子进程�
 重建，默认 50，用于回收不归还的 RSS）；`--concurrency` 刻意不暴露（同设备并发会写坏数据，
 见 [`ingest.md`](ingest.md)「并发」）。
 
+### 队列与 worker 拆分（celery / access_flow / fast）
+
+队列在 `CELERY_TASK_ROUTES`（`netops/settings/base.py`）声明，**没有队列独立部署就是空谈**：
+
+| 队列 | 消费者 | 任务 | 为什么单独 |
+|------|--------|------|-----------|
+| `celery`（默认） | worker | 设备采集、解析、巡检两阶段等重活 | 主队列 |
+| `access_flow` | worker | `ACCESS_FLOW_TASK`（访问流重建） | 毒消息隔离与监控口径（见 [`analysis.md`](analysis.md)） |
+| `fast` | worker-fast | 探活 / 大屏采集与写库 / 链路缓存 / 巡检 tick 与滚存 | beat 周期心跳不能被慢任务挤占 |
+
+worker 入口的 `-Q` 由 `CELERY_QUEUES` 决定（默认 `celery,access_flow`）；compose 的
+**worker-fast** 服务用 `environment: CELERY_QUEUES: fast` 盖掉默认值，与 worker 共用
+`entrypoint/worker.sh`——一个脚本、两种角色。`--concurrency` 沿用同一默认 2：fast 里
+的巡检采集仍会写库，并发不放开。宿主路径对应 `scripts/deploy-host.sh` 的 `cmd_worker_fast`。
+
+queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysis/monitor/queue.py` 的
+`queue_names()`），fast 队列自动纳入积压监控，不用单独注册。契约由
+`tests/deploy/test_task_queues.py` 守（路由集合 / 入口脚本 / compose / 宿主路径四处对账）。
+
+**滚动注意**：改路由（任务换队列）时，旧消息可能滞留在旧队列里——旧 worker 只认旧 `-Q`。
+先让新实例上线消费新队列，确认旧队列排空（queue_monitor 或 `celery inspect active_queues`）
+再下线旧实例；直接全量替换会丢滞留消息。
+
 **beat 的启动钩子**（`entrypoint/beat.sh`，`scripts/deploy-host.sh` 的 `cmd_beat` 同构）：
 
 1. `python manage.py refresh_link_cache` —— **同步**刷一次链路缓存（失败只警告、不阻塞启动）；
@@ -143,14 +166,20 @@ celery 侧暴露 `CELERY_LOGLEVEL` 与 `CELERY_MAX_TASKS_PER_CHILD`（子进程�
    为什么必须补这一次：Celery 的 interval 条目在**首次加入时**把 `last_run_at` 记为「加入时刻」
    （`celery.beat.Entry`），第一次发送要等满一个周期。Autotask 默认 600s，不补投的话 beat 起来
    后前 10 分钟大屏没有工单 / SLB / 巡检数据——这不是调度没生效。
-3. `manage.py shell -c "...print(app.conf.beat_schedule)"` 打印**生效调度**（条目名 / 任务 / 周期）。
-   日志里「没有某条任务」时先看这一行：条目不在 = beat 读到的代码还是旧的（code 卷没重铺或容器
-   没重启），不是调度写错。
-4. `exec celery -A netops beat --schedule=/tmp/celerybeat-schedule --pidfile=/tmp/celerybeat.pid`。
+3. `manage.py shell -c "...print(sorted(app.conf.beat_schedule)); print(PeriodicTask.objects.count())"`
+   自检**代码侧调度条目**与 **DB 调度表**：条目数对不上 = 迁移没跑（表不存在）或代码还是旧的
+   （code 卷没重铺、容器没重启），不是调度写错。
+4. `exec celery -A netops beat --scheduler=django_celery_beat.schedulers:DatabaseScheduler
+   --pidfile=/tmp/celerybeat.pid`。
 
-`/app` 是只读 code 卷，celery 默认往 cwd 写 schedule 会直接 EROFS；beat **单实例**，
-不能 scale（会重复调度）。**换代码后只重启 `beat` 不够**：code 卷没重铺时它读到的还是旧
-settings，必须先 `docker compose up -d code-init` 再重启 `beat`。
+**调度持久化在 DB（django_celery_beat）**：启动时 DatabaseScheduler 把 settings 的
+`CELERY_BEAT_SCHEDULE` 自动 UPSERT 进 `PeriodicTask` 表（settings 就是种子 + 对账基准，
+不需要手写种子迁移）；beat 运行中每 5 分钟全量对账一次，页面改动经 `PeriodicTasks.last_update`
+即时触发增量同步。本地 `--schedule` 状态文件不再需要；pidfile 仍在 `/tmp`（`/app` 是只读
+code 卷，写 cwd 会 EROFS）。beat **单实例**，不能 scale（会重复调度）。**换代码后只重启
+`beat` 不够**：code 卷没重铺时它读到的还是旧 settings，必须先 `docker compose up -d
+code-init` 再重启 `beat`；`django_celery_beat` 的表迁移由 app 启动时的 `migrate_if_needed`
+负责（beat / worker 不自己跑迁移）。
 
 两条启动路径（`entrypoint/beat.sh` 与 `scripts/deploy-host.sh` 的 `cmd_beat`）必须同构，
 由 `tests/deploy/test_beat_startup_hooks.py` 对账：同步刷链路缓存 → 补投两个采集源 →
@@ -174,7 +203,7 @@ settings，必须先 `docker compose up -d code-init` 再重启 `beat`。
 
 ## 健康检查
 
-compose 只给 **db / redis / nginx** 配了 healthcheck，app / worker / consumer / beat 没有
+compose 只给 **db / redis / nginx** 配了 healthcheck，app / worker / worker-fast / consumer / beat 没有
 （`depends_on` 用 `service_started`，由 `restart: unless-stopped` 兜底；consumer 的判活依据是
 Redis 里的 `access_flow:heartbeat` 键，TTL 300s；beat 额外等 `redis: service_healthy`，
 因为启动即刷缓存需要 Redis 就绪）。细节与实测：技能 `container-healthchecks`。
@@ -186,7 +215,7 @@ Redis 里的 `access_flow:heartbeat` 键，TTL 300s；beat 额外等 `redis: ser
 | nginx | `curl -fsS -m 3 --noproxy '*' -o /dev/null http://127.0.0.1/` | **`--noproxy '*'` 不能省**；别用 busybox `wget`（不认 `no_proxy`）；`-f` 让 4xx/5xx 也算失败；探 80 还能发现「conf.d 没挂进来」（没有 server 块 nginx 照样启动） |
 
 app 的 `depends_on: code-init: service_completed_successfully` 是为了**等代码卷铺完**；
-worker / consumer 只是 `app: service_started`；beat 等 `code-init` 完成 + `redis: service_healthy`。
+worker / worker-fast / consumer 只是 `app: service_started`；beat 等 `code-init` 完成 + `redis: service_healthy`。
 
 ## 环境变量与凭据
 
@@ -213,7 +242,7 @@ healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。
   这是 **env_file 自身的插值**（Compose 加载时展开）：`DB_ENGINE` 的右侧 `DB_SERVICE` 来自
   根 `.env`，而 `DB_NAME` / `DB_USER` 与镜像名同文件定义，与部署方式无关的这三项只在
   `common.env` 出现一次；
-- 四个应用进程与 db 容器都 `env_file: envs/db.env`：应用只认 `DB_*`（settings 的 `_env_or_file()`
+- 五个应用进程与 db 容器都 `env_file: envs/db.env`：应用只认 `DB_*`（settings 的 `_env_or_file()`
   读 `*_FILE`），db 镜像各取自己那份 `POSTGRES_*` / `MYSQL_*`，对方的变量被忽略；
 - `envs/container.env` 不放数据库连接；mysql 模板加载它只为 `DJANGO_ENV`（初始化脚本判断生产），db 容器不使用其中的 `DB_HOST` / `REDIS_HOST`。
 
@@ -264,7 +293,7 @@ db:
 ```
 
 模板文件里只有 `postgresql` / `mysql` 两份**服务定义**，不是两个服务——最终模型里 `db` 只有一个，
-`up -d` 不会把两个库都起起来。四个应用进程的 `DB_ENGINE` 由 `x-db-env` 锚点跟随同一个
+`up -d` 不会把两个库都起起来。五个应用进程的 `DB_ENGINE` 由 `x-db-env` 锚点跟随同一个
 `${DB_SERVICE}` 决定（写在 `envs/common.env` 的 `DB_ENGINE` 里）；库名/账号也在 common.env，
 宿主直跑读同一份。
 
@@ -325,7 +354,7 @@ MySQL 侧要求 **8.0.17+**（多值索引；函数索引只要 8.0.13，Django 
 `dockerfile.venv`（`uv sync --frozen --no-dev --no-install-project`）→ `dockerfile.code`
 （busybox + 源码 + 静态成品，跨沙箱传输用）/ `dockerfile`（传统项目镜像，备选）。换 Python 版本
 或系统包才重建 base；只改依赖就只重建 venv；改源码 / 入口脚本要重建 code 镜像并重跑
-`code-init`。compose 的 app / worker / consumer 共用 `VENV_IMAGE`（根 `.env`，`x-app-base` 锚点
+`code-init`。compose 的 app / worker / worker-fast / consumer 共用 `VENV_IMAGE`（根 `.env`，`x-app-base` 锚点
 保证不漂移），`code-init` 用 `CODE_IMAGE`（git SHA 做 tag 便于回滚）；换私有 registry 只改这两个
 镜像变量，不必改 compose。
 
