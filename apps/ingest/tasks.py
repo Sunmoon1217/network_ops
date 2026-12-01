@@ -13,79 +13,11 @@ logger = logging.getLogger(__name__)
 _NEXT_STAGE = {"collection": "parsing", "parsing": "storage", "config_parse": "config_storage"}
 
 
-def advance_stage(stage) -> None:
-    """阶段结束（success / failed）后推进下一阶段，或收尾整个任务。
-
-    异常只记日志：推进失败不影响当前阶段的结果。
-    """
-    try:
-        task = stage.task
-
-        # 已取消就不再推进：也避免 storage 收尾时把 cancelled 改回 success
-        if task.status == "cancelled":
-            logger.info("任务 %s 已取消，停止推进 %s 阶段", task.pk, stage.stage_type)
-            return
-
-        if stage.status == "failed":
-            # 阶段失败必须收尾 Task，否则任务永远挂在「运行中」，失败原因只留在 Stage 上
-            type(task).objects.filter(id=task.pk).update(
-                status="failed",
-                error_message=f"{stage.get_stage_type_display()}阶段失败: {stage.error_message}",
-                completed_at=timezone.now(),
-            )
-            return
-
-        if stage.output_data.get("skipped"):
-            # 阶段自报「无事可做」（堆叠备机 / Git 无配置 / 无解析器）：后续阶段没有输入，
-            # 整个任务按成功收尾（写 skipped 会让任务永远停在运行中）
-            reason = stage.output_data["skipped"]
-            type(task).objects.filter(id=task.pk).update(
-                status="success",
-                result={"message": f"{stage.get_stage_type_display()}跳过: {reason}", "skipped": reason},
-                completed_at=timezone.now(),
-            )
-            return
-
-        next_stage = _NEXT_STAGE.get(stage.stage_type)
-        if next_stage:
-            from core.tasks import dispatch
-
-            dispatch(task, next_stage)
-        else:
-            # storage / config_storage 成功 = 整个任务完成
-            type(task).objects.filter(id=task.pk).update(
-                status="success",
-                result={"message": "All stages completed successfully"},
-                completed_at=timezone.now(),
-            )
-    except Exception as e:
-        logger.error("Stage %s 联动失败: %s", stage.pk, e, exc_info=True)
-
-
 def _update_stage_status(stage_id, status, output_data=None, error_message=""):
-    """更新阶段状态；``running`` 同时记阶段开始时间并把任务推进到「运行中」。"""
-    from core.models import Stage, Task
+    """更新阶段状态并把本链的阶段映射交给 core 推进。"""
+    from core.tasks import update_stage_status
 
-    stage = Stage.objects.get(id=stage_id)
-    now = timezone.now()
-    if status == "running":
-        stage.status = "running"
-        stage.started_at = now
-        stage.save()
-        # 第一个真正开始执行的阶段负责写任务开始时间：排队等待不计入执行耗时；
-        # 已取消的任务不能被这里改回运行中（取消与开始并发时以取消为准）
-        Task.objects.filter(pk=stage.task_id, started_at__isnull=True).exclude(status="cancelled").update(status="running", started_at=now)
-        return
-    if status in ("success", "failed"):
-        stage.completed_at = now
-    stage.status = status
-    if output_data is not None:
-        stage.output_data = output_data
-    if error_message:
-        stage.error_message = error_message
-    stage.save()
-    if status in ("success", "failed"):
-        advance_stage(stage)
+    update_stage_status(stage_id, status, output_data=output_data, error_message=error_message, next_stages=_NEXT_STAGE)
 
 
 def _task_device(task):

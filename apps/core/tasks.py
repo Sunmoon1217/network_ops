@@ -90,6 +90,89 @@ def create_task(
     return task
 
 
+def update_stage_status(
+    stage_id: int,
+    status: str,
+    *,
+    output_data: dict[str, Any] | None = None,
+    error_message: str = "",
+    next_stages: dict[str, str] | None = None,
+) -> None:
+    """更新阶段状态；``success`` / ``failed`` 时收尾并按映射推进下一阶段。
+
+    ``running``：记阶段开始时间，并把任务从 pending 推进到 running（排队时间不计入执行耗时）；
+    已取消的任务不会被改回 running。
+
+    ``next_stages`` 是业务域提供的「阶段 → 下一阶段」映射（终端阶段传 ``None``）——
+    core 不认识链路，只按调用方给的映射推进。
+    """
+    stage = Stage.objects.get(id=stage_id)
+    now = timezone.now()
+    if status == "running":
+        stage.status = "running"
+        stage.started_at = now
+        stage.save()
+        Task.objects.filter(pk=stage.task_id, started_at__isnull=True).exclude(status="cancelled").update(status="running", started_at=now)
+        return
+
+    if status in ("success", "failed"):
+        stage.completed_at = now
+    stage.status = status
+    if output_data is not None:
+        stage.output_data = output_data
+    if error_message:
+        stage.error_message = error_message
+    stage.save()
+    if status in ("success", "failed"):
+        advance_stage(stage, (next_stages or {}).get(stage.stage_type))
+
+
+def advance_stage(stage: Stage, next_stage: str | None = None) -> None:
+    """阶段结束（success / failed）后推进下一阶段，或收尾整个任务。
+
+    异常只记日志：推进失败不影响当前阶段的结果。
+    """
+    try:
+        task = stage.task
+
+        # 已取消就不再推进：也避免最后阶段收尾时把 cancelled 改回 success
+        if task.status == "cancelled":
+            logger.info("任务 %s 已取消，停止推进 %s 阶段", task.pk, stage.stage_type)
+            return
+
+        if stage.status == "failed":
+            # 阶段失败必须收尾 Task，否则任务永远挂在「运行中」
+            type(task).objects.filter(id=task.pk).update(
+                status="failed",
+                error_message=f"{stage.get_stage_type_display()}阶段失败: {stage.error_message}",
+                completed_at=timezone.now(),
+            )
+            return
+
+        if stage.output_data.get("skipped"):
+            # 阶段自报「无事可做」（设备已删 / Git 无配置 / 无解析器）：后续阶段没有输入，
+            # 整个任务按成功收尾
+            reason = stage.output_data["skipped"]
+            type(task).objects.filter(id=task.pk).update(
+                status="success",
+                result={"message": f"{stage.get_stage_type_display()}跳过: {reason}", "skipped": reason},
+                completed_at=timezone.now(),
+            )
+            return
+
+        if next_stage:
+            dispatch(task, next_stage)
+        else:
+            # 最后一个阶段成功 = 整个任务完成
+            type(task).objects.filter(id=task.pk).update(
+                status="success",
+                result={"message": "All stages completed successfully"},
+                completed_at=timezone.now(),
+            )
+    except Exception as e:
+        logger.error("Stage %s 联动失败: %s", stage.pk, e, exc_info=True)
+
+
 def cancel(task: Task) -> None:
     """取消任务：尽力撤销当前投递，然后标记为已取消。
 

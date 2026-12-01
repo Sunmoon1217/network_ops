@@ -51,7 +51,7 @@ class Command(BaseCommand):
         from configs.trigger import request_rebuild
 
         for device in devices:
-            request_rebuild(device.pk)
+            request_rebuild(device.pk, device.hostname)
         self.stdout.write(self.style.SUCCESS(f"已投递 {len(devices)} 台设备的重建任务（队列 access_flow，需有 worker 消费；ACCESS_FLOW_DISPATCH=0 时投递为空操作）"))
 
     def _resolve(self, options) -> list[Device]:

@@ -131,9 +131,10 @@ core 里因此不出现 `"device"` 字面量。
 
 ## 阶段推进与取消
 
-**推进表留在业务域**。「下一个阶段是什么」是链路知识，不是通用机制——现状是
-`ingest/tasks.py` 的 `_NEXT_STAGE` + `advance_stage`，core 只提供 `dispatch` 这个动作。
-新域要串多阶段，就在自己的阶段 handler 写完状态后显式调用推进函数；不要再挂 `post_save`
+**推进表留在业务域**。「下一个阶段是什么」是链路知识，不是通用机制——映射表在本域
+（现状是 `ingest/tasks.py` 的 `_NEXT_STAGE`）。通用的 `core.tasks.update_stage_status` /
+`advance_stage` 只负责状态收尾与推进，`next_stages` 由调用方传入，core 不认任何业务词。
+新域要串多阶段，就在阶段 handler 写完状态后传自己的映射；不要再挂 `post_save`
 接收器——隐式触发难测试，也容易在直写状态时意外推进。
 
 **长任务按「中间产物是否需要落库」切阶段**：产物入库即阶段结束，下一阶段重新从库里读

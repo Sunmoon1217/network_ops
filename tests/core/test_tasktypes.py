@@ -26,6 +26,15 @@ def test_ingest_registers_vocabulary_at_startup():
     assert tasktypes.is_creatable_task_type("collect_config")
 
 
+def test_analysis_registers_access_flow_task():
+    """访问流重建：单阶段、不可手工建，由配置保存链路投递 core.Task。"""
+    from django.conf import settings
+
+    assert tasktypes.first_stage_of(settings.ACCESS_FLOW_TASK_TYPE) == settings.ACCESS_FLOW_TASK_TYPE
+    assert callable(tasktypes.handler_for(settings.ACCESS_FLOW_TASK_TYPE).delay)
+    assert not tasktypes.is_creatable_task_type(settings.ACCESS_FLOW_TASK_TYPE)
+
+
 def test_labels_come_from_registry():
     assert tasktypes.label_for("collection") == "数据采集"
     assert tasktypes.label_for("collect_config") == "采集配置"

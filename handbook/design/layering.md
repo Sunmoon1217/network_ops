@@ -272,6 +272,10 @@ ECS / SLB），只有放在同域，将来才能与 `ConfigurationItem` 做跨�
 
 ## 跨域调用：Celery 任务名机制
 
+> 2026-12 补充：需要出现在任务页的后台任务改走 `core.tasks.create_task`——目标域注册
+> 任务类型，投递方仍不 import 对方（范本：`configs/trigger.py` 建 `access_flow_rebuild`）。
+> 下面的 `send_task` 仍适用于纯内部链路（大屏 / 巡检），它们没有 `core.Task` 记录。
+
 上层要触发下层、或同级要触发对方时，**不 import 对方的模块**，用任务名 + `send_task`。
 
 范本 `apps/configs/trigger.py`（原文口径）：

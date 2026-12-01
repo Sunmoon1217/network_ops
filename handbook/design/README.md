@@ -28,7 +28,9 @@
 三份文档共享同一套分层约定，任何一份单独看都不完整：
 
 - **域只依赖它下面的域**，没有反向依赖，没有跨层。
-- **跨域调用不 import 对方的模块**，用 Celery 任务名 + `send_task`（范本见 `apps/configs/trigger.py`）。
+- **跨域调用不 import 对方的模块**：需要任务页可见的后台任务用 `core.tasks.create_task`
+  （任务类型由目标域注册，范本见 `apps/configs/trigger.py`）；纯内部链路用 Celery 任务名 +
+  `send_task`。
 - **跨域写入走服务调用**，不直接 ORM 写对方的表；写入权归属明确写在分层文档里。
 - **URL 前缀不变**——拆分是内部结构调整，前端零改动（范本：analysis 拆分时沿用了当时的 `/api/trace/`、`/api/internet-analysis/`；**2026-11 已改为按域收口**，见 `handbook/api.md`）。
 - **core 零业务依赖**——core 只持有各域在 `ready()` 里注册进来的对象（业务词汇、provider），

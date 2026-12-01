@@ -1,22 +1,29 @@
-"""访问流重建任务的投递触点：PolicySaver（configs）→ analysis 任务。
+"""访问流重建任务的投递触点：PolicySaver（configs）→ ``core.Task``。
 
-configs 不许 import analysis，所以按 ``settings.ACCESS_FLOW_TASK`` 的任务名 ``send_task``。
-任务名与路由 key 必须一致（测试对账）；开关与降级语义见 handbook/analysis.md。
+configs 不 import analysis：任务类型由 analysis 在 ``ready()`` 注册，这里只按
+``settings.ACCESS_FLOW_TASK_TYPE`` 调 ``core.tasks.create_task``，任务页因此能看到
+每条重建记录。开关与降级语义见 handbook/analysis.md。
 """
 
 from logging import getLogger
 
-from celery import current_app
 from django.conf import settings
+from django.db import transaction
 
 logger = getLogger(__name__)
 
 
-def request_rebuild(device_id: int) -> None:
-    """投递「重建一台设备的访问流」任务（按任务名字符串 send_task，不 import analysis）。"""
+def request_rebuild(device_id: int, hostname: str = "") -> None:
+    """事务提交后建一条「访问流重建」任务（任务页可见；开关关闭时静默跳过）。"""
     if not settings.ACCESS_FLOW_DISPATCH:
         return
-    try:
-        current_app.send_task(settings.ACCESS_FLOW_TASK, args=[device_id])
-    except Exception:
-        logger.warning("投递 AccessFlow 重建失败（可用 rebuild_access_flows 手工补）: device=%s", device_id, exc_info=True)
+
+    def _submit() -> None:
+        from core.tasks import create_task
+
+        try:
+            create_task(settings.ACCESS_FLOW_TASK_TYPE, target_type="device", target_id=device_id, target_label=hostname)
+        except Exception:
+            logger.warning("投递 AccessFlow 重建任务失败（可用 rebuild_access_flows 手工补）: device=%s", device_id, exc_info=True)
+
+    transaction.on_commit(_submit)

@@ -76,14 +76,14 @@ def test_queue_entries_are_decoded():
         queues={
             "celery": [
                 broker_message("ingest.tasks.run_collection_stage", "id-1", [12]),
-                broker_message("analysis.rebuild_access_flows", "id-2", ["NET-FW01"]),
+                broker_message("analysis.run_access_flow_rebuild_stage", "id-2", [12]),
             ]
         }
     )
     stats = collect_backlog(client=client, limit=20)
     assert stats["redis_ok"] is True
     items = stats["queues"]["celery"]
-    assert [i["task"] for i in items] == ["ingest.tasks.run_collection_stage", "analysis.rebuild_access_flows"]
+    assert [i["task"] for i in items] == ["ingest.tasks.run_collection_stage", "analysis.run_access_flow_rebuild_stage"]
     assert items[0]["id"] == "id-1"
     assert items[0]["decode_error"] is False
 

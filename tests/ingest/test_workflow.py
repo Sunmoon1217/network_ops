@@ -83,7 +83,7 @@ def test_cancelled_task_is_not_advanced():
     ``core.tasks.cancel`` 里的 revoke 只是尽力而为（需要 worker 在线），
     真正兜底的是 ``advance_stage`` 里的这个检查。
     """
-    from ingest.tasks import advance_stage
+    from core.tasks import advance_stage
 
     device = _switch("_t_wf_cancel")
     task = Task.objects.create(task_type="collect_config", target_type="device", target_id=device.pk, target_label=device.hostname, status="cancelled")

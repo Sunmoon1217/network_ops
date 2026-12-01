@@ -1,14 +1,14 @@
-"""访问流重建任务（analysis.rebuild_access_flows）的契约。
+"""访问流重建任务（analysis.run_access_flow_rebuild_stage）的契约。
 
 守护四点：
 
-- **任务名三处一致**：settings.ACCESS_FLOW_TASK（唯一定义处）== 任务装饰器 name ==
-  CELERY_TASK_ROUTES 的 key——ingest 的投递触点只认字符串，改名不同步这里就红；
+- **任务名与任务类型**：settings.ACCESS_FLOW_TASK（装饰器 name / 路由 key）与
+  settings.ACCESS_FLOW_TASK_TYPE（core 注册键）分离且一致可用；
 - **只在本任务上开 acks_late**：worker 崩溃任务能重投；但绝不能泄漏成全局设置
   （现有采集/解析/存储三阶段任务的行为不许被顺手改掉）；
 - **独立队列路由**：access_flow 与 celery（默认队列）隔离，堵了不拖垮别的任务；
 - **背压与锁竞争走 self.retry 而不是 sleep**：发现下游积压/锁被占就立刻结束任务
-  释放 worker 进程（在任务里等待会占死进程、把整个执行池堵瘫）。
+  释放 worker 进程；阶段与任务保持 running，由 Celery 重投同一阶段。
 """
 
 from contextlib import contextmanager
@@ -18,14 +18,18 @@ from celery.exceptions import Retry
 from django.conf import settings
 
 from analysis.tasks import rebuild_access_flows
+from core import tasktypes
+from core.models import Stage, Task
 from ingest.tasks import run_collection_stage, run_config_parse_stage
 
 
 def test_task_name_matches_settings_and_routes():
-    """任务名的三处对账：settings 常量、装饰器 name、路由 key 必须是同一个字符串"""
-    assert settings.ACCESS_FLOW_TASK == "analysis.rebuild_access_flows"
+    """任务名三处对账 + 类型注册：改名/改 key 必须同步。"""
+    assert settings.ACCESS_FLOW_TASK == "analysis.run_access_flow_rebuild_stage"
     assert rebuild_access_flows.name == settings.ACCESS_FLOW_TASK
     assert settings.CELERY_TASK_ROUTES[settings.ACCESS_FLOW_TASK] == {"queue": "access_flow"}
+    assert tasktypes.first_stage_of(settings.ACCESS_FLOW_TASK_TYPE) == settings.ACCESS_FLOW_TASK_TYPE
+    assert tasktypes.handler_for(settings.ACCESS_FLOW_TASK_TYPE) is rebuild_access_flows
 
 
 def test_acks_late_is_scoped_to_rebuild_task_only():
@@ -37,16 +41,41 @@ def test_acks_late_is_scoped_to_rebuild_task_only():
     assert getattr(settings, "CELERY_TASK_ACKS_LATE", None) is None, "不许用全局设置代替任务级"
 
 
-def test_backpressure_releases_task_via_retry(monkeypatch):
+@pytest.fixture
+def stage_factory(db):
+    """建一条「访问流重建」任务及其唯一阶段。"""
+
+    def _make(target_id=1, target_type="device"):
+        task = Task.objects.create(
+            task_type=settings.ACCESS_FLOW_TASK_TYPE,
+            target_type=target_type,
+            target_id=target_id,
+            target_label="_t_af_task",
+        )
+        return Stage.objects.create(task=task, stage_type=settings.ACCESS_FLOW_TASK_TYPE)
+
+    return _make
+
+
+@pytest.mark.django_db
+def test_backpressure_releases_task_via_retry(monkeypatch, stage_factory):
     """队列积压超阈值 → self.retry（任务结束、进程释放），而不是在任务里等待"""
+    stage = stage_factory()
     monkeypatch.setattr("analysis.access_stream.backlog", lambda: settings.ACCESS_FLOW_MAX_QUEUE + 1)
 
     with pytest.raises(Retry):
-        rebuild_access_flows(999999)
+        rebuild_access_flows(stage.pk)
+
+    stage.refresh_from_db()
+    stage.task.refresh_from_db()
+    assert stage.status == "running", "重试期间阶段保持运行中"
+    assert stage.task.status == "running", "任务不能被中途判失败"
 
 
-def test_busy_lock_releases_task_via_retry(monkeypatch):
+@pytest.mark.django_db
+def test_busy_lock_releases_task_via_retry(monkeypatch, stage_factory):
     """同设备锁被占（acks_late 重投撞上原件）→ 同样立刻退出重试"""
+    stage = stage_factory()
     monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
 
     @contextmanager
@@ -56,7 +85,75 @@ def test_busy_lock_releases_task_via_retry(monkeypatch):
     monkeypatch.setattr("analysis.access_stream.device_lock", _busy)
 
     with pytest.raises(Retry):
-        rebuild_access_flows(999999)
+        rebuild_access_flows(stage.pk)
+
+
+@pytest.mark.django_db
+def test_success_marks_stage_and_task_done(monkeypatch, stage_factory):
+    """展开 + 投递成功：阶段 success（带 flows 计数），单阶段任务随之 success。"""
+    from assets.models import Device
+
+    device = Device.objects.create(hostname="_t_af_ok", device_type="firewall")
+    stage = stage_factory(target_id=device.pk)
+    published = []
+
+    monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
+    monkeypatch.setattr("analysis.policy_expand.collect_device_flows", lambda _device: ["flow-1", "flow-2"])
+    monkeypatch.setattr("analysis.access_stream.publish", lambda d, flows: published.append((d.pk, flows)))
+
+    @contextmanager
+    def _free(_device_id, timeout=600):
+        yield True
+
+    monkeypatch.setattr("analysis.access_stream.device_lock", _free)
+
+    assert rebuild_access_flows(stage.pk) == 2
+
+    stage.refresh_from_db()
+    task = Task.objects.get(pk=stage.task_id)
+    assert stage.status == "success"
+    assert stage.completed_at is not None
+    assert stage.output_data == {"flows": 2}
+    assert task.status == "success"
+    assert task.completed_at is not None
+    assert published == [(device.pk, ["flow-1", "flow-2"])]
+
+
+@pytest.mark.django_db
+def test_deleted_device_finishes_as_skipped(monkeypatch, stage_factory):
+    """设备已删：阶段 success + skipped，任务按成功收尾，不留下永远运行中的记录。"""
+    stage = stage_factory(target_id=987654)
+    monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
+
+    @contextmanager
+    def _free(_device_id, timeout=600):
+        yield True
+
+    monkeypatch.setattr("analysis.access_stream.device_lock", _free)
+
+    assert rebuild_access_flows(stage.pk) == 0
+
+    stage.refresh_from_db()
+    task = Task.objects.get(pk=stage.task_id)
+    assert stage.status == "success"
+    assert stage.output_data == {"skipped": "设备已删除"}
+    assert task.status == "success"
+    assert task.result["skipped"] == "设备已删除"
+
+
+@pytest.mark.django_db
+def test_missing_target_fails_stage(stage_factory):
+    """任务没有设备目标：阶段与任务都失败，原因落在 Stage.error_message。"""
+    stage = stage_factory(target_id=None, target_type="")
+
+    with pytest.raises(ValueError, match="缺少设备目标"):
+        rebuild_access_flows(stage.pk)
+
+    stage.refresh_from_db()
+    task = Task.objects.get(pk=stage.task_id)
+    assert stage.status == "failed"
+    assert "缺少设备目标" in stage.error_message
+    assert task.status == "failed"
 
 
 def test_backlog_threshold_is_configurable():

@@ -133,7 +133,10 @@ MCP_RATE_LIMIT_PER_MINUTE = int(os.environ.get("MCP_RATE_LIMIT_PER_MINUTE", "60"
 # 访问流重建链路：阈值口径与任务名对账见 handbook/analysis.md。
 ACCESS_FLOW_MAX_QUEUE = int(os.environ.get("ACCESS_FLOW_MAX_QUEUE", "500"))
 ACCESS_FLOW_DISPATCH = _env_bool("ACCESS_FLOW_DISPATCH", True)
-ACCESS_FLOW_TASK = "analysis.rebuild_access_flows"
+# 配置保存后投递的是 core.Task（任务页可见），不是裸 Celery 消息：
+# 任务类型名（core.tasktypes 注册键）与执行阶段任务名分开定义。
+ACCESS_FLOW_TASK_TYPE = "access_flow_rebuild"
+ACCESS_FLOW_TASK = "analysis.run_access_flow_rebuild_stage"
 # 毒消息判死阈值（consumer 处理前检查）；必须大于 queue_monitor 的告警线 max_deliveries=10
 ACCESS_FLOW_MAX_DELIVERIES = int(os.environ.get("ACCESS_FLOW_MAX_DELIVERIES", "20"))
 
@@ -425,8 +428,9 @@ CELERY_TASK_TIME_LIMIT = 3600
 CELERY_TASK_SOFT_TIME_LIMIT = 3000
 # 访问流重建走独立队列（由 worker 以 -Q celery,access_flow 一并消费）
 CELERY_TASK_ROUTES = {
-    # 键必须等于 ACCESS_FLOW_TASK；改名要让旧消息消费完再滚（否则 Unknown task）
-    "analysis.rebuild_access_flows": {"queue": "access_flow"},
+    # 键必须等于 ACCESS_FLOW_TASK；改名/改 payload 要让旧消息消费完再滚
+    # （旧任务名会 Unknown task；旧参数会把 device_id 当 stage_id）
+    ACCESS_FLOW_TASK: {"queue": "access_flow"},
 }
 # 大屏三条周期链由内置 beat 投递；条目名固定，改名等于换调度。
 CELERY_BEAT_SCHEDULE = {

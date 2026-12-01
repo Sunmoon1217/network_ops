@@ -404,7 +404,7 @@ class PolicySaver(BaseSaver):
         # consumer（见 handbook/analysis.md）。broker 不可达只告警不抛——入库已成功，可手工补。
         from configs.trigger import request_rebuild
 
-        request_rebuild(device.pk)
+        request_rebuild(device.pk, device.hostname)
         return (created, updated)
 
     def _replace_m2m(self, model, field_name: str, mapping: dict[int, set[int]]) -> None:

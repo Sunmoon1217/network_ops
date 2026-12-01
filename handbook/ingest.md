@@ -10,7 +10,7 @@
 |----|------|------|------|
 | 阶段式工作流 | `/api/core/tasks/` → `core.tasks.create_task` | `run_collection_stage` → `run_parsing_stage` → `run_storage_stage` | 设备维度的采集/解析/存储，进度落在 `core.Stage` |
 | 配置导入 | `ingest.device_import._import_configs` → `workflow.submit_config_job` | `run_config_parse_stage` → `run_config_storage_stage`（两阶段，建 `core.Task`） | Excel 里的配置文件批量导入，每份配置一条任务，复用 `pipeline` |
-| 访问流重建 | `PolicySaver` 保存成功后 `configs.trigger.request_rebuild` | `analysis.rebuild_access_flows` | 见 [`analysis.md`](analysis.md) |
+| 访问流重建 | `PolicySaver` 保存成功后 `configs.trigger.request_rebuild`（建 `core.Task`） | `analysis.run_access_flow_rebuild_stage`（单阶段，`access_flow` 队列） | 见 [`analysis.md`](analysis.md) |
 
 配置导入是**按份建任务**：`submit_config_job` 调 `core.tasks.create_task("import_config", params={"config_id": ...})`。
 阶段按「中间产物是否需要落库」切分：`config_parse` 读 Git、解析并写回 `config_json`（落库即阶段结束），
@@ -36,19 +36,19 @@ feeds_device_fields=True)`），阶段任务要拿设备时走 `ingest/tasks.py`
 两个历史字段由 `Task` 的兼容 property 提供，前端零改动。
 「下一个阶段是什么」是链路知识，留在这里。
 
-阶段 handler 写完状态（`ingest/tasks.py` 的 `_update_stage_status`）后显式调用
-`advance_stage(stage)`，按 `_NEXT_STAGE = {"collection": "parsing", "parsing": "storage",
-"config_parse": "config_storage"}` 推进：`storage` / `config_storage` 成功即整条任务完成
-（写 `status=success` + `completed_at`）。
+阶段 handler 写完状态（`ingest/tasks.py` 的 `_update_stage_status`）后交给 core 的
+`update_stage_status` 收尾，本域的 `_NEXT_STAGE = {"collection": "parsing", "parsing": "storage",
+"config_parse": "config_storage"}` 作为映射传入（core 不认识链路）：
+`storage` / `config_storage` 成功即整条任务完成（写 `status=success` + `completed_at`）。
 
 - **阶段失败必须收尾 Task**：否则任务永远挂在「运行中」，前端只看到一个不动的进度，
   失败原因只留在 Stage 上。
 - **取消的语义**：`core.tasks.cancel` 里的 `revoke(terminate=True)` 只是尽力而为
-  （要求 worker 在线、broker 可达）。**真正保证链条停下的是 `advance_stage` 里的
+  （要求 worker 在线、broker 可达）。**真正保证链条停下的是 `core.tasks.advance_stage` 里的
   「`task.status == "cancelled"` 就不再推进」**——即使撤不掉正在跑的那一次，
   它也会在下一个阶段边界停住。它同时避免 storage 完成后把 cancelled 改回 success。
 - **直写 Stage 不会推进**：只有走 `_update_stage_status` 的阶段 handler 才触发联动；
-  管理命令 / 脚本要自己调 `advance_stage`，不要再挂 `post_save` 接收器。
+  管理命令 / 脚本要自己调 `core.tasks.advance_stage`，不要再挂 `post_save` 接收器。
 
 ## DeviceConfig 的处理入口
 

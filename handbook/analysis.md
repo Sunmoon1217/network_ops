@@ -97,7 +97,9 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 ## 三、访问流链路
 
 ```
-celery worker（analysis.rebuild_access_flows，队列 access_flow，多进程并行）
+configs.trigger（配置保存，事务提交后建 core.Task：access_flow_rebuild）
+     │
+celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，多进程并行）
     展开一台设备的策略 ──XADD──> access_flow_stream
                                       │
 access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
@@ -130,6 +132,9 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
 
 ### 生产者侧（`tasks.py`）
 
+- 是 `core.Task` 的**单阶段任务**（类型 `access_flow_rebuild`）：每次配置保存建一条，
+  任务页能看到排队 / 运行 / 失败与原因；Task 成功只代表**已投递到 Stream**，入库仍由
+  consumer 完成，重试耗尽才把 Task 收尾为失败；
 - 只做展开与投递，**不写库**；路由到独立队列 `access_flow`；
 - 任务级 `acks_late` + `reject_on_worker_lost`：worker 崩溃/被杀时任务重回队列；
 - **背压**：`backlog() > ACCESS_FLOW_MAX_QUEUE` 就 `self.retry(countdown=2)` 让路——
@@ -158,16 +163,21 @@ Redis 不可达时 `backlog()` 返回 0（不背压）：真正的失败会在�
 **兼容旧 wire 格式**：升级前的消息是九元组（没有 action 一位），消费侧按 `allow` 兜底，
 否则 `key[9]` 直接 IndexError 崩掉 consumer；deny 混行由下一次 rebuild 的 `sync_device` 拆正。
 
-### 任务名与依赖方向
+### 任务名、任务类型与依赖方向
 
-任务名的**唯一定义处**是 `settings.ACCESS_FLOW_TASK`。ingest 侧的投递触点
-（`configs.trigger`）按这个名字 `send_task`，**不 import analysis**
-（依赖方向 `analysis → ingest` 单向）。三处（常量 / 装饰器 `name=` /
-`CELERY_TASK_ROUTES` 的 key）由 `tests/analysis/test_access_flow_task.py` 对账。
+执行任务名（`settings.ACCESS_FLOW_TASK`）与 core 任务类型名
+（`settings.ACCESS_FLOW_TASK_TYPE`）分开定义：
 
-**改名部署注意**：Redis 里未消费的旧名消息会 `Unknown task`——升级前停 worker、
-清空 `access_flow` 队列再滚动。2026-09 由 `ingest.rebuild_access_flows` 迁到
-`analysis.rebuild_access_flows` 时就是这套动作（队列名、stream 名、心跳键、命令名都没变）。
+- configs 侧（`configs.trigger`）**不 import analysis**，只按类型名调
+  `core.tasks.create_task(target_type="device", target_id=..., target_label=...)`，
+  任务页因此可查；
+- 类型由 `analysis/apps.py` 的 `ready()` 注册（`creatable=False`，不给用户手工建）；
+- 装饰器 `name=` / `CELERY_TASK_ROUTES` 的 key 由
+  `tests/analysis/test_access_flow_task.py` 与 `ACCESS_FLOW_TASK` 对账。
+
+**改名 / 改 payload 的部署注意**：Redis 里未消费的旧名消息会 `Unknown task`；旧参数
+（device_id）还可能被误当成 stage_id。升级前停 worker、清空 `access_flow` 队列再滚动
+（2026-09 由 `ingest.rebuild_access_flows` 迁到 analysis 时也是这套动作）。
 
 ### 队列与消费者部署
 
