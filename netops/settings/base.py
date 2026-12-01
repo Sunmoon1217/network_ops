@@ -79,9 +79,9 @@ ALLOWED_HOSTS = _env_list("DJANGO_ALLOWED_HOSTS", "*")
 # 正常拓扑留空；只有「浏览器看到的来源 ≠ 转给 Django 的 Host」时才需要声明（带 scheme，逗号分隔）。
 CSRF_TRUSTED_ORIGINS = _env_list("DJANGO_CSRF_TRUSTED_ORIGINS")
 
-# 数据库后端：postgresql（默认）/ mysql。连接参数统一 DB_*，镜像认的 POSTGRES_* / MYSQL_*
+# 数据库后端：mysql（默认）/ postgresql。连接参数统一 DB_*，镜像认的 POSTGRES_* / MYSQL_*
 # 由 envs/db.env 嵌套。MySQL 驱动的两阶段构建与宿主依赖见 handbook/settings.md。
-DB_ENGINE = os.environ.get("DB_ENGINE", "postgresql").strip().lower()
+DB_ENGINE = os.environ.get("DB_ENGINE", "mysql").strip().lower()
 
 _DB_BACKENDS = {
     "postgresql": "django.db.backends.postgresql",

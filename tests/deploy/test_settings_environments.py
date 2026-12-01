@@ -118,22 +118,22 @@ def test_unknown_django_env_rejected(monkeypatch):
 # 数据库后端：DB_ENGINE 只换 ENGINE 与默认端口，连接参数统一用 DB_*
 
 
-def test_db_engine_defaults_to_postgresql(monkeypatch):
-    """不设 DB_ENGINE → PostgreSQL，端口默认 5432，不带 MySQL 专属 OPTIONS。"""
+def test_db_engine_defaults_to_mysql(monkeypatch):
+    """不设 DB_ENGINE → MySQL，端口默认 3306，显式给 utf8mb4 字符集。"""
     m = _dispatch(monkeypatch)
-    db = m.DATABASES["default"]
-    assert db["ENGINE"] == "django.db.backends.postgresql"
-    assert db["PORT"] == 5432
-    assert "OPTIONS" not in db
-
-
-def test_db_engine_mysql_switches_backend_and_port(monkeypatch):
-    """DB_ENGINE=mysql → 换后端与默认端口；显式给 utf8mb4 字符集。"""
-    m = _dispatch(monkeypatch, DB_ENGINE="mysql")
     db = m.DATABASES["default"]
     assert db["ENGINE"] == "django.db.backends.mysql"
     assert db["PORT"] == 3306
     assert db["OPTIONS"] == {"charset": "utf8mb4"}
+
+
+def test_db_engine_postgresql_switches_backend_and_port(monkeypatch):
+    """DB_ENGINE=postgresql → 换后端与默认端口，不带 MySQL 专属 OPTIONS。"""
+    m = _dispatch(monkeypatch, DB_ENGINE="postgresql")
+    db = m.DATABASES["default"]
+    assert db["ENGINE"] == "django.db.backends.postgresql"
+    assert db["PORT"] == 5432
+    assert "OPTIONS" not in db
 
 
 def test_db_engine_mysql_keeps_explicit_port(monkeypatch):

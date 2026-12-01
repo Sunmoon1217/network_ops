@@ -1,6 +1,6 @@
 # 部署与容器化
 
-compose 起 **db（PostgreSQL/TimescaleDB 或 MySQL，由根 `.env` 的 `DB_SERVICE` 选）/ redis /
+compose 起 **db（MySQL 或 PostgreSQL/TimescaleDB，由根 `.env` 的 `DB_SERVICE` 选）/ redis /
 code-init（一次性）/ app / worker / consumer / beat / nginx**，
 nginx 是统一入口。本文档收「部署侧的硬要求与代价」；构建顺序、分层取舍、`uv sync` 参数、
 冒烟清单契约见 `entrypoint/README.md`。第三方软件的实测行为（compose 插值、挂载属主、容器里
@@ -227,16 +227,16 @@ healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。
 时应用凭据，换值不改库里已有密码——详见 `envs/secrets/README.md`）。密钥不入库（`.gitignore`）、
 不进构建上下文（`.dockerignore`）；redis 密码仍是环境变量（官方镜像没有 `*_FILE` 机制）。
 
-## MySQL 后端（可选部署形态）
+## MySQL 后端（默认部署形态）
 
-默认仍是 PostgreSQL（TimescaleDB 镜像）。换后端用 `./scripts/switch-db.sh mysql` 一次改两处，
-不用改 compose、也不用多带 `-f`：
+默认是 MySQL（官方 `mysql:8.0-oracle` 镜像，要求 8.0.17+）。换 PostgreSQL 用
+`./scripts/switch-db.sh postgresql` 一次改两处，不用改 compose、也不用多带 `-f`：
 
 ```dotenv
 # 根 .env
-DB_SERVICE=mysql          # postgresql（默认）/ mysql
+DB_SERVICE=postgresql      # mysql（默认）/ postgresql
 # envs/common.env（宿主直跑的兜底默认值，由脚本同步改写）
-DB_ENGINE=${DB_SERVICE:-mysql}
+DB_ENGINE=${DB_SERVICE:-postgresql}
 ```
 
 脚本同步改写 `.env` 的 `DB_SERVICE` 与 `envs/common.env` 里 `${DB_SERVICE:-默认值}` 的默认值，
@@ -260,7 +260,7 @@ DB_ENGINE=${DB_SERVICE:-mysql}
 db:
   extends:
     file: compose.db.yml
-    service: ${DB_SERVICE:-postgresql}
+    service: ${DB_SERVICE:-mysql}
 ```
 
 模板文件里只有 `postgresql` / `mysql` 两份**服务定义**，不是两个服务——最终模型里 `db` 只有一个，

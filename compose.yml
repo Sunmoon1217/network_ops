@@ -42,7 +42,7 @@ services:
   db:
     extends:
       file: compose.db.yml
-      service: ${DB_SERVICE:-postgresql}
+      service: ${DB_SERVICE:-mysql}
 
   redis:
     image: redis:8.8.0

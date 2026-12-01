@@ -34,7 +34,7 @@ usage() {
   ./scripts/switch-db.sh --check            # 只读自检：当前后端、.env 键、后端链路、内置库、连接地址
 
   --check 只报告问题、不改文件；有错误时退出码 1。
-后端取值: postgresql（默认）| mysql（CLI 也接受 pg/postgres/mariadb 别名）
+后端取值: mysql（默认）| postgresql（CLI 也接受 pg/postgres/mariadb 别名）
 EOF
 }
 
@@ -62,7 +62,7 @@ read_service() { read_key "$ENV_FILE" DB_SERVICE; }
 # 某后端用的内置库镜像（只用于展示）
 image_for() {
     case "$1" in
-        mysql) read_var DB_IMAGE_MYSQL mysql:8.4-oracle ;;
+        mysql) read_var DB_IMAGE_MYSQL mysql:8.0-oracle ;;
         postgresql) read_var DB_IMAGE_POSTGRES timescale/timescaledb:2.27.1-pg16 ;;
         *) printf '未知\n' ;;
     esac
@@ -245,8 +245,8 @@ check_chain() {
         || cfg_error "envs/common.env 的 DB_ENGINE 应为 ${expected}（宿主默认值跟随当前后端；运行 ./scripts/switch-db.sh ${target} 同步）"
     grep -qE "^  ${target}:[[:space:]]*$" "$ROOT/compose.db.yml" \
         || cfg_error "compose.db.yml 缺少 ${target} 模板"
-    grep -qF 'service: ${DB_SERVICE:-postgresql}' "$ROOT/compose.yml" \
-        || cfg_error "compose.yml 的 db 服务应写 service: \${DB_SERVICE:-postgresql}"
+    grep -qF 'service: ${DB_SERVICE:-mysql}' "$ROOT/compose.yml" \
+        || cfg_error "compose.yml 的 db 服务应写 service: \${DB_SERVICE:-mysql}"
 
     for other in container host db gunicorn celery; do
         if grep -qE '^[[:space:]]*DB_ENGINE=' "$ROOT/envs/$other.env" 2>/dev/null; then

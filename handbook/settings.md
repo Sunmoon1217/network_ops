@@ -79,7 +79,7 @@
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `DB_ENGINE` | `postgresql` | `postgresql` / `mysql`，其它值**拒绝启动**；MySQL 的默认端口因此变成 3306 |
+| `DB_ENGINE` | `mysql` | `mysql` / `postgresql`，其它值**拒绝启动**；MySQL 的默认端口是 3306（PG 5432） |
 | `DB_NAME` | `netops` | 库名 |
 | `DB_USER` / `DB_USER_FILE` | `netops` | 走凭据链 |
 | `DB_PASSWORD` / `DB_PASSWORD_FILE` | `netops_password` | 走凭据链；prod 必须给出其一 |

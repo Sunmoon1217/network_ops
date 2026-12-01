@@ -54,7 +54,7 @@ network_ops/
 ├── typings/         # 第三方库存根（zabbix_utils 等；pyrefly 的 site-packages-path）
 ├── data/            # 运行期数据（不入库）：config_repo、configs（Excel 源）、run/logs
 ├── dockerfile*      # .base（系统依赖）/ .venv（uv sync）/ .code（源码+静态成品）/ 传统 dockerfile（备选）
-├── compose.yml      # db(TimescaleDB) / redis / code-init / app / worker / consumer / beat / nginx
+├── compose.yml      # db(MySQL，可切 PostgreSQL) / redis / code-init / app / worker / consumer / beat / nginx
 └── pyproject.toml   # 依赖、pytest、ruff、pyrefly 配置
 ```
 
