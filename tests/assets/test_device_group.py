@@ -84,10 +84,13 @@ def test_backup_config_query_redirects_to_master(api_client):
 @pytest.mark.django_db
 def test_backup_device_config_is_not_parsed(caplog):
     """备机的 DeviceConfig 不触发解析（config_json 保持为空）"""
+    from ingest.pipeline import ingest_device_config
+
     master, backup = _device("dg-skip-m"), _device("dg-skip-b")
     _stack_group("stack-skip", master, backup)
 
     config = DeviceConfig.objects.create(device=backup, git_commit_hash="b" * 40)
+    ingest_device_config(config)
     config.refresh_from_db()
 
     assert not config.config_json

@@ -1,6 +1,6 @@
 """配置入库链路的回归测试。
 
-覆盖「DeviceConfig 保存 → 信号 → 解析 → Saver 写库」这条链上查出过的缺陷：
+覆盖「DeviceConfig 入库 → 解析 → Saver 写库」这条链上查出过的缺陷：
 
 - 4 个老 Saver 在"只解析出 1 条"（TTP 单条命中返回 dict）时不应崩溃
 - ``get_savers_for_config`` 必须把命中同一 Saver 的多个 key 一起返回
@@ -20,6 +20,7 @@ from configs.savers.lb import LBSnatSaver
 from configs.savers.registry import get_savers_for_config
 from configs.savers.routing import VrfSaver
 from core.repo import get_config
+from ingest.pipeline import ingest_device_config
 
 # ---------- 单条命中（dict）不应崩溃 ----------
 
@@ -102,7 +103,7 @@ def test_reimport_same_commit_keeps_config_json():
 
 
 @pytest.mark.django_db
-def test_signal_parses_then_dispatches_to_savers(monkeypatch):
+def test_ingest_parses_then_dispatches_to_savers(monkeypatch):
     """整条链：config_json 为空 → 读 Git → 解析 → 写回 → 分发给 Saver
 
     用 monkeypatch 替换 get_config，避免测试依赖真实的 Git 仓库内容。
@@ -115,6 +116,7 @@ def test_signal_parses_then_dispatches_to_savers(monkeypatch):
     device = Device.objects.create(hostname="_t_e2e_sw", device_type="switch", device_model=model)
 
     config = DeviceConfig.objects.create(device=device, git_commit_hash="e2e0001", config_json={})
+    ingest_device_config(config)
     config.refresh_from_db()
 
     # 解析结果写回了 config_json
@@ -124,8 +126,8 @@ def test_signal_parses_then_dispatches_to_savers(monkeypatch):
 
 
 @pytest.mark.django_db
-def test_signal_is_idempotent_on_reimport(monkeypatch):
-    """同一 commit 再次导入（created=False）不重复写入"""
+def test_ingest_is_idempotent_on_reimport(monkeypatch):
+    """同一份快照重复解析入库不重复写入（Saver upsert 幂等）"""
     raw = "sysname E2E\nvlan 10\n"
     monkeypatch.setattr("core.repo.get_config", lambda hostname, commit=None: raw)
 
@@ -133,8 +135,9 @@ def test_signal_is_idempotent_on_reimport(monkeypatch):
     model = DeviceModel.objects.create(name="S5560X", vendor=vendor)
     device = Device.objects.create(hostname="_t_e2e_idem", device_type="switch", device_model=model)
 
-    DeviceConfig.objects.create(device=device, git_commit_hash="e2e0002", config_json={})
+    config = DeviceConfig.objects.create(device=device, git_commit_hash="e2e0002", config_json={})
+    ingest_device_config(config)
     assert Vlan.objects.filter(device=device).count() == 1
 
-    DeviceConfig.objects.get_or_create(device=device, git_commit_hash="e2e0002", defaults={"config_json": {}})
+    ingest_device_config(config)
     assert Vlan.objects.filter(device=device).count() == 1
