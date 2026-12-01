@@ -14,6 +14,7 @@ dependencies = [
     "aliyun-python-sdk-vpc>=3.0.48",
     "celery[redis]>=5.6.3",
     "django>=5.2,<6.0",
+    "django-celery-beat>=2.8.1",
     "django-filter>=26.1",
     "djangorestframework>=3.18.0",
     "dnspython>=2.8.0",

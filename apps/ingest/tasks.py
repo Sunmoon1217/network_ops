@@ -256,7 +256,7 @@ def _deliver(payload):
     return {"__redis_key__": key}
 
 
-@shared_task(name="ingest.collect_dashboard")
+@shared_task(name=settings.DASHBOARD_COLLECT_TASK)
 def collect_dashboard(source):
     """采集一个数据源 → 按任务名投递给 analysis 的写库任务；**正常不写业务库**。
 
@@ -356,7 +356,7 @@ def _record_link_cache_failure(error: str) -> None:
         logger.exception("链路缓存失败任务记录失败")
 
 
-@shared_task(name="ingest.refresh_link_cache")
+@shared_task(name=settings.DASHBOARD_LINK_CACHE_TASK)
 def refresh_link_cache_task():
     """大屏链路带宽：Zabbix 直取 → Redis（不落库）。
 
