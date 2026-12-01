@@ -1,7 +1,7 @@
 /** 文档转换与 Dify 知识库推送（/api/docs/documents/，后端 docs 应用） */
 
-/** 推送状态：converted=已转换待推送 / pushed=已推送 / push_failed=推送失败（可重推） */
-export type DocPushStatus = 'converted' | 'pushed' | 'push_failed'
+/** 状态：converting=转换中 / convert_failed=转换失败 / converted=已转换待推送 / pushing=推送中 / pushed=已推送 / push_failed=推送失败（可重推） */
+export type DocPushStatus = 'converting' | 'convert_failed' | 'converted' | 'pushing' | 'pushed' | 'push_failed'
 
 /** 文档列表条目（不含转换产物） */
 export interface DocSummary {

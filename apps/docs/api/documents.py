@@ -1,26 +1,27 @@
 """文档转换与 Dify 推送接口：上传转换 → 编辑/重转（落版本快照）→ 推送（create 或原地 update）。
 
-接口清单见 handbook/api.md 的 docs 段；三步管道、pdf 的特殊性与推送失败的处理见
-handbook/docs-domain.md
+转换与推送都在 Celery 任务里跑（``docs.tasks``），接口只在事务提交后投递并立即返回
+当前状态（converting / pushing），前端轮询详情拿最终结果。三步管道、pdf 的特殊性与
+推送失败的处理见 handbook/docs-domain.md
 """
 
-from pathlib import Path
+import logging
 from urllib.parse import quote
 
 from django.db import IntegrityError, transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
-from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from docs import dify
-from docs.convert import MAX_TEXT_BYTES, SOURCE_FORMATS, ConversionResult, ConvertError, convert, render_preview
+from docs import tasks as docs_tasks
+from docs.convert import MAX_TEXT_BYTES, SOURCE_FORMATS, ConvertError, render_preview
 from docs.models import Document, DocumentRevision
+from docs.service import apply_revision, pack_attachments
 
-_PUSH_CONTENT_TYPES = {"md": "text/markdown", "html": "text/html", "pdf": "application/pdf"}
-
+logger = logging.getLogger(__name__)
 
 # 序列化（响应形状的唯一来源；后端字段将来与前端 types 对账）
 
@@ -77,57 +78,34 @@ def _read_upload(f) -> bytes:
     return f.read()
 
 
-def _push_name(doc: Document) -> str:
-    """推送用文件名：产物是 md/html 时换成产物扩展名，pdf 直传用原名。"""
-    if doc.target_format == "pdf":
-        return doc.name
-    stem = Path(doc.name).stem or doc.name
-    return f"{stem}.{doc.target_format}"
-
-
-def _push_payload(doc: Document) -> tuple[str, bytes, str]:
-    """推送内容：pdf 直传源文件，其余推转换产物。返回 (文件名, 字节, content_type)。"""
-    if doc.target_format == "pdf":
-        return doc.name, bytes(doc.source_file), _PUSH_CONTENT_TYPES["pdf"]
-    return _push_name(doc), doc.converted.encode("utf-8"), _PUSH_CONTENT_TYPES[doc.target_format]
-
-
-def _apply_revision(
-    doc: Document, note: str, user, *, edited: bool, converted: str | None = None, target_format: str | None = None, has_images: bool | None = None
-) -> DocumentRevision:
-    """落一份新版本快照并推进文档状态（回滚也走这里，历史不被改写）。
-
-    产物变更后：已推送文档标 ``pending_sync``（等手动重推 update）；``edited``
-    只反映本次动作（人工编辑 / 恢复到人工版本 = True，转换产出 = False）。
-    """
-    with transaction.atomic():
-        if converted is not None:
-            doc.converted = converted
-        if target_format is not None:
-            doc.target_format = target_format
-        if has_images is not None:
-            doc.has_images = has_images
-        doc.edited = edited
-        if doc.status == Document.STATUS_PUSHED:
-            doc.pending_sync = True
-        doc.latest_revision += 1
-        doc.updated_by = user
-        doc.save()
-        rev = DocumentRevision.objects.create(
-            document=doc,
-            revision=doc.latest_revision,
-            note=note[:200],
-            converted=doc.converted,
-            target_format=doc.target_format,
-            has_images=doc.has_images,
-            edited=edited,
-            created_by=user,
-        )
-    return rev
-
-
 def _note(request) -> str:
     return str(request.data.get("note") or "").strip()[:200]
+
+
+def _enqueue_conversion(doc: Document, user_id: int, note: str) -> None:
+    """事务提交后投递转换任务；投递失败置 ``convert_failed``（可重新转换重试）。"""
+
+    def _submit() -> None:
+        try:
+            docs_tasks.convert_document.delay(doc.pk, user_id, note)
+        except Exception as e:
+            logger.exception("投递文档转换任务失败: document=%s", doc.pk)
+            Document.objects.filter(pk=doc.pk, status=Document.STATUS_CONVERTING).update(status=Document.STATUS_CONVERT_FAILED, error=f"任务投递失败：{e}"[:2000])
+
+    transaction.on_commit(_submit)
+
+
+def _enqueue_push(doc: Document, user_id: int, is_update: bool, prev_status: str, prev_pending: bool) -> None:
+    """事务提交后投递推送任务；投递失败恢复原状态，避免卡在 pushing 无法重试。"""
+
+    def _submit() -> None:
+        try:
+            docs_tasks.push_document.delay(doc.pk, user_id, is_update)
+        except Exception as e:
+            logger.exception("投递文档推送任务失败: document=%s", doc.pk)
+            Document.objects.filter(pk=doc.pk, status=Document.STATUS_PUSHING).update(status=prev_status, pending_sync=prev_pending, error=f"任务投递失败：{e}"[:2000])
+
+    transaction.on_commit(_submit)
 
 
 # 上传 / 列表 / 详情 / 编辑 / 下载 / 删除
@@ -151,7 +129,6 @@ def document_list(request):
         attachments = {}
         for att in request.FILES.getlist("attachments"):
             attachments[str(att.name).lower()] = _read_upload(att)
-        result: ConversionResult = convert(str(f.name), content, attachments)
     except ConvertError as e:
         return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -159,24 +136,17 @@ def document_list(request):
         doc = Document.objects.create(
             name=str(f.name)[:255],
             source_format=fmt,
-            target_format=result.target_format,
+            target_format="",
             source_file=content,
-            converted=result.text,
-            has_images=result.has_images,
-            latest_revision=1,
+            converted="",
+            has_images=False,
+            status=Document.STATUS_CONVERTING,
+            pending_attachments=pack_attachments(attachments),
+            latest_revision=0,
             created_by=request.user,
             updated_by=request.user,
         )
-        DocumentRevision.objects.create(
-            document=doc,
-            revision=1,
-            note="初始转换",
-            converted=result.text,
-            target_format=result.target_format,
-            has_images=result.has_images,
-            edited=False,
-            created_by=request.user,
-        )
+        _enqueue_conversion(doc, request.user.id, "初始转换")
     return Response(_detail(doc), status=status.HTTP_201_CREATED)
 
 
@@ -190,13 +160,21 @@ def document_detail(request, pk):
     if request.method == "GET":
         return Response(_detail(doc))
 
+    if doc.status in (Document.STATUS_CONVERTING, Document.STATUS_PUSHING):
+        return Response({"detail": "文档正在转换或推送，请稍后再试"}, status=status.HTTP_409_CONFLICT)
+    if not doc.target_format:
+        return Response({"detail": "文档尚未成功转换，请重新转换"}, status=status.HTTP_400_BAD_REQUEST)
     if doc.target_format == "pdf":
         return Response({"detail": "pdf 直传没有转换产物可编辑，请用重新转换替换源文件"}, status=status.HTTP_400_BAD_REQUEST)
     converted = request.data.get("converted")
     if not isinstance(converted, str):
         return Response({"detail": "converted 必须是字符串"}, status=status.HTTP_400_BAD_REQUEST)
     try:
-        rev = _apply_revision(doc, _note(request) or "编辑产物", request.user, edited=True, converted=converted)
+        rev = apply_revision(doc, _note(request) or "编辑产物", request.user, edited=True, converted=converted)
+        if doc.status == Document.STATUS_CONVERT_FAILED:
+            # 上次转换失败后人工修正了旧产物：回到待推送
+            doc.status = Document.STATUS_CONVERTED
+            doc.save(update_fields=["status", "updated_at"])
     except IntegrityError:
         return Response({"detail": "保存冲突：其他会话刚保存过，请刷新后重试"}, status=status.HTTP_409_CONFLICT)
     return Response({**_detail(doc), "revision": rev.revision}, status=status.HTTP_201_CREATED)
@@ -225,11 +203,13 @@ def document_download(request, pk):
 
 @api_view(["POST"])
 def document_reconvert(request, pk):
-    """替换源文件并重新转换（产物落新版本；已推送文档标记待同步）。
+    """替换源文件并重新转换（异步任务；产物落新版本，已推送文档完成后标记待同步）。
 
     人工编辑过的产物会被新转换覆盖——但旧产物还在版本历史里，可回滚。
     """
     doc = get_object_or_404(Document, pk=pk)
+    if doc.status in (Document.STATUS_CONVERTING, Document.STATUS_PUSHING):
+        return Response({"detail": "文档正在转换或推送，请稍后再试"}, status=status.HTTP_409_CONFLICT)
     f = request.FILES.get("file")
     if not f:
         return Response({"detail": "请上传文件（file 字段）"}, status=status.HTTP_400_BAD_REQUEST)
@@ -242,23 +222,21 @@ def document_reconvert(request, pk):
         attachments = {}
         for att in request.FILES.getlist("attachments"):
             attachments[str(att.name).lower()] = _read_upload(att)
-        result: ConversionResult = convert(str(f.name), content, attachments)
     except ConvertError as e:
         return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-    try:
-        with transaction.atomic():
-            doc.name = str(f.name)[:255]
-            doc.source_format = fmt
-            doc.source_file = content
-            doc.converted = result.text
-            doc.target_format = result.target_format
-            doc.has_images = result.has_images
-            doc.save()
-            rev = _apply_revision(doc, _note(request) or "重新转换", request.user, edited=False)
-    except IntegrityError:
-        return Response({"detail": "保存冲突：其他会话刚保存过，请刷新后重试"}, status=status.HTTP_409_CONFLICT)
-    return Response({**_detail(doc), "revision": rev.revision}, status=status.HTTP_201_CREATED)
+    note = _note(request) or "重新转换"
+    with transaction.atomic():
+        doc.name = str(f.name)[:255]
+        doc.source_format = fmt
+        doc.pending_source_file = content
+        doc.pending_attachments = pack_attachments(attachments)
+        doc.status = Document.STATUS_CONVERTING
+        doc.error = ""
+        doc.updated_by = request.user
+        doc.save(update_fields=["name", "source_format", "pending_source_file", "pending_attachments", "status", "error", "updated_by", "updated_at"])
+        _enqueue_conversion(doc, request.user.id, note)
+    return Response(_detail(doc), status=status.HTTP_202_ACCEPTED)
 
 
 # 版本历史
@@ -283,9 +261,11 @@ def revision_detail(request, pk, revision):
 def revision_restore(request, pk, revision):
     """回滚到指定版本（以一次新版本落地，历史不被改写；已推送文档标记待同步）。"""
     doc = get_object_or_404(Document, pk=pk)
+    if doc.status in (Document.STATUS_CONVERTING, Document.STATUS_PUSHING):
+        return Response({"detail": "文档正在转换或推送，请稍后再试"}, status=status.HTTP_409_CONFLICT)
     target = get_object_or_404(DocumentRevision, document=doc, revision=revision)
     try:
-        rev = _apply_revision(
+        rev = apply_revision(
             doc,
             _note(request) or f"恢复到版本 {target.revision}",
             request.user,
@@ -294,6 +274,9 @@ def revision_restore(request, pk, revision):
             target_format=target.target_format,
             has_images=target.has_images,
         )
+        if doc.status == Document.STATUS_CONVERT_FAILED:
+            doc.status = Document.STATUS_CONVERTED
+            doc.save(update_fields=["status", "updated_at"])
     except IntegrityError:
         return Response({"detail": "保存冲突：其他会话刚保存过，请刷新后重试"}, status=status.HTTP_409_CONFLICT)
     return Response({**_detail(doc), "revision": rev.revision}, status=status.HTTP_201_CREATED)
@@ -304,53 +287,29 @@ def revision_restore(request, pk, revision):
 
 @api_view(["POST"])
 def document_push(request, pk):
-    """推送 Dify 知识库：未推送 create；已推送且 pending_sync 时 **update 原地更新**。
+    """投递 Dify 推送任务：未推送 create；已推送且 pending_sync 时 **update 原地更新**。
 
-    已推送且无待同步修改返回 409（幂等保护）；更新失败保持 pending_sync 可重试。
+    接口只做校验与置 ``pushing``（幂等保护 409），最终状态由 ``docs.push_document``
+    写回（pushed / push_failed；更新失败保持 pending_sync 可重试）。
     """
     doc = get_object_or_404(Document, pk=pk)
+    if doc.status in (Document.STATUS_CONVERTING, Document.STATUS_CONVERT_FAILED):
+        return Response({"detail": "文档尚未转换完成，无法推送"}, status=status.HTTP_409_CONFLICT)
+    if doc.status == Document.STATUS_PUSHING:
+        return Response({"detail": "文档正在推送中"}, status=status.HTTP_409_CONFLICT)
     if doc.status == Document.STATUS_PUSHED and not doc.pending_sync:
         return Response({"detail": "文档已推送且无待同步修改"}, status=status.HTTP_409_CONFLICT)
     if not dify.is_configured():
         return Response({"detail": "Dify 未配置（DIFY_API_BASE_URL / DIFY_API_KEY / DIFY_DATASET_ID）"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
     is_update = doc.status == Document.STATUS_PUSHED
-    filename, content, content_type = _push_payload(doc)
-    try:
-        if is_update:
-            if doc.target_format == "pdf":
-                body = dify.update_document_by_file(doc.dify_document_id, filename, content, content_type)
-            else:
-                body = dify.update_document_by_text(doc.dify_document_id, filename, content.decode("utf-8"))
-        elif doc.target_format == "pdf":
-            body = dify.create_document_by_file(filename, content, content_type)
-        else:
-            body = dify.create_document_by_text(filename, content.decode("utf-8"))
-    except dify.DifyError as e:
-        if is_update:
-            # 知识库里仍是旧版（文档还在），只记错误、保持待同步等重试
-            doc.error = str(e)[:2000]
-            doc.updated_by = request.user
-            doc.save(update_fields=["error", "updated_by", "updated_at"])
-            return Response({"detail": f"更新 Dify 失败：{e}"}, status=status.HTTP_502_BAD_GATEWAY)
-        doc.status = Document.STATUS_PUSH_FAILED
-        doc.error = str(e)[:2000]
-        doc.updated_by = request.user
-        doc.save(update_fields=["status", "error", "updated_by", "updated_at"])
-        return Response({"detail": f"推送 Dify 失败：{e}"}, status=status.HTTP_502_BAD_GATEWAY)
-
-    created = body.get("document") or {}
-    with transaction.atomic():
-        doc.status = Document.STATUS_PUSHED
-        doc.error = ""
-        doc.pending_sync = False
-        doc.dify_document_id = str(created.get("id") or doc.dify_document_id or "")[:64]
-        doc.dify_batch = str(body.get("batch") or "")[:64]
-        doc.dify_indexing_status = str(created.get("indexing_status") or "")[:32]
-        doc.pushed_at = timezone.now()
-        doc.updated_by = request.user
-        doc.save()
-    return Response(_detail(doc))
+    prev_status, prev_pending = doc.status, doc.pending_sync
+    doc.status = Document.STATUS_PUSHING
+    doc.error = ""
+    doc.updated_by = request.user
+    doc.save(update_fields=["status", "error", "updated_by", "updated_at"])
+    _enqueue_push(doc, request.user.id, is_update, prev_status, prev_pending)
+    return Response(_detail(doc), status=status.HTTP_202_ACCEPTED)
 
 
 @api_view(["GET"])

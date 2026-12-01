@@ -20,11 +20,12 @@ import PageLayout from '@/components/PageLayout.vue'
 import DataTable from '@/components/DataTable.vue'
 import DataColumn from '@/components/DataColumn.vue'
 import { TABLE_KEYS } from '@/constants/tableKeys'
-import type { DocDetail, DocRevision, DocSummary } from '@/types'
+import type { DocDetail, DocPushStatus, DocRevision, DocSummary } from '@/types'
 
 // ---------------------------------------------------------------------------
 // 知识库（文档转换 + Dify 推送）：上传转换 → 查看/编辑产物/替换源文件重转 →
 // 手动推送（已推送文档改完走 update 原地更新）；版本快照可查看/回滚。
+// 转换与推送是后端 Celery 异步任务：接口返回 converting / pushing，这里轮询详情。
 // ---------------------------------------------------------------------------
 
 const rows = ref<DocSummary[]>([])
@@ -39,6 +40,20 @@ const load = async () => {
   } finally {
     loading.value = false
   }
+}
+
+/** 任务是否在跑（转换中 / 推送中）：期间禁用查看、编辑、重转、推送 */
+const isBusy = (status: DocPushStatus) => status === 'converting' || status === 'pushing'
+
+/** 轮询详情直到任务结束（1s 间隔，60s 上限；超时返回最后一次详情） */
+const waitDocument = async (id: number, done: (d: DocDetail) => boolean): Promise<DocDetail> => {
+  const deadline = Date.now() + 60000
+  let detail = (await getDocument(id)).data
+  while (!done(detail) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 1000))
+    detail = (await getDocument(id)).data
+  }
+  return detail
 }
 
 /** 通用 Blob 下载（与导入模板下载同款写法） */
@@ -75,11 +90,14 @@ const onUpload = async () => {
   if (!uploadMain.value || uploading.value) return
   uploading.value = true
   try {
-    const detail = (await uploadDocument(uploadMain.value, uploadAtts.value)).data
-    ElMessage.success(`已转换「${detail.name}」为 ${detail.target_format}`)
+    const created = (await uploadDocument(uploadMain.value, uploadAtts.value)).data
     uploadOpen.value = false
     uploadMain.value = null
     uploadAtts.value = []
+    await load()
+    const detail = await waitDocument(created.id, (d) => d.status !== 'converting')
+    if (detail.status === 'convert_failed') ElMessage.error(`「${detail.name}」转换失败：${detail.error || '未知错误'}`)
+    else ElMessage.success(`已转换「${detail.name}」为 ${detail.target_format}`)
     await load()
   } catch (e) {
     errDetail(e, '上传转换失败')
@@ -180,9 +198,12 @@ const onReconvert = async () => {
   if (!current.value || !reconvertFile.value || reconverting.value) return
   reconverting.value = true
   try {
-    const result = (await reconvertDocument(current.value.id, reconvertFile.value, reconvertAtts.value, reconvertNote.value)).data
-    ElMessage.success(`已重新转换为版本 v${result.revision}${result.pending_sync ? '，待同步到知识库' : ''}`)
+    const created = (await reconvertDocument(current.value.id, reconvertFile.value, reconvertAtts.value, reconvertNote.value)).data
     reconvertOpen.value = false
+    await load()
+    const detail = await waitDocument(created.id, (d) => d.status !== 'converting')
+    if (detail.status === 'convert_failed') ElMessage.error(`重新转换失败：${detail.error || '未知错误'}`)
+    else ElMessage.success(`已重新转换为版本 v${detail.latest_revision}${detail.pending_sync ? '，待同步到知识库' : ''}`)
     await load()
   } catch (e) {
     errDetail(e, '重新转换失败')
@@ -252,7 +273,10 @@ const onPush = async (id: number, name: string, wasPushed: boolean) => {
   pushing.value = id
   try {
     await pushDocument(id)
-    ElMessage.success(wasPushed ? `已更新知识库「${name}」` : `已推送「${name}」到知识库`)
+    const detail = await waitDocument(id, (d) => d.status !== 'pushing')
+    if (detail.status === 'push_failed') ElMessage.error(`推送「${name}」失败：${detail.error || '未知错误'}`)
+    else if (detail.error) ElMessage.error(`更新知识库「${name}」失败：${detail.error}`)
+    else ElMessage.success(wasPushed ? `已更新知识库「${name}」` : `已推送「${name}」到知识库`)
     await load()
   } catch (e) {
     errDetail(e, '推送失败')
@@ -314,14 +338,17 @@ onMounted(load)
         <template #default="{ row }">
           <el-tag size="small" type="info">{{ row.source_format }}</el-tag>
           <span style="margin: 0 4px">→</span>
-          <el-tag size="small">{{ row.target_format }}</el-tag>
+          <el-tag size="small">{{ row.target_format || '—' }}</el-tag>
           <el-tag v-if="row.has_images" size="small" type="warning" style="margin-left: 4px">含图</el-tag>
         </template>
       </DataColumn>
       <DataColumn label="状态" :min-width="120">
         <template #default="{ row }">
-          <el-tag v-if="row.status === 'pushed'" size="small" type="success">已推送</el-tag>
-          <el-tag v-else-if="row.status === 'push_failed'" size="small" type="danger">推送失败</el-tag>
+          <el-tag v-if="row.status === 'converting'" size="small" type="info">转换中</el-tag>
+          <el-tag v-else-if="row.status === 'convert_failed'" size="small" type="danger" :title="row.error">转换失败</el-tag>
+          <el-tag v-else-if="row.status === 'pushing'" size="small" type="warning">推送中</el-tag>
+          <el-tag v-else-if="row.status === 'pushed'" size="small" type="success">已推送</el-tag>
+          <el-tag v-else-if="row.status === 'push_failed'" size="small" type="danger" :title="row.error">推送失败</el-tag>
           <el-tag v-else size="small" type="info">待推送</el-tag>
           <el-tag v-if="row.pending_sync" size="small" type="warning" style="margin-left: 4px">待同步</el-tag>
         </template>
@@ -341,14 +368,20 @@ onMounted(load)
       </DataColumn>
       <DataColumn label="操作" :width="300" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openView(row.id)">查看</el-button>
-          <el-button v-if="row.target_format !== 'pdf'" link type="primary" @click="openEdit(row.id)">编辑</el-button>
-          <el-button link type="primary" @click="openReconvert(row.id)">重转</el-button>
+          <el-button link type="primary" :disabled="isBusy(row.status) || !row.target_format" @click="openView(row.id)">查看</el-button>
+          <el-button v-if="row.target_format !== 'pdf'" link type="primary" :disabled="isBusy(row.status) || !row.target_format" @click="openEdit(row.id)">编辑</el-button>
+          <el-button link type="primary" :disabled="isBusy(row.status)" @click="openReconvert(row.id)">重转</el-button>
           <el-button link type="primary" @click="openHistory(row.id)">历史</el-button>
-          <el-button v-if="row.status !== 'pushed' || row.pending_sync" link type="success" :loading="pushing === row.id" @click="onPush(row.id, row.name, row.status === 'pushed')">
+          <el-button
+            v-if="row.status === 'converted' || row.status === 'push_failed' || (row.status === 'pushed' && row.pending_sync)"
+            link
+            type="success"
+            :loading="pushing === row.id"
+            @click="onPush(row.id, row.name, row.status === 'pushed')"
+          >
             {{ row.status === 'pushed' ? '同步' : '推送' }}
           </el-button>
-          <el-button v-else link type="info" @click="onSyncStatus(row.id)">状态</el-button>
+          <el-button v-else-if="row.status === 'pushed'" link type="info" @click="onSyncStatus(row.id)">状态</el-button>
           <el-button link type="primary" @click="onDownload(row.id, row.name)">下载</el-button>
           <el-button link type="danger" @click="onDelete(row.id, row.name)">删除</el-button>
         </template>

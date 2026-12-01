@@ -5,7 +5,7 @@ import type { DocDetail, DocPreview, DocRevision, DocRevisionDetail, DocSaveResu
 // 文档转换与 Dify 知识库推送（/api/docs/documents/）——上传/编辑/重转/推送/回滚/删除是写操作（需操作员），其余只读
 export const getDocuments = () => api.get<{ results: DocSummary[] }>('/api/docs/documents/')
 
-// 上传转换：file 主文档 + attachments 图片附件（md/html 引用的本地图片随附）；转换失败 400 不落记录
+// 上传转换（异步）：立即返回 converting，前端轮询 getDocument 到 converted / convert_failed
 export const uploadDocument = (file: File, attachments?: File[]) => {
   const formData = new FormData()
   formData.append('file', file)
@@ -22,13 +22,13 @@ export const getDocument = (id: number) => api.get<DocDetail>(`/api/docs/documen
 export const updateDocument = (id: number, converted: string, note?: string) =>
   api.put<DocSaveResult>(`/api/docs/documents/${id}/`, { converted, note })
 
-// 替换源文件重新转换（人工修改的产物会被覆盖，旧产物仍在版本历史里可回滚）
+// 替换源文件重新转换（异步）：立即返回 converting，前端轮询到 converted / convert_failed
 export const reconvertDocument = (id: number, file: File, attachments?: File[], note?: string) => {
   const formData = new FormData()
   formData.append('file', file)
   attachments?.forEach((a) => formData.append('attachments', a))
   if (note) formData.append('note', note)
-  return api.post<DocSaveResult>(`/api/docs/documents/${id}/reconvert/`, formData, {
+  return api.post<DocDetail>(`/api/docs/documents/${id}/reconvert/`, formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: 60000,
   })
@@ -43,7 +43,7 @@ export const previewDocument = (id: number) => api.get<DocPreview>(`/api/docs/do
 export const downloadDocument = (id: number) =>
   api.get(`/api/docs/documents/${id}/download/`, { responseType: 'blob', timeout: 30000 })
 
-// 推送 Dify：未推送 create；已推送且待同步时 update 原地更新（不产生重复文档）
+// 推送 Dify（异步）：立即返回 pushing，前端轮询到 pushed / push_failed（更新失败保持 pushed + pending_sync）
 export const pushDocument = (id: number) => api.post<DocDetail>(`/api/docs/documents/${id}/push/`)
 
 // 从 Dify 同步索引进度（waiting / indexing / completed / error）

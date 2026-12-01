@@ -182,13 +182,15 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
 - **应用注册**：`core.apps.CoreConfig`、`ingest.apps.OperatorConfig`（label 仍是 `operator`）、
   `assets.apps.AssetsConfig`、`analysis.apps.AnalysisConfig`、
   `docs.apps.DocsConfig`；另加 `drf_spectacular` / `drf_spectacular_sidecar`。
-- **五条 Celery 链**：① 阶段式工作流（`/api/core/tasks/` 唯一入口，采集→解析→存储由 `Stage` 回写推进）；
+- **六条 Celery 链**：① 阶段式工作流（`/api/core/tasks/` 唯一入口，采集→解析→存储由 `Stage` 回写推进）；
   ② 批量导入配置（每份配置建一条 `core.Task`，单阶段 `config_pipeline` 复用 pipeline）；③ 访问流重建
   （`ACCESS_FLOW_TASK` 投独立队列 → 单写者 consumer）；④ 大屏落库（beat 投
   `ingest.collect_dashboard` → `DASHBOARD_WRITE_TASK` → `analysis.write_dashboard` 唯一写库）；
   ⑤ 大屏链路缓存（beat 投 `ingest.refresh_link_cache` → Zabbix `history.get` → Redis
-  `dashboard:link:series`，**不落库**）。broker/backend 都是 Redis，**必须有 worker 消费**；大屏
-  三链周期都在 `CELERY_BEAT_SCHEDULE`，仓库外不要再挂调度器。细节：handbook/ingest.md、analysis.md。
+  `dashboard:link:series`，**不落库**）；⑥ 文档转换 / Dify 推送（`docs.convert_document` /
+  `docs.push_document`，领域内普通任务不接 core Task，进度用 `Document.status` 表达）。
+  broker/backend 都是 Redis，**必须有 worker 消费**；大屏三链周期都在 `CELERY_BEAT_SCHEDULE`，
+  仓库外不要再挂调度器。细节：handbook/ingest.md、analysis.md、docs-domain.md。
 - **采集器边界**：`ingest/collectors/` 只做「调外部接口 → 归一成可 JSON 序列化的 dict」
   （DTO 用 pydantic + `netops.schema.ExtraModel`），**不碰数据库、不 import `analysis`**；
   连接配置在 `settings.ZABBIX_CONFIG`（Token 优先于用户名密码）。

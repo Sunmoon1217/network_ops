@@ -72,9 +72,13 @@ class Document(models.Model):
 
     - ``source_file`` 存上传的原文件（留档与 pdf 直传用）；``converted`` 存转换
       产物文本（md / html；pdf 直传时为空）——都在库里，不依赖媒体卷；
-    - ``status``：``converted``（转换完成，待推送）/ ``pushed``（已推送）/
-      ``push_failed``（推送失败，可重试，``error`` 记原因）；
-      转换失败不落记录、直接在接口层返回 400；
+    - 转换与推送都在 Celery 任务里跑（``docs.tasks``），``status`` 表达进度：
+      ``converting``（转换中）/ ``convert_failed``（转换失败，``error`` 记原因，
+      可重新转换重试）/ ``converted``（转换完成，待推送）/ ``pushing``（推送中）/
+      ``pushed``（已推送）/ ``push_failed``（推送失败，可重试，``error`` 记原因）；
+    - ``pending_source_file`` / ``pending_attachments``：待转换的源文件与图片附件
+      （附件按 zip 打包），仅重转期间有值——转换成功后才覆盖 ``source_file``，
+      失败保留以便重试；上传首转时源文件直接写 ``source_file``；
     - ``dify_indexing_status`` 由 ``/status/`` 接口从 Dify 的 indexing-status
       同步（waiting / indexing / completed / error）；
     - ``edited``：产物被人工编辑过（区别于纯转换产出）；``pending_sync``：产物
@@ -82,11 +86,17 @@ class Document(models.Model):
       更新，不产生重复文档）。
     """
 
+    STATUS_CONVERTING = "converting"
+    STATUS_CONVERT_FAILED = "convert_failed"
     STATUS_CONVERTED = "converted"
+    STATUS_PUSHING = "pushing"
     STATUS_PUSHED = "pushed"
     STATUS_PUSH_FAILED = "push_failed"
     STATUS_CHOICES = [
+        (STATUS_CONVERTING, "转换中"),
+        (STATUS_CONVERT_FAILED, "转换失败"),
         (STATUS_CONVERTED, "已转换待推送"),
+        (STATUS_PUSHING, "推送中"),
         (STATUS_PUSHED, "已推送"),
         (STATUS_PUSH_FAILED, "推送失败"),
     ]
@@ -95,6 +105,8 @@ class Document(models.Model):
     source_format = models.CharField("源格式", max_length=16)  # txt/md/docx/html/pdf/xlsx/csv
     target_format = models.CharField("产物格式", max_length=8)  # md/html/pdf（pdf 直传）
     source_file = models.BinaryField("源文件")
+    pending_source_file = models.BinaryField("待转换源文件", blank=True, default=b"")
+    pending_attachments = models.BinaryField("待转换图片附件（zip）", blank=True, default=b"")
     converted = models.TextField("转换产物", blank=True, default="")
     has_images = models.BooleanField("含图片", default=False)
     status = models.CharField("状态", max_length=16, choices=STATUS_CHOICES, default=STATUS_CONVERTED)
