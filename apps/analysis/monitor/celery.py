@@ -13,6 +13,7 @@ from typing import Any, cast
 
 from celery.app.control import Inspect
 
+from analysis.monitor import task_clock
 from netops.celery import app as celery_app
 
 logger = getLogger(__name__)
@@ -75,8 +76,12 @@ def _make_inspector(timeout: float, limit: int | None = None) -> Inspect:
     return cast(Inspect, cast(Any, celery_app.control).inspect(timeout=timeout, limit=limit))
 
 
-def collect(inspector=None) -> dict:
+def collect(inspector=None, clock=None) -> dict:
     """采集一轮 Celery worker / 任务全貌（只读）；broker 无应答降级为 ok=False。
+
+    每个任务行会补上「提交 / 领取开始 / 完成」三个时间点（来自 ``task_clock`` 的
+    Celery 信号埋点），并额外返回 ``completed``（最近完成任务）。``clock`` 可注入，
+    测试用假实现避免连 Redis。
 
     为什么两段式 inspector（别改回一个）：kombu 的收包循环在**没有 limit** 时收满
     现有应答后还会把 timeout 等满才返回（它不知道还会有谁应答）——5 个方法各等
@@ -84,6 +89,7 @@ def collect(inspector=None) -> dict:
     「接口不可达」。所以先用 ping 问出 worker 数（这一步省不掉，只能等满一次），
     后续调用带 ``limit=len(ping)``：收满应答立即返回，不再空等。
     """
+    clock = clock if clock is not None else task_clock
     injected = inspector is not None
     inspector = inspector or _make_inspector(INSPECT_TIMEOUT)
     stats: dict = {
@@ -94,6 +100,7 @@ def collect(inspector=None) -> dict:
         "active": [],
         "reserved": [],
         "scheduled": [],
+        "completed": [],
     }
 
     def safe(fn, fallback=None):
@@ -133,4 +140,19 @@ def collect(inspector=None) -> dict:
             # scheduled 条目是 {eta, priority, request: {...}}，任务本体在 request 里
             request = entry.get("request") or entry
             stats["scheduled"].append(_task_brief(request, {"eta": entry.get("eta")}))
+
+    # 补齐三个时间点：inspect 只给执行中任务的 time_start，提交 / 完成时间靠信号埋点。
+    rows = [*stats["active"], *stats["reserved"], *stats["scheduled"]]
+    times = clock.read_many([row["id"] for row in rows])
+    for row in rows:
+        info = times.get(row["id"]) or {}
+        row["submitted"] = info.get("submitted")
+        if not row.get("started"):
+            row["started"] = info.get("started")
+        row["finished"] = info.get("finished")
+        if info.get("state"):
+            row["state"] = info["state"]
+        if not row.get("worker") and info.get("worker"):
+            row["worker"] = info["worker"]
+    stats["completed"] = clock.recent()
     return stats

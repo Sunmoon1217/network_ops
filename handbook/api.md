@@ -139,7 +139,7 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 | `/api/analysis/access-flows/` | 访问流（策略展开结果）**只读**列表，`?device=` / `?policy=` 走 GIN 包含过滤 |
 | `/api/analysis/queue-status/` | 队列积压巡检（只读）：celery 队列 / Stream lag / PEL / 消费者心跳 + 告警列表，Home 页卡片 30s 轮询 |
 | `/api/analysis/redis-status/` | Redis 服务状态（只读，INFO 口径）：内存/连接/命中率/键空间/运行时长，「任务中心 → 运行监控」页轮询 |
-| `/api/analysis/celery-status/` | Celery worker/任务（只读，inspect 口径）：worker 名单 / 执行中 / 排队 / 延迟，同页轮询 |
+| `/api/analysis/celery-status/` | Celery worker/任务（只读，inspect 口径）：worker 名单 / 执行中 / 排队 / 延迟 / 最近完成，每个任务带提交、领取开始、完成三个时间点（信号埋点，见 `analysis/monitor/task_clock.py`），同页轮询 |
 | `/api/analysis/inspection-devices/`、`/api/analysis/inspection-interfaces/` | 巡检日指标（只读）：`?date=` 缺省取最新一天，`?host=` 模糊；另有 `inspection-devices/summary/` 概览 |
 | `/api/analysis/inspection-runs/` | 巡检批次（只读）：每日一条，支持 `?date=`，含成功 / 失败与采集条数 |
 | `/api/analysis/inspection-config/` | 巡检全局配置（GET / PATCH）：巡检时间点、每天采集时段、最近投递日期 |

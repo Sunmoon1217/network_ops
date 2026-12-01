@@ -114,15 +114,21 @@ export interface CeleryWorkerInfo {
   status: string
 }
 
-/** Celery 任务行（active / reserved / scheduled 共用；started/eta 按段出现） */
+/** Celery 任务行（active / reserved / scheduled / completed 共用；时间点按段出现） */
 export interface CeleryTaskInfo {
   id: string
   name: string
   args: string
   kwargs: string
   worker: string
-  /** 开始执行时刻（epoch 秒，active 段） */
-  started?: number
+  /** 提交（投递）时刻（epoch 秒，来自 task_sent 埋点） */
+  submitted?: number | null
+  /** 领取/开始执行时刻（epoch 秒，active 段 inspect 优先，否则取 task_prerun 埋点） */
+  started?: number | null
+  /** 完成时刻（epoch 秒，completed 段或 task_postrun 埋点） */
+  finished?: number | null
+  /** 完成状态：SUCCESS / FAILURE / RETRY / REVOKED（completed 段） */
+  state?: string
   /** 已跑秒数（active 段） */
   runtime?: number | null
   /** 计划执行时刻（scheduled 段） */
@@ -138,4 +144,6 @@ export interface CeleryStatus {
   active: CeleryTaskInfo[]
   reserved: CeleryTaskInfo[]
   scheduled: CeleryTaskInfo[]
+  /** 最近完成任务（新的在前，最多 100 条） */
+  completed: CeleryTaskInfo[]
 }

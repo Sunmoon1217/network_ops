@@ -119,6 +119,7 @@ const formatUptime = (seconds: number) => {
 // --------------------------------- Celery ---------------------------------
 const workerRows = computed(() => celeryStatus.value?.workers ?? [])
 const activeRows = computed(() => celeryStatus.value?.active ?? [])
+const completedRows = computed(() => celeryStatus.value?.completed ?? [])
 const pendingRows = computed(() => {
   const s = celeryStatus.value
   if (!s) return []
@@ -138,7 +139,30 @@ const celeryCards = computed(() => {
   ]
 })
 
-const formatTime = (stamp?: number) => (stamp ? new Date(stamp * 1000).toLocaleTimeString() : '--')
+// 任务时间点带日期：排队可能跨越午夜，只看时分秒会误判
+const formatStamp = (stamp?: number | null) =>
+  (stamp ? new Date(stamp * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '--')
+const formatIso = (value?: string | null) => (value ? formatStamp(new Date(value).getTime() / 1000) : '--')
+const formatSeconds = (seconds?: number | null) => {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '--'
+  const total = Math.round(seconds)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const rest = total % 60
+  if (hours) return `${hours}小时${minutes}分${rest}秒`
+  if (minutes) return `${minutes}分${rest}秒`
+  return `${rest}秒`
+}
+const formatSpan = (start?: number | null, end?: number | null) =>
+  (start && end ? formatSeconds(end - start) : '--')
+
+const STATE_TAGS: Record<string, string> = {
+  SUCCESS: 'success',
+  FAILURE: 'danger',
+  RETRY: 'warning',
+  REVOKED: 'info',
+}
+const stateTag = (state?: string) => STATE_TAGS[state || ''] || 'info'
 
 // --------------------------------- 队列积压 --------------------------------
 const queueCards = computed(() => {
@@ -200,8 +224,14 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
           <DataTable :table-key="TABLE_KEYS.monitorActive" :data="activeRows">
             <DataColumn prop="name" label="任务" :min-width="220" />
             <DataColumn prop="worker" label="Worker" :min-width="160" />
-            <DataColumn prop="started" label="开始时间" :width="110" anchor>
-              <template #default="{ row }">{{ formatTime(row.started) }}</template>
+            <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
+              <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
+            </DataColumn>
+            <DataColumn prop="started" label="领取时间" :width="150" anchor>
+              <template #default="{ row }">{{ formatStamp(row.started) }}</template>
+            </DataColumn>
+            <DataColumn prop="finished" label="完成时间" :width="150" anchor>
+              <template #default="{ row }">{{ formatStamp(row.finished) }}</template>
             </DataColumn>
             <DataColumn prop="runtime" label="已跑" :width="90">
               <template #default="{ row }">{{ row.runtime != null ? `${row.runtime}s` : '--' }}</template>
@@ -218,7 +248,36 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
             </DataColumn>
             <DataColumn prop="name" label="任务" :min-width="220" />
             <DataColumn prop="worker" label="Worker" :min-width="160" />
+            <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
+              <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
+            </DataColumn>
+            <DataColumn prop="eta" label="计划执行" :width="150" anchor>
+              <template #default="{ row }">{{ row.eta ? formatIso(row.eta) : '待领取' }}</template>
+            </DataColumn>
             <DataColumn prop="args" label="参数" :min-width="200" />
+          </DataTable>
+
+          <h4 class="section-title">最近完成任务</h4>
+          <DataTable :table-key="TABLE_KEYS.monitorCompleted" :data="completedRows">
+            <DataColumn prop="name" label="任务" :min-width="220" />
+            <DataColumn prop="worker" label="Worker" :min-width="160" />
+            <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
+              <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
+            </DataColumn>
+            <DataColumn prop="started" label="领取时间" :width="150" anchor>
+              <template #default="{ row }">{{ formatStamp(row.started) }}</template>
+            </DataColumn>
+            <DataColumn prop="finished" label="完成时间" :width="150" anchor>
+              <template #default="{ row }">{{ formatStamp(row.finished) }}</template>
+            </DataColumn>
+            <DataColumn prop="state" label="状态" :width="100" anchor>
+              <template #default="{ row }">
+                <el-tag :type="stateTag(row.state) as any" size="small">{{ row.state || '--' }}</el-tag>
+              </template>
+            </DataColumn>
+            <DataColumn prop="duration" label="耗时" :width="120">
+              <template #default="{ row }">{{ formatSpan(row.started, row.finished) }}</template>
+            </DataColumn>
           </DataTable>
         </template>
       </el-tab-pane>
