@@ -200,8 +200,8 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
 - **业务日志**：`LOGGING` 只给项目命名空间（core/ingest/assets/analysis/docs/llmtools/netops）
   装 stderr handler，级别 `DJANGO_LOG_LEVEL`（默认 INFO）；**不动 root**（celery 会 hijack）、
   `propagate` 保持 True（`caplog` 仍可捕获）。
-- **DeviceConfig 解析入库在创建点显式触发**：后台新增走 `configs.hooks` → `pipeline.ingest_device_config`
-  同步跑完；**批量导入**按份建 Task，阶段里再跑同一条 pipeline。模型 `save()` 不再有隐式联动。
+- **DeviceConfig 解析入库在创建点显式投递**：后台新增经 `configs.hooks` 在事务提交后投「导入配置」Task；
+  **批量导入**按份建 Task，阶段里跑同一条 pipeline。模型 `save()` 不再有隐式联动。
 - **部署**：nginx 是统一入口；静态资源走「宿主机构建 → 镜像 COPY → `code-init` 铺进命名卷 →
   nginx 只读挂载」（**换代码镜像或改源码后必须重跑 `code-init`**：app 挂的是 `code` 卷，不是镜像里的
   `/app`）。`repo` 命名卷、`data` 只读 bind（首次先 `mkdir -p data`）、`conf/` 只读 bind（重跑

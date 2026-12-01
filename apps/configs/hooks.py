@@ -1,6 +1,6 @@
 """配置快照解析入库钩子。
 
-``configs`` 不许 import ``ingest``，所以后台新建 DeviceConfig 后的处理由 ingest 在
+``configs`` 不许 import ``ingest``，所以后台新建 DeviceConfig 后的任务投递由 ingest 在
 ``ready()`` 里注册实现（与 ``core.repo.register_hash_remapper`` 同一手法）。
 """
 
@@ -11,7 +11,7 @@ _ingestor: Callable[[Any], Any] | None = None
 
 
 def register_device_config_ingestor(ingestor: Callable[[Any], Any]) -> None:
-    """由 ingest 注册：接收新建的 DeviceConfig 并同步解析入库。"""
+    """由 ingest 注册：接收新建的 DeviceConfig 并投递解析入库任务。"""
     global _ingestor
     _ingestor = ingestor
 

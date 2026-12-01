@@ -90,19 +90,6 @@ def run_config_pipeline(device, device_config, *, force_parse: bool = False) -> 
     return result
 
 
-def ingest_device_config(device_config) -> PipelineResult:
-    """对一条新建的 ``DeviceConfig`` 同步解析入库，有 Saver 产出时请求刷新软资产。
-
-    后台新增快照走这里；批量导入按份投 celery 链，命令行走 ``reparse``。
-    """
-    result = run_config_pipeline(device_config.device, device_config)
-    if result.outcomes:
-        from configs.refresh import request_soft_asset_sync
-
-        request_soft_asset_sync("DeviceConfig 同步解析入库")
-    return result
-
-
 def _parse_config(device, device_config, result: PipelineResult) -> dict:
     """从 Git 取配置原文并解析，成功后写回 config_json"""
     from core.repo import get_config

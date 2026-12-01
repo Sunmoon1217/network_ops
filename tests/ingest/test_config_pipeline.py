@@ -20,7 +20,7 @@ from configs.savers.lb import LBSnatSaver
 from configs.savers.registry import get_savers_for_config
 from configs.savers.routing import VrfSaver
 from core.repo import get_config
-from ingest.pipeline import ingest_device_config
+from ingest.pipeline import run_config_pipeline
 
 # ---------- 单条命中（dict）不应崩溃 ----------
 
@@ -116,7 +116,7 @@ def test_ingest_parses_then_dispatches_to_savers(monkeypatch):
     device = Device.objects.create(hostname="_t_e2e_sw", device_type="switch", device_model=model)
 
     config = DeviceConfig.objects.create(device=device, git_commit_hash="e2e0001", config_json={})
-    ingest_device_config(config)
+    run_config_pipeline(device, config)
     config.refresh_from_db()
 
     # 解析结果写回了 config_json
@@ -136,8 +136,8 @@ def test_ingest_is_idempotent_on_reimport(monkeypatch):
     device = Device.objects.create(hostname="_t_e2e_idem", device_type="switch", device_model=model)
 
     config = DeviceConfig.objects.create(device=device, git_commit_hash="e2e0002", config_json={})
-    ingest_device_config(config)
+    run_config_pipeline(device, config)
     assert Vlan.objects.filter(device=device).count() == 1
 
-    ingest_device_config(config)
+    run_config_pipeline(device, config)
     assert Vlan.objects.filter(device=device).count() == 1

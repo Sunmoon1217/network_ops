@@ -117,7 +117,7 @@ def test_cancel_task_marks_cancelled():
 
 @pytest.mark.django_db
 def test_orm_create_does_not_auto_ingest(monkeypatch):
-    """创建 DeviceConfig 不再隐式解析：入口必须显式调 ``ingest_device_config`` 或投任务。"""
+    """创建 DeviceConfig 不再隐式解析：入口必须投任务（admin 走 configs.hooks）。"""
     calls = []
     monkeypatch.setattr("ingest.pipeline.run_config_pipeline", lambda device, config: calls.append(config.pk))
 
@@ -159,3 +159,21 @@ def test_submit_config_job_runs_pipeline_as_task(eager_celery, monkeypatch):
     assert config.parse_duration is not None
     assert Vlan.objects.filter(device=device).count() == 2
     assert soft_asset_syncs, "入库后必须请求刷新软资产"
+
+
+@pytest.mark.django_db
+def test_new_config_hook_submits_task_after_commit(eager_celery, django_capture_on_commit_callbacks, monkeypatch):
+    """后台新增：事务提交后经 configs.hooks 投「导入配置」任务（提交前投递读不到新行）。"""
+    from configs.hooks import ingest_new_device_config
+
+    monkeypatch.setattr("core.repo.get_config", lambda hostname, commit=None: "sysname E2E\nvlan 10\n")
+    device = _switch("_t_wf_hook")
+    config = DeviceConfig.objects.create(device=device, git_commit_hash="a" * 40, config_json={})
+
+    with django_capture_on_commit_callbacks(execute=True):
+        ingest_new_device_config(config)
+
+    task = Task.objects.get(task_type="import_config")
+    assert task.status == "success", task.error_message
+    config.refresh_from_db()
+    assert "vlans" in (config.config_json or {})

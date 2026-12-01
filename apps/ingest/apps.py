@@ -16,11 +16,11 @@ class OperatorConfig(AppConfig):
         self._register_task_vocabulary()
 
     def _register_config_ingest_hook(self):
-        """configs 不许 import ingest：后台新建 DeviceConfig 后的解析入库由本域注册。"""
+        """configs 不许 import ingest：后台新建 DeviceConfig 后的任务投递由本域注册。"""
         from configs.hooks import register_device_config_ingestor
-        from ingest.pipeline import ingest_device_config
+        from ingest.workflow import schedule_config_job
 
-        register_device_config_ingestor(ingest_device_config)
+        register_device_config_ingestor(lambda config: schedule_config_job(config.pk))
 
     def _register_integrations(self):
         """把本域用到的外部系统 provider 登记进 core（方向：域 → core）。

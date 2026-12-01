@@ -1,12 +1,15 @@
 """批量导入用的配置投递：每份配置建一条「导入配置」任务（单阶段：解析 → 入库）。
 
-任务机制见 ``core.tasks``，阶段推进在 ``ingest/signals.py``，链路说明见 ``handbook/ingest.md``。
+任务机制见 ``core.tasks``，阶段推进在 ``ingest/tasks.py`` 的 ``advance_stage``，
+链路说明见 ``handbook/ingest.md``。
 """
 
 from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING
+
+from django.db import transaction
 
 from core.tasks import create_task
 
@@ -35,3 +38,19 @@ def submit_config_job(config_id: int) -> Task:
     )
     logger.info("已投递配置解析入库任务: task=%s DeviceConfig=%s", task.pk, config_id)
     return task
+
+
+def schedule_config_job(config_id: int) -> None:
+    """事务提交后投递「导入配置」任务（后台新增快照走这里）。
+
+    admin 的保存包在事务里，提交前投递会让 worker 读不到新行；投递失败只记日志，
+    快照已经保存，可以再用 ``reparse`` 重跑。
+    """
+
+    def _submit() -> None:
+        try:
+            submit_config_job(config_id)
+        except Exception:
+            logger.exception("投递配置解析入库任务失败: DeviceConfig=%s", config_id)
+
+    transaction.on_commit(_submit)

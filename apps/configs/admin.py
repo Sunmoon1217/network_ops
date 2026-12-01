@@ -66,7 +66,7 @@ class DeviceConfigAdmin(admin.ModelAdmin):
     date_hierarchy = "updated_at"
 
     def save_model(self, request, obj, form, change):
-        """新建快照后同步解析入库；编辑已有快照不重跑。"""
+        """新建快照后投递解析入库任务；编辑已有快照不重跑。"""
         super().save_model(request, obj, form, change)
         if change:
             return
@@ -76,7 +76,7 @@ class DeviceConfigAdmin(admin.ModelAdmin):
         try:
             ingest_new_device_config(obj)
         except Exception:
-            logger.exception("DeviceConfig %s 解析入库失败", obj.pk)
+            logger.exception("DeviceConfig %s 解析任务投递失败", obj.pk)
 
 
 @admin.register(Vlan)

@@ -1,7 +1,7 @@
 # ingest：配置采集 → 解析 → 入库
 
 输入是 Git 配置仓库里的设备配置原文，输出是 assets 里的资产行。
-真正的实现在 `pipeline.py`（同步路径）与 `tasks.py`（异步路径）里：触发点显式写在创建点
+真正的实现在 `pipeline.py`（解析入库）与 `tasks.py`（阶段任务）里：触发点显式写在创建点
 与阶段 handler 中，不再通过模型信号隐式触发。
 
 ## 三条链
@@ -13,7 +13,7 @@
 | 访问流重建 | `PolicySaver` 保存成功后 `configs.trigger.request_rebuild` | `analysis.rebuild_access_flows` | 见 [`analysis.md`](analysis.md) |
 
 配置导入是**按份建任务**：`submit_config_job` 调 `core.tasks.create_task("import_config", params={"config_id": ...})`，
-阶段 `config_pipeline` 直接跑同步路径的 `pipeline.run_config_pipeline`——解析入库只有这一份实现，
+阶段 `config_pipeline` 直接调 `pipeline.run_config_pipeline`——解析入库只有这一份实现，
 任务页能看进度、能取消，失败原因落在 `Stage.error_message`。
 
 ## 阶段推进与取消
@@ -49,14 +49,15 @@ feeds_device_fields=True)`），阶段任务要拿设备时走 `ingest/tasks.py`
 
 ## DeviceConfig 的处理入口
 
-新配置快照**不会**因为 `save()` 自动解析。生产入口只有两处，都显式调用：
+新配置快照**不会**因为 `save()` 自动解析。生产入口只有两处，都在事务提交后建「导入配置」任务：
 
 - **后台新增**（`configs/admin.py` 的 `save_model`）→ `configs.hooks.ingest_new_device_config`
-  → ingest 注册的 `pipeline.ingest_device_config`：同步跑 `run_config_pipeline`
-  （从 Git 读原文 → 解析 → 写回 `config_json` → 分发 Saver 入库），有 Saver 产出时请求刷新软资产。
-  `configs` 不许 import `ingest`，钩子实现在 `ingest/apps.py` 的 `ready()` 里注册。
-- **批量导入**（`_import_configs`）→ `workflow.submit_config_job` 按份建 celery 任务，
-  阶段里跑同一条 pipeline——否则一个请求里会串行跑几十次同步解析。
+  → ingest 注册的 `workflow.schedule_config_job`：`transaction.on_commit` 后建任务
+  （admin 的保存包在事务里，提交前投递 worker 读不到新行）。`configs` 不许 import `ingest`，
+  钩子实现在 `ingest/apps.py` 的 `ready()` 里注册。
+- **批量导入**（`_import_configs`）→ `workflow.submit_config_job` 按份建任务，阶段里跑同一条 pipeline。
+
+两类入口都立即返回，解析入库与软资产刷新都在 worker 完成；失败在任务页可见、可重试。
 
 `pipeline.py` 单独成文件（而不是塞进模型或信号）有两个原因：重跑时不必伪造 `created` 标志；
 失败原因能作为返回值带出来，由调用方决定报错方式（后台只记日志，批量重跑需要知道是哪台设备、
@@ -69,7 +70,7 @@ feeds_device_fields=True)`），阶段任务要拿设备时走 `ingest/tasks.py`
 ## 配置入库后刷新软资产（T4）
 
 配置行变化会影响派生资产（域名 / 负载均衡服务），四条入库路径在完成后都会调用
-`configs.refresh.request_soft_asset_sync`：后台新增快照的同步入库、阶段工作流的
+`configs.refresh.request_soft_asset_sync`：后台新增快照的导入任务、阶段工作流的
 `run_storage_stage`、配置导入的 `run_config_pipeline_stage`、`reparse` 命令收尾（并行子进程里
 不发，父进程统一发一次）。实际归并在**事务提交后**执行全量归并，同一事务只跑最后一次；
 细节见 [`assets.md`](assets.md)「软资产归并（T4）」。刷新入口住在 configs（语义是「配置行变了」），
@@ -361,9 +362,9 @@ LtmProfile / LtmIRule / LtmPersist 走「Saver 调用序列化器」路径（`Ba
 
 ## 并发（实测结论）
 
-- 后台新增的同步入库是**完全同步**的：在 `save_model` 的调用栈里跑完「读 Git → 解析 → 全部 Saver」，
-  无线程池、无队列、无 async。**更新已有的 DeviceConfig 不会触发流水线**——`save_model` 只在
-  `change=False` 时调 `ingest_device_config`。
+- 解析入库现在只发生在 worker（配置导入任务、采集链、`reparse` 命令）里，Web 请求只建任务。
+  **更新已有的 DeviceConfig 不会触发流水线**——`save_model` 只在 `change=False` 时投任务。
+- 同一设备的多个任务之间仍然**没有互斥**：例如批量导入与采集链同时命中一台设备，仍可能并发写。
 - **不同设备可以并行**：`runserver` 默认多线程，负载是 DB 往返瓶颈（每语句约 0.95 ms），
   socket I/O 期间释放 GIL。实测 4 台设备 4 线程 18.34 s → 5.49 s（3.34x）。
 - **同一设备并行会写坏数据**：同一设备 4 线程并发写 4 份不同配置（100 个池），8/8 轮最终成员表
@@ -371,7 +372,7 @@ LtmProfile / LtmIRule / LtmPersist 走「Saver 调用序列化器」路径（`Ba
   2 线程时间歇性（6 轮 1 次、10 轮 0 次），更难发现。失败被 `_dispatch_savers` 按 Saver 吞掉只打
   日志，HTTP 请求照样返回成功。
 - `reparse --workers N` 的并行单位是**设备**，且命令内部保证每台设备只派一个任务（同一 hostname
-  重复传入会去重）。它**只保证本命令内部**不同设备并发；后台同步入库、批量导入与采集链之间
+  重复传入会去重）。它**只保证本命令内部**不同设备并发；批量导入与采集链之间
   没有设备级互斥。
 
 ## 批量写实测
@@ -510,8 +511,8 @@ python manage.py refresh_link_cache [--check]       # 链路缓存（--check 只
 - **用「先查后建」而不是 `update_or_create`**：`DeviceConfig` 代表「某设备在某 commit 上的
   配置快照」，重复导入同一版本不该动它。`update_or_create` 会把已解析好的 `config_json`
   清空，而 `created=False` 又不触发重新解析，解析结果就永久丢了。
-- **批量导入不在请求里跑同步流水线**：每台设备解析 + 入库要 0.2–12 s，几十行就是几十秒
-  串行。这里按份投递 celery 链（解析 → 存储）；单条快照的同步入口只在后台新增。
+- **两类入口都投递 celery 链**：每台设备解析 + 入库要 0.2–12 s，几十行就是几十秒串行；
+  后台新增与批量导入都只建任务（解析 → 存储），请求里不跑流水线。
 - Sheet 顺序有意义：「设备组」排在「设备」之后（行里的设备必须已存在）；组名 / 角色
   不填表，由导入推导。
 
