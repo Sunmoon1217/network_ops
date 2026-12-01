@@ -15,6 +15,7 @@ def resolve_device_label(device_id: int) -> str | None:
 class AssetsConfig(AppConfig):
     name = "assets"
     verbose_name = "资产管理"
+    default_auto_field = "django.db.models.BigAutoField"
 
     def ready(self):
         # 软资产刷新信号在 configs.signals（assets 不认识 configs），本域不注册接收器
