@@ -44,7 +44,7 @@ class LoadBalancerService(_CIExtension):
 
     EXPECTED_CI_TYPE = CIType.LOAD_BALANCER_SERVICE
 
-    asset_key = models.CharField(max_length=320, unique=True, verbose_name="归一键")
+    asset_key = models.CharField(max_length=255, unique=True, verbose_name="归一键")
     vip = models.CharField(max_length=255, verbose_name="VIP")
     port = models.CharField(max_length=15, blank=True, default="", verbose_name="端口")
     protocol = models.CharField(max_length=15, blank=True, default="", verbose_name="协议")
