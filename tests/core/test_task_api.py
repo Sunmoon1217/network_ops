@@ -200,3 +200,69 @@ def test_stages_endpoint_is_read_only_and_filterable(client, device):
     assert client.get("/api/core/stages/", {"task": task.pk, "status": "success"}).json()["count"] == 1
     # 只读：不提供写方法
     assert client.post("/api/core/stages/", {"task": task.pk, "stage_type": "storage"}, format="json").status_code == 405
+
+
+# ----------------------------- 失败聚合 failure_summary -----------------------------
+
+
+def _failed_task(task_type, label, error, first, last):
+    """造一条 failed Task；created_at 是 auto_now_add，用 update 落历史时间。"""
+    task = Task.objects.create(task_type=task_type, target_label=label, status="failed", error_message=error)
+    Task.objects.filter(pk=task.pk).update(created_at=first, started_at=first, completed_at=last)
+    return task
+
+
+@pytest.mark.django_db
+def test_failure_summary_requires_auth():
+    assert APIClient().get(f"{TASKS_URL}failure_summary/").status_code in (401, 403)
+
+
+@pytest.mark.django_db
+def test_failure_summary_groups_recurring_error(client):
+    """同一「类型 + 目标 + 错误」的周期失败合并成一条：次数、首末时间、持续时长。"""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    now = timezone.now()
+    _failed_task("dashboard_collect", "zabbix", "连接超时", now - timedelta(hours=6), now - timedelta(hours=5))
+    _failed_task("dashboard_collect", "zabbix", "连接超时", now - timedelta(hours=2), now - timedelta(minutes=30))
+    # 同类型不同错误、不同目标 → 各自成行
+    _failed_task("dashboard_collect", "zabbix", "登录失败", now - timedelta(hours=1), now - timedelta(minutes=10))
+    _failed_task("inspection_run", "巡检", "连接超时", now - timedelta(hours=3), now - timedelta(hours=2))
+    # 成功任务不参与聚合
+    Task.objects.create(task_type="dashboard_collect", target_label="zabbix", status="success")
+
+    resp = client.get(f"{TASKS_URL}failure_summary/")
+    assert resp.status_code == 200
+    rows = resp.json()
+
+    recurring = next(r for r in rows if r["error_message"] == "连接超时" and r["target_label"] == "zabbix")
+    assert recurring["count"] == 2
+    assert recurring["task_type_display"] == "大屏采集"
+    assert 6 * 3600 - 60 <= (now - _parse(recurring["first_at"])).total_seconds() <= 6 * 3600 + 60
+    # 首次 -6h → 最近 -30min，持续 5.5h
+    assert recurring["duration_seconds"] == 19800
+    assert len(rows) == 3
+
+
+def _parse(value):
+    from django.utils.dateparse import parse_datetime
+
+    return parse_datetime(value)
+
+
+@pytest.mark.django_db
+def test_failure_summary_respects_days_window(client):
+    """默认只聚合近 7 天；窗口外的旧错误不计入。"""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    now = timezone.now()
+    _failed_task("dashboard_collect", "zabbix", "旧错误", now - timedelta(days=30), now - timedelta(days=29))
+    _failed_task("dashboard_collect", "zabbix", "新错误", now - timedelta(hours=1), now)
+
+    assert {r["error_message"] for r in client.get(f"{TASKS_URL}failure_summary/").json()} == {"新错误"}
+    # days=0 表示不限制窗口
+    assert len(client.get(f"{TASKS_URL}failure_summary/", {"days": 0}).json()) == 2

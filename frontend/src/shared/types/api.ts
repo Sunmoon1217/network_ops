@@ -66,6 +66,18 @@ export interface Task {
     stages: TaskStage[]
 }
 
+/** 失败任务聚合：同一「类型 + 目标 + 错误」合并，报次数与首末时间（周期任务排障用） */
+export interface TaskFailureSummary {
+    task_type: string
+    task_type_display: string
+    target_label: string
+    error_message: string
+    count: number
+    first_at: string
+    last_at: string
+    duration_seconds: number
+}
+
 /** DRF 分页响应 */
 export interface Paginated<T> {
     count: number

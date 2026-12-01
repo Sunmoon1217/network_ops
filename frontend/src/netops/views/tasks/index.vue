@@ -7,9 +7,9 @@ import DataPagination from '@/components/DataPagination.vue'
 import { Refresh } from '@element-plus/icons-vue'
 import { useCrudApi } from '@/composables/useCrudApi'
 import {
-  getTasks, getTask, createTask, cancelTask, getTaskDeviceOptions,
+  getTasks, getTask, createTask, cancelTask, getTaskDeviceOptions, getTaskFailureSummary,
 } from '@/api/tasks'
-import type { Task, DeviceOption } from '@/types'
+import type { Task, DeviceOption, TaskFailureSummary } from '@/types'
 import { useAuthStore } from '@netops/stores/auth'
 
 const { data: tasks, loading, search, page, pageSize, total, fetchData, refetch, pageParams } =
@@ -33,6 +33,20 @@ const fetchAll = () =>
       })
     )
   )
+
+// 周期任务错误聚合：同一「类型 + 目标 + 错误」只显示一条（首末时间 + 持续时长），不逐条刷屏
+const failureRows = ref<TaskFailureSummary[]>([])
+const failureLoading = ref(false)
+const loadFailures = async () => {
+  failureLoading.value = true
+  try {
+    failureRows.value = (await getTaskFailureSummary()).data ?? []
+  } catch {
+    failureRows.value = []
+  } finally {
+    failureLoading.value = false
+  }
+}
 
 const loadDeviceOptions = async () => {
   try {
@@ -221,6 +235,7 @@ const cancelRow = (id: number) => {
 onMounted(() => {
   loadDeviceOptions()
   fetchAll()
+  loadFailures()
 })
 </script>
 
@@ -234,6 +249,29 @@ onMounted(() => {
       <el-button :icon="Refresh" @click="refetch()">刷新</el-button>
       <el-button v-if="authStore.canWrite" type="primary" @click="openCreate">新建任务</el-button>
     </template>
+
+    <!-- 周期任务错误聚合：只报「类型 + 目标 + 错误」一条，看持续时长判断故障是否还在继续 -->
+    <el-collapse v-if="failureRows.length" class="failure-collapse">
+      <el-collapse-item :title="`周期任务错误聚合（${failureRows.length} 类，近 7 天）`" name="failures">
+        <div class="table-wrapper failure-wrapper">
+          <DataTable :table-key="TABLE_KEYS.taskFailures" :data="failureRows" :loading="failureLoading">
+            <DataColumn prop="task_type_display" label="类型" width="130" />
+            <DataColumn prop="target_label" label="目标" min-width="110" show-overflow-tooltip />
+            <DataColumn prop="error_message" label="错误信息" min-width="240" show-overflow-tooltip />
+            <DataColumn prop="count" label="次数" width="80" align="center" />
+            <DataColumn label="首次失败" width="170">
+              <template #default="{ row }">{{ formatTime(row.first_at) }}</template>
+            </DataColumn>
+            <DataColumn label="最后失败" width="170">
+              <template #default="{ row }">{{ formatTime(row.last_at) }}</template>
+            </DataColumn>
+            <DataColumn label="持续" width="130">
+              <template #default="{ row }">{{ formatDuration(row.first_at, row.last_at) }}</template>
+            </DataColumn>
+          </DataTable>
+        </div>
+      </el-collapse-item>
+    </el-collapse>
 
     <div class="table-wrapper">
       <DataTable :table-key="TABLE_KEYS.taskList" :data="tasks" :loading="loading">
@@ -351,6 +389,10 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.failure-collapse { margin-bottom: 12px; border-radius: 8px; }
+.failure-collapse :deep(.el-collapse-item__header) { font-weight: 600; padding: 0 12px; }
+.failure-collapse :deep(.el-collapse-item__content) { padding: 0 0 12px; }
+.failure-wrapper { height: 280px; }
 .table-wrapper { flex: 1; min-height: 0; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
 .detail { min-height: 120px; }
 .section-title { margin: 16px 0 8px; font-size: 0.95rem; font-weight: 600; }

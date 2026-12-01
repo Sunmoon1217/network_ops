@@ -83,6 +83,43 @@ class TaskViewSet(
         task.refresh_from_db()
         return Response(self.get_serializer(task).data)
 
+    @action(detail=False, methods=["get"])
+    def failure_summary(self, request):
+        """失败任务按「类型 + 目标 + 错误」聚合成一条，报次数与首末时间。
+
+        周期任务（大屏采集 / 巡检 / 探活）失败时每个周期都会落一条 failed Task，
+        列表页会被同一个错误刷屏；前端用本接口展示「首次失败 → 最近失败」的
+        持续时间，一眼看出故障是否还在持续。``days`` 限聚合窗口（默认 7，最大 90）。
+        """
+        from datetime import timedelta
+
+        from django.db.models import Count, Max, Min
+        from django.utils import timezone
+
+        try:
+            days = min(max(int(request.query_params.get("days", 7)), 0), 90)
+        except ValueError:
+            days = 7
+        qs = Task.objects.filter(status="failed")
+        if days > 0:
+            qs = qs.filter(created_at__gte=timezone.now() - timedelta(days=days))
+
+        rows = qs.values("task_type", "target_label", "error_message").annotate(count=Count("id"), first_at=Min("created_at"), last_at=Max("completed_at")).order_by("-last_at")
+        data = [
+            {
+                "task_type": row["task_type"],
+                "task_type_display": tasktypes.label_for(row["task_type"]),
+                "target_label": row["target_label"],
+                "error_message": row["error_message"],
+                "count": row["count"],
+                "first_at": row["first_at"],
+                "last_at": row["last_at"] or row["first_at"],
+                "duration_seconds": int(((row["last_at"] or row["first_at"]) - row["first_at"]).total_seconds()),
+            }
+            for row in rows
+        ]
+        return Response(data)
+
 
 class StageViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     """阶段：只读。用于按任务/类型/状态排查某一步卡在哪里。"""

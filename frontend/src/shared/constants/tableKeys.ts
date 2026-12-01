@@ -64,6 +64,7 @@ export const TABLE_KEYS = {
   // ── tasks ────────────────────────────────────────────────
   taskList: 'tasks.list', // 任务列表 主表 预留
   taskStages: 'tasks.stages', // 任务详情展开的阶段表 预留
+  taskFailures: 'tasks.failures', // 周期任务错误聚合表 预留
   monitorWorkers: 'tasks.monitor.workers', // 运行监控·Celery worker 表
   monitorActive: 'tasks.monitor.active', // 运行监控·执行中任务表
   monitorPending: 'tasks.monitor.pending', // 运行监控·待执行任务表
