@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from analysis import tasks as analysis_tasks
 from analysis.models import CollectionRun, DashboardMetric, ItsmCase, MetricSample
+from core.models import Task
 
 
 def test_write_task_name_matches_settings():
@@ -56,6 +57,7 @@ def test_write_dashboard_is_idempotent():
     assert MetricSample.objects.filter(kind="device_cpu", subject="SW-1").count() == 1
     assert ItsmCase.objects.filter(case_no="GD-1", is_active=True).count() == 1
     assert CollectionRun.objects.count() == 2  # 每次批次都留痕，不覆盖
+    assert not Task.objects.exists(), "正常心跳不入表"
 
 
 @pytest.mark.django_db(transaction=True)
@@ -78,3 +80,22 @@ def test_write_dashboard_records_failed_run_when_upsert_breaks():
     assert run.status == "failed"
     assert run.source == "zabbix"
     assert "db down" in run.error
+
+    task = Task.objects.get(task_type=settings.DASHBOARD_WRITE_TASK_TYPE)
+    assert task.status == "failed"
+    assert "db down" in task.error_message
+    assert task.target_label == "zabbix"
+    assert task.stages.get().status == "failed"
+
+
+@pytest.mark.django_db
+def test_write_payload_resolve_failure_records_task():
+    """payload 解析失败（Redis key 过期）也要进任务表，而不是只在 Celery 里红一次。"""
+    client = MagicMock()
+    client.get.return_value = None
+    with patch.object(analysis_tasks, "_dashboard_redis", return_value=client), pytest.raises(ValueError, match="已过期或丢失"):
+        analysis_tasks.write_dashboard({"__redis_key__": "dashboard:batch:missing"})
+
+    task = Task.objects.get(task_type=settings.DASHBOARD_WRITE_TASK_TYPE)
+    assert task.status == "failed"
+    assert "payload 解析失败" in task.error_message

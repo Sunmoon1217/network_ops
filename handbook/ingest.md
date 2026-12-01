@@ -445,6 +445,7 @@ ingest/tasks.py: collect_dashboard(source)
        └── autotask/ 工单 / SLB / 巡检 HTTP 客户端 + pydantic DTO
   → 返回纯 dict payload（metrics / samples / cases / run，采样时刻 3 分钟对齐）
   → 按 settings.DASHBOARD_WRITE_TASK send_task → analysis.write_dashboard（唯一写库入口）
+     成功心跳不建 Task；采集 / 投递 / 写库异常才由 core.tasks.record_failed_task 补失败记录
 
 链路带宽是独立链，不落库：
 conf/links.json → collectors/link_cache.py

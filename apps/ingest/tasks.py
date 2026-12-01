@@ -258,11 +258,12 @@ def _deliver(payload):
 
 @shared_task(name="ingest.collect_dashboard")
 def collect_dashboard(source):
-    """采集一个数据源 → 按任务名投递给 analysis 的写库任务；**本任务不写数据库**。
+    """采集一个数据源 → 按任务名投递给 analysis 的写库任务；**正常不写业务库**。
 
     ingest 侧只认 ``settings.DASHBOARD_WRITE_TASK`` 这个字符串（与 configs.trigger
     同一套接缝），绝不 import analysis；async 采集与同步投递分开，ORM 不会进 event loop。
-    采集失败仍投递一条 failed 记录让大屏可见数据新鲜度，随后向上抛让 Celery 记 FAILURE。
+    采集失败仍投递一条 failed 记录让大屏可见数据新鲜度，随后向上抛让 Celery 记 FAILURE；
+    异常时只额外落一条失败 Task（``core.tasks.record_failed_task``），成功心跳不入表。
     """
     import asyncio
 
@@ -289,9 +290,38 @@ def collect_dashboard(source):
             "run": {"status": "failed", "item_count": 0, "started_at": now, "finished_at": now, "error": str(exc)},
         }
 
-    current_app.send_task(settings.DASHBOARD_WRITE_TASK, args=[_deliver(payload)])
+    send_error: Exception | None = None
+    try:
+        current_app.send_task(settings.DASHBOARD_WRITE_TASK, args=[_deliver(payload)])
+    except Exception as exc:
+        send_error = exc
+
+    # 只记异常：成功的心跳不建 Task；采集失败 / 投递失败才补一条失败记录
+    reason = ""
+    if failed is not None:
+        reason = str(failed)
+    elif payload["run"].get("status") == "failed":
+        reason = payload["run"].get("error") or "采集失败"
+    if send_error is not None:
+        reason = f"{reason}；投递写库任务失败: {send_error}".strip("；")
+    if reason:
+        from core.tasks import record_failed_task
+
+        try:
+            record_failed_task(
+                settings.DASHBOARD_COLLECT_TASK_TYPE,
+                settings.DASHBOARD_COLLECT_TASK_TYPE,
+                reason,
+                params={"source": source, "batch_at": payload.get("batch_at") or ""},
+                target_label=source,
+            )
+        except Exception:
+            logger.exception("大屏采集失败任务记录失败: source=%s", source)
+
     if failed is not None:
         raise failed
+    if send_error is not None:
+        raise send_error
 
     logger.info(
         "Dashboard 采集已投递: source=%s, metrics=%d, samples=%d, run=%s",
@@ -309,12 +339,30 @@ def collect_dashboard(source):
     }
 
 
+def _record_link_cache_failure(error: str) -> None:
+    """只记异常：链路缓存是高频心跳，成功不入表，失败补一条失败 Task。"""
+    from django.conf import settings
+
+    from core.tasks import record_failed_task
+
+    try:
+        record_failed_task(
+            settings.DASHBOARD_LINK_CACHE_TASK_TYPE,
+            settings.DASHBOARD_LINK_CACHE_TASK_TYPE,
+            error,
+            target_label="链路缓存",
+        )
+    except Exception:
+        logger.exception("链路缓存失败任务记录失败")
+
+
 @shared_task(name="ingest.refresh_link_cache")
 def refresh_link_cache_task():
     """大屏链路带宽：Zabbix 直取 → Redis（不落库）。
 
     全部链路不可用（``LinkCollectionError``）只记单行 error、不 raise，等下个周期重试；
-    其它异常照常上抛让 Celery 记 FAILURE。口径见 handbook/analysis.md。
+    其它异常照常上抛让 Celery 记 FAILURE。两类失败都补一条失败 Task（成功不建任务）。
+    口径见 handbook/analysis.md。
     """
     from ingest.collectors.link_cache import LinkCollectionError, refresh_link_cache
 
@@ -322,7 +370,11 @@ def refresh_link_cache_task():
         summary = refresh_link_cache()
     except LinkCollectionError as exc:
         logger.error("链路缓存刷新失败（全部链路不可用，下个周期重试）: %s", exc)
+        _record_link_cache_failure(str(exc))
         return {"status": "failed", "error": str(exc)}
+    except Exception as exc:
+        _record_link_cache_failure(str(exc))
+        raise
 
     logger.info("链路缓存刷新完成: %s", summary)
     return {"status": "success", **summary}

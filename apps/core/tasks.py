@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from celery import shared_task
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 from core import tasktypes
@@ -87,6 +88,45 @@ def create_task(
         )
         logger.exception("投递 %s 阶段失败: task=%s", stage_type, task.pk)
         raise
+    return task
+
+
+def record_failed_task(
+    task_type: str,
+    stage_type: str,
+    error: str,
+    *,
+    params: dict[str, Any] | None = None,
+    target_type: str = "",
+    target_id: int | None = None,
+    target_label: str = "",
+) -> Task:
+    """只记异常：给「正常不入表」的高频任务补一条失败记录。
+
+    调用点已经在异常路径上，所以这里**不投递消息、不重试**：直接落一条 ``failed`` 的
+    Task + 单阶段，任务页只看到真正出事的执行；成功的心跳继续留在结果表 / Redis 里。
+    """
+    now = timezone.now()
+    with transaction.atomic():
+        task = Task.objects.create(
+            task_type=task_type,
+            status="failed",
+            target_type=target_type,
+            target_id=target_id,
+            target_label=target_label[:255],
+            params=params or {},
+            error_message=error[:2000],
+            started_at=now,
+            completed_at=now,
+        )
+        Stage.objects.create(
+            task=task,
+            stage_type=stage_type,
+            status="failed",
+            error_message=error[:2000],
+            started_at=now,
+            completed_at=now,
+        )
     return task
 
 

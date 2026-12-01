@@ -39,8 +39,12 @@ class OperatorConfig(AppConfig):
 
         core 只按 key 反查，见 ``handbook/tasks.md``。
         """
+        from django.conf import settings
+
         from core.tasktypes import register_stage, register_task_type
         from ingest.tasks import (
+            collect_dashboard,
+            refresh_link_cache_task,
             run_collection_stage,
             run_config_parse_stage,
             run_config_storage_stage,
@@ -69,3 +73,12 @@ class OperatorConfig(AppConfig):
         register_stage("config_storage", "配置入库", run_config_storage_stage)
         # 巡检采集阶段：任务类型由 analysis 注册（inspection_run），这里只登记 ingest 的实现
         register_stage("inspection_collect", "巡检采集", run_inspection_collect_stage)
+
+        # 大屏是高频心跳：成功不建 Task，失败由 core.tasks.record_failed_task 补一条记录。
+        # 这些类型/阶段只用于失败记录展示，链路本体不通过 core 投递。
+        for task_type, label, handler in (
+            (settings.DASHBOARD_COLLECT_TASK_TYPE, "大屏采集", collect_dashboard),
+            (settings.DASHBOARD_LINK_CACHE_TASK_TYPE, "大屏链路缓存", refresh_link_cache_task),
+        ):
+            register_task_type(task_type, label, first_stage=task_type, creatable=False)
+            register_stage(task_type, label, handler)

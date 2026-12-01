@@ -35,6 +35,20 @@ def test_analysis_registers_access_flow_task():
     assert not tasktypes.is_creatable_task_type(settings.ACCESS_FLOW_TASK_TYPE)
 
 
+def test_dashboard_failure_types_are_registered_not_creatable():
+    """大屏心跳：成功不入表，失败记录类型仍需注册（任务页显示中文名），且不可手工建。"""
+    from django.conf import settings
+
+    for task_type in (
+        settings.DASHBOARD_COLLECT_TASK_TYPE,
+        settings.DASHBOARD_WRITE_TASK_TYPE,
+        settings.DASHBOARD_LINK_CACHE_TASK_TYPE,
+    ):
+        assert tasktypes.first_stage_of(task_type) == task_type
+        assert callable(tasktypes.handler_for(task_type).delay)
+        assert not tasktypes.is_creatable_task_type(task_type)
+
+
 def test_labels_come_from_registry():
     assert tasktypes.label_for("collection") == "数据采集"
     assert tasktypes.label_for("collect_config") == "采集配置"

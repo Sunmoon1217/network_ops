@@ -122,6 +122,9 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 | 变量 | 默认 | 说明 |
 |------|------|------|
 | `DASHBOARD_WRITE_TASK` | `analysis.write_dashboard` | 任务名的**唯一定义处**：`ingest.tasks.collect_dashboard` 按它 `send_task`（不 import analysis）。`tests/ingest/test_dashboard_collect.py` + `tests/analysis/test_dashboard_write.py` 对账 |
+| `DASHBOARD_COLLECT_TASK_TYPE` | `dashboard_collect` | 大屏采集**失败记录**的 core 类型键（成功心跳不建 Task，`creatable=False`） |
+| `DASHBOARD_WRITE_TASK_TYPE` | `dashboard_write` | 大屏写库**失败记录**的 core 类型键（成功心跳不建 Task，`creatable=False`） |
+| `DASHBOARD_LINK_CACHE_TASK_TYPE` | `dashboard_link_cache` | 大屏链路缓存**失败记录**的 core 类型键（成功心跳不建 Task，`creatable=False`） |
 | `DASHBOARD_PAYLOAD_VIA_REDIS` | `0` | `0` = payload 随消息直投（A 方案）；`1` = payload 暂存 Redis、只投 `{"__redis_key__": …}`（C 方案） |
 | `DASHBOARD_PAYLOAD_TTL` | `600` | C 方案下暂存 key 的 TTL（秒） |
 | `DASHBOARD_COLLECT_SECONDS` | `180` | 设备组采集周期（秒）：内置 beat 投递 `ingest.collect_dashboard("zabbix")`，**必须 > 0** |

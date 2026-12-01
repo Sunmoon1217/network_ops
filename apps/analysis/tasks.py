@@ -118,6 +118,24 @@ def _resolve_payload(delivery):
     return delivery
 
 
+def _record_dashboard_write_failure(source: str, error: str, batch_at: str = "") -> None:
+    """只记异常：大屏写库是高频心跳，成功不入表，失败补一条失败 Task。"""
+    from django.conf import settings
+
+    from core.tasks import record_failed_task
+
+    try:
+        record_failed_task(
+            settings.DASHBOARD_WRITE_TASK_TYPE,
+            settings.DASHBOARD_WRITE_TASK_TYPE,
+            error,
+            params={"source": source, "batch_at": batch_at},
+            target_label=source or "未知数据源",
+        )
+    except Exception:
+        logger.exception("大屏写库失败任务记录失败: source=%s", source)
+
+
 @shared_task(name=settings.DASHBOARD_WRITE_TASK)
 def write_dashboard(delivery):
     """消费采集 payload → upsert 大屏表；整批一个事务，重复投递由唯一键保证幂等。"""
@@ -127,7 +145,12 @@ def write_dashboard(delivery):
 
     from analysis.models import CollectionRun, DashboardMetric, ItsmCase, MetricSample
 
-    payload = _resolve_payload(delivery)
+    try:
+        payload = _resolve_payload(delivery)
+    except Exception as e:
+        logger.exception("Dashboard payload 解析失败")
+        _record_dashboard_write_failure("", f"payload 解析失败: {e}")
+        raise
     try:
         with transaction.atomic():
             for row in payload["metrics"]:
@@ -203,6 +226,7 @@ def write_dashboard(delivery):
                 )
             except Exception:
                 logger.exception("Dashboard 失败记录写入失败")
+        _record_dashboard_write_failure(source or "", str(e), failed_run.get("started_at") or "")
         raise
 
     logger.info("Dashboard 写库完成: source=%s, status=%s, items=%s", payload["source"], run["status"], run["item_count"])

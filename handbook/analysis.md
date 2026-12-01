@@ -340,6 +340,16 @@ GET /api/dashboard/                     # 只读：指标表 + 链路缓存
 `DASHBOARD_PAYLOAD_VIA_REDIS=1` 时存 Redis、只投 `{"__redis_key__": …}`（C 方案，避免大 payload
 塞进 broker 消息），TTL `DASHBOARD_PAYLOAD_TTL=600`，写库侧取完即删、key 丢失直接报错。
 
+**任务记录（只记异常）**：大屏是高频心跳，**成功不建** `core.Task`；异常时由
+`core.tasks.record_failed_task` 补一条 `failed` 记录（单阶段、任务页可见，不投递、不重试）：
+
+- `ingest.collect_dashboard`：采集 `run.status=failed`、采集抛异常、投递写库任务失败；
+- `analysis.write_dashboard`：payload 解析失败、写库事务失败；
+- `ingest.refresh_link_cache`：全部链路不可用（`LinkCollectionError`）或基础设施异常。
+
+任务类型分别是 `dashboard_collect` / `dashboard_write` / `dashboard_link_cache`
+（`creatable=False`，只用于失败展示）；正常心跳的观测仍看 `CollectionRun` / Redis。
+
 **模型（`analysis/models/dashboard.py`）**：
 
 | 模型 | 用途 |
@@ -374,7 +384,8 @@ target label（不含 host / ifname），前端一次请求拿全。缓存未生
   - Celery 任务：`refresh_link_cache_task` **捕获 `LinkCollectionError`**，记一条 `ERROR`
     并返回 `{"status": "failed", "error": ...}`，**不 raise**——外部源整体不可用时 worker
     日志不再打整段 traceback（180s 一轮会刷屏），下个周期自动重试；Redis / `conf/links.json`
-    这类真实故障仍上抛，Celery 记 FAILURE、traceback 保留。
+    这类真实故障仍上抛，Celery 记 FAILURE、traceback 保留。两类失败都会补一条
+    `dashboard_link_cache` 失败 Task（成功心跳不入表）。
 - **缓存未生成时的降级**：`read_link_cache()` 返回 `None` 时，读接口用
   `empty_link_payload()` 下发「静态 meta + `points: []` + `refreshed_at: null`」空壳——
   **不写 Redis、不造 0 值曲线**（全 0 会把 Zabbix 全挂伪装成零流量）。meta 来自

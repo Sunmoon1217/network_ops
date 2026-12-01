@@ -163,6 +163,10 @@ DASHBOARD_LINK_CACHE_KEY = "dashboard:link:series"
 DASHBOARD_LINK_CACHE_TTL = int(os.environ.get("DASHBOARD_LINK_CACHE_TTL", "600"))
 DASHBOARD_LINK_REFRESH_SECONDS = int(os.environ.get("DASHBOARD_LINK_REFRESH_SECONDS", "180"))
 DASHBOARD_LINK_WINDOW_HOURS = int(os.environ.get("DASHBOARD_LINK_WINDOW_HOURS", "3"))
+# 大屏是高频心跳：成功不建 Task，只有异常才补一条失败记录（record_failed_task）。
+DASHBOARD_COLLECT_TASK_TYPE = "dashboard_collect"
+DASHBOARD_WRITE_TASK_TYPE = "dashboard_write"
+DASHBOARD_LINK_CACHE_TASK_TYPE = "dashboard_link_cache"
 
 # 巡检：按「巡检配置」的时间点采集配置时段内的 CPU / 内存 / 接口带宽，落 analysis 日表。
 # beat 每分钟触发 tick，由 DB 里的 InspectionConfig 决定是否到点（可随时在页面调整）。
