@@ -287,8 +287,8 @@ def test_push_update_pdf_after_reconvert(operator_client, fake_dify):
     assert (document_id, filename, content, content_type) == ("doc-9", "手册2.pdf", b"%PDF-1.5", "application/pdf")
 
 
-def test_push_without_config_unavailable(operator_client, settings):
-    settings.DIFY_CONFIG = {**settings.DIFY_CONFIG, "api_key": ""}
+def test_push_without_config_unavailable(operator_client):
+    """未建 dify 配置行时推送接口 503。"""
     doc_id = _upload(operator_client).json()["id"]
     assert operator_client.post(f"{LIST_URL}{doc_id}/push/").status_code == 503
 

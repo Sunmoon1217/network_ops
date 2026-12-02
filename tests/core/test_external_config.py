@@ -1,11 +1,11 @@
 """外部连接配置：统一 schema 与「从数据库读取」的契约。
 
-Zabbix / 阿里云 / Autotask 的连接信息已改由 ``core.IntegrationConfig`` 提供（admin 维护），
-这里锁住三件事：
+Zabbix / 阿里云 / Autotask / Dify 的连接信息已改由 ``core.IntegrationConfig`` 提供（admin 维护），
+这里锁住四件事：
 
-1. 配置行能把地址 / 凭据 / region / endpoint 还原成消费方期望的 CONFIG 形状；
-2. 未配置或必填项不全时，消费方仍抛 ``ImproperlyConfigured``；
-3. settings 里不再保留这三套环境变量配置，避免「改库不生效、仍在读 env」的回退。
+1. 配置行能把地址 / 凭据 / region / endpoint / 扩展参数还原成消费方期望的 CONFIG 形状；
+2. 未配置或必填项不全时，消费方仍抛 ``ImproperlyConfigured``（或 ``enabled=False``）；
+3. settings 里不再保留这四套环境变量配置，避免「改库不生效、仍在读 env」的回退。
 """
 
 import asyncio
@@ -36,14 +36,42 @@ def aliyun_rows(db):
 
 
 def test_settings_no_longer_define_env_backed_connections():
-    """三套连接配置已迁到 DB，settings 里不该再有同名 CONFIG（防止悄悄回退到 env）。"""
-    for name in ("ZABBIX_CONFIG", "ALIYUN_CONFIG", "AUTOTASK_CONFIG"):
+    """四套连接配置已迁到 DB，settings 里不该再有同名 CONFIG（防止悄悄回退到 env）。"""
+    for name in ("ZABBIX_CONFIG", "ALIYUN_CONFIG", "AUTOTASK_CONFIG", "DIFY_CONFIG"):
         assert not hasattr(settings, name), f"{name} 仍从 settings 提供，与「改由数据库提供」冲突"
 
 
-def test_dify_config_keeps_unified_fields():
-    cfg = settings.DIFY_CONFIG
+def test_load_dify_config_from_db(db):
+    from core.integrations.config import load_dify_config
+
+    IntegrationConfig.objects.create(
+        system="dify",
+        instance="default",
+        base_url="https://dify.example.com/v1/",
+        auth_type="token",
+        token="sk-test",
+        timeout=15,
+        params={"dataset_id": "ds-1", "process_mode": "custom", "segment_separator": "\\n- ", "segment_max_tokens": 200},
+    )
+    cfg = load_dify_config()
     assert {"base_url", "credential_ref", "timeout", "enabled"} <= set(cfg)
+    assert cfg["enabled"] is True
+    assert cfg["base_url"] == "https://dify.example.com/v1"
+    assert cfg["api_key"] == "sk-test"
+    assert cfg["dataset_id"] == "ds-1"
+    assert cfg["process_mode"] == "custom"
+    assert cfg["segment_separator"] == "\\n- "
+    assert cfg["segment_max_tokens"] == 200
+
+
+def test_load_dify_config_defaults_without_row(db):
+    from core.integrations.config import load_dify_config
+
+    cfg = load_dify_config()
+    assert cfg["enabled"] is False
+    assert cfg["dataset_id"] == ""
+    assert cfg["indexing_technique"] == "high_quality"
+    assert cfg["segment_max_tokens"] == 500
 
 
 def test_load_zabbix_config_from_db(zabbix_row):

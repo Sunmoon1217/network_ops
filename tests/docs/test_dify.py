@@ -1,13 +1,27 @@
-"""docs.dify 客户端测试：请求形状（URL / Bearer / multipart）与错误映射，全部 mock 网络。"""
+"""docs.dify 客户端测试：请求形状（URL / Bearer / multipart）与错误映射，全部 mock 网络。
+
+配置来自 ``core.IntegrationConfig``（system=dify），测试里直接建配置行。
+"""
 
 import json
 
 import pytest
-from django.test import override_settings
 
+from core.models import IntegrationConfig
 from docs import dify
 
-CFG = {"base_url": "https://dify.example.com/v1", "api_key": "sk-test", "dataset_id": "ds-1", "enabled": True, "indexing_technique": "high_quality", "timeout": 5}
+
+@pytest.fixture
+def dify_row(db):
+    return IntegrationConfig.objects.create(
+        system="dify",
+        instance="default",
+        base_url="https://dify.example.com/v1",
+        auth_type="token",
+        token="sk-test",
+        timeout=5,
+        params={"dataset_id": "ds-1", "indexing_technique": "high_quality"},
+    )
 
 
 class _Resp:
@@ -19,15 +33,21 @@ class _Resp:
         return self._payload
 
 
-def test_not_configured_when_enabled_is_false():
-    with override_settings(DIFY_CONFIG={**CFG, "enabled": False}):
-        assert dify.is_configured() is False
-        with pytest.raises(dify.DifyError, match="未配置"):
-            dify.create_document_by_file("a.md", b"x")
+def test_not_configured_without_row(db):
+    assert dify.is_configured() is False
+    with pytest.raises(dify.DifyError, match="未配置"):
+        dify.create_document_by_file("a.md", b"x")
 
 
-@override_settings(DIFY_CONFIG=CFG)
-def test_create_document_request_shape(monkeypatch):
+def test_not_configured_when_row_disabled(dify_row):
+    dify_row.enabled = False
+    dify_row.save(update_fields=["enabled"])
+    assert dify.is_configured() is False
+    with pytest.raises(dify.DifyError, match="未配置"):
+        dify.create_document_by_file("a.md", b"x")
+
+
+def test_create_document_request_shape(dify_row, monkeypatch):
     seen = {}
 
     def fake_request(method, url, headers=None, timeout=None, **kwargs):
@@ -49,8 +69,7 @@ def test_create_document_request_shape(monkeypatch):
     assert (filename, content, content_type) == ("报告.md", "内容".encode("utf-8"), "text/markdown")
 
 
-@override_settings(DIFY_CONFIG=CFG)
-def test_indexing_status(monkeypatch):
+def test_indexing_status(dify_row, monkeypatch):
     def fake_request(method, url, **kwargs):
         assert method == "GET"
         assert url.endswith("/datasets/ds-1/documents/b-1/indexing-status")
@@ -61,8 +80,7 @@ def test_indexing_status(monkeypatch):
     assert rows[0]["indexing_status"] == "completed"
 
 
-@override_settings(DIFY_CONFIG=CFG)
-def test_error_mapped_with_dify_code(monkeypatch):
+def test_error_mapped_with_dify_code(dify_row, monkeypatch):
     def fake_request(*args, **kwargs):
         return _Resp(413, {"code": "file_too_large", "message": "File size exceeded."})
 
@@ -74,8 +92,7 @@ def test_error_mapped_with_dify_code(monkeypatch):
     assert "File size exceeded." in str(exc.value)
 
 
-@override_settings(DIFY_CONFIG=CFG)
-def test_network_error_wrapped(monkeypatch):
+def test_network_error_wrapped(dify_row, monkeypatch):
     import requests as requests_lib
 
     def fake_request(*args, **kwargs):
@@ -86,8 +103,7 @@ def test_network_error_wrapped(monkeypatch):
         dify.indexing_status("b-1")
 
 
-@override_settings(DIFY_CONFIG=CFG)
-def test_create_by_text_request_shape(monkeypatch):
+def test_create_by_text_request_shape(dify_row, monkeypatch):
     seen = {}
 
     def fake_request(method, url, headers=None, timeout=None, **kwargs):
@@ -102,8 +118,7 @@ def test_create_by_text_request_shape(monkeypatch):
     assert seen["json"] == {"name": "报告.md", "text": "内容", "indexing_technique": "high_quality", "process_rule": {"mode": "automatic"}}
 
 
-@override_settings(DIFY_CONFIG=CFG)
-def test_update_by_text_request_shape(monkeypatch):
+def test_update_by_text_request_shape(dify_row, monkeypatch):
     seen = {}
 
     def fake_request(method, url, **kwargs):
@@ -116,8 +131,7 @@ def test_update_by_text_request_shape(monkeypatch):
     assert seen["json"] == {"name": "报告.md", "text": "新内容"}
 
 
-@override_settings(DIFY_CONFIG=CFG)
-def test_update_by_file_request_shape(monkeypatch):
+def test_update_by_file_request_shape(dify_row, monkeypatch):
     seen = {}
 
     def fake_request(method, url, **kwargs):
@@ -131,8 +145,9 @@ def test_update_by_file_request_shape(monkeypatch):
     assert (filename, content, content_type) == ("手册.pdf", b"%PDF", "application/pdf")
 
 
-@override_settings(DIFY_CONFIG={**CFG, "process_mode": "custom", "segment_separator": "\\n- ", "segment_max_tokens": 200})
-def test_custom_process_rule_payload(monkeypatch):
+def test_custom_process_rule_payload(dify_row, monkeypatch):
+    dify_row.params = {**dify_row.params, "process_mode": "custom", "segment_separator": "\\n- ", "segment_max_tokens": 200}
+    dify_row.save(update_fields=["params"])
     seen = {}
 
     def fake_request(method, url, **kwargs):
@@ -143,14 +158,13 @@ def test_custom_process_rule_payload(monkeypatch):
     dify.create_document_by_text("表.md", "内容")
     rule = seen["json"]["process_rule"]
     assert rule["mode"] == "custom"
-    # env 里写的是 \n 两字符，客户端还原成真换行
+    # params 里存的是 \n 两字符，客户端还原成真换行
     assert rule["rules"]["segmentation"] == {"separator": "\n- ", "max_tokens": 200}
     # URL / 邮箱不清洗（运维文档里它们可能是检索目标）
     assert {"id": "remove_urls_emails", "enabled": False} in rule["rules"]["pre_processing_rules"]
 
 
-@override_settings(DIFY_CONFIG=CFG)
-def test_default_process_rule_is_automatic(monkeypatch):
+def test_default_process_rule_is_automatic(dify_row, monkeypatch):
     seen = {}
 
     def fake_request(method, url, **kwargs):

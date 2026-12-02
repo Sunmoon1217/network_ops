@@ -273,17 +273,18 @@ class SlsQueryTemplate(models.Model):
 
 
 class IntegrationConfig(models.Model):
-    """外部连接的接入配置（Zabbix / 阿里云 / Autotask），由 admin 维护、采集侧读取。
+    """外部连接的接入配置（Zabbix / 阿里云 / Autotask / Dify），由 admin 维护、采集侧读取。
 
-    一行对应一个 ``(system, instance)``：Zabbix 与 Autotask 用 ``default``，阿里云按账号
-    拆成 ``prod`` / ``test``。密钥为明文存储（历史约定已由「env 提供」改为「DB 提供」），
-    因此列表页只展示非敏感字段。解析逻辑见 ``core/integrations/config.py``。
+    一行对应一个 ``(system, instance)``：Zabbix 与 Autotask 与 Dify 用 ``default``，
+    阿里云按账号拆成 ``prod`` / ``test``。密钥为明文存储（历史约定已由「env 提供」改为
+    「DB 提供」），因此列表页只展示非敏感字段。解析逻辑见 ``core/integrations/config.py``。
     """
 
     SYSTEM_CHOICES = (
         ("zabbix", "Zabbix"),
         ("aliyun", "阿里云"),
         ("autotask", "Autotask"),
+        ("dify", "Dify"),
     )
     AUTH_CHOICES = (
         ("none", "无需认证"),
@@ -302,6 +303,12 @@ class IntegrationConfig(models.Model):
     access_key_secret = models.CharField(max_length=255, blank=True, default="", verbose_name="AccessKey Secret")
     region = models.CharField(max_length=64, blank=True, default="", verbose_name="Region")
     endpoints = models.JSONField(default=dict, blank=True, verbose_name="产品 Endpoint", help_text='如 {"Ecs": "...", "Vpc": "...", "Slb": "...", "Sls": "...", "Asapi": "..."}')
+    params = models.JSONField(
+        default=dict,
+        blank=True,
+        verbose_name="扩展参数",
+        help_text='域特有扩展参数，如 Dify：{"dataset_id": "...", "segment_max_tokens": 500}',
+    )
     timeout = models.PositiveIntegerField(default=30, verbose_name="超时（秒）")
     enabled = models.BooleanField(default=True, verbose_name="启用")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")

@@ -35,14 +35,11 @@ apps/core/integrations/
 
 ## 连接配置
 
-四套外部连接（Zabbix / 阿里云 / Dify / autotask）的配置字典共用
-`base_url` / `credential_ref` / `timeout` / `enabled` 四个字段；消费方一律看 `enabled`，
-未配置时抛 `ImproperlyConfigured`（Dify 推送接口据此返回 503）。
-
-其中 **Zabbix / 阿里云 / autotask 的地址与凭据由数据库提供**：后台「外部连接配置」
-（`core.IntegrationConfig`）按 `(system, instance)` 维护，解析在
-`core/integrations/config.py`；Dify 仍由环境变量提供。变量与配置项清单见
-[`settings.md`](settings.md)。
+四套外部连接（Zabbix / 阿里云 / Dify / autotask）的地址与凭据**全部由数据库提供**：
+后台「外部连接配置」（`core.IntegrationConfig`）按 `(system, instance)` 维护，解析在
+`core/integrations/config.py`。四套配置字典共用 `base_url` / `credential_ref` / `timeout` /
+`enabled` 四个字段；消费方一律看 `enabled`，未配置时抛 `ImproperlyConfigured`
+（Dify 推送接口据此返回 503）。变量与配置项清单见 [`settings.md`](settings.md)。
 
 ## 取用
 

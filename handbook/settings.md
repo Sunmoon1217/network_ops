@@ -31,7 +31,7 @@
 `env > defaults.py > 代码兜底`。`compose.yml` 把 `DJANGO_ENV` 显式注入四个应用进程，
 所以生产容器写 `DJANGO_ENV=prod` 就能生效。
 
-其余旋钮（AccessFlow 阈值、大屏周期、各 HTTP 超时、Dify 分段等）的默认值仍写在 base，
+其余旋钮（AccessFlow 阈值、大屏周期、各 HTTP 超时等）的默认值仍写在 base，
 **通常不用写进 `envs/*.env`**；要现场调整时 export 同名变量或在 env 文件里取消注释即可。
 下表「谁注入」只说明常规来源，不代表必须写进 env 文件。
 
@@ -160,12 +160,13 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 模块常量），所以测试用 `override_settings(CONFIG_REPO_PATH=tmp_path)` 就能换目录，
 `scripts/purge_configs.py --purge-repo` 也读同一个值。
 
-### 外部连接配置：数据库提供（Zabbix / 阿里云 / autotask）
+### 外部连接配置：数据库提供（Zabbix / 阿里云 / autotask / Dify）
 
-三套连接的地址、凭据、region、endpoint 已**从环境变量迁到数据库**：后台「外部连接配置」
-（`core.IntegrationConfig`，Django admin）维护，解析在 `core/integrations/config.py`。
-消费方仍按统一 schema 使用——`base_url` / `credential_ref` / `timeout` / `enabled`，
-域特有项（Zabbix 的 token/user/password、阿里云的 region/endpoints/accounts）原样保留。
+四套连接的地址、凭据、region、endpoint、扩展参数已**从环境变量迁到数据库**：后台
+「外部连接配置」（`core.IntegrationConfig`，Django admin）维护，解析在
+`core/integrations/config.py`。消费方仍按统一 schema 使用——`base_url` / `credential_ref` /
+`timeout` / `enabled`，域特有项（Zabbix 的 token/user/password、阿里云的 region/endpoints/accounts、
+Dify 的 dataset_id 与分段参数，存 `params` JSON）原样保留。
 
 配置行的键是 `(system, instance)`：
 
@@ -174,29 +175,13 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 | `zabbix` | `default` | 地址 + Token 或用户名密码；`auth_type` 显式指定，`none` 时 Token 优先 |
 | `aliyun` | `prod` / `test` | 每个账号一行，各带 AK/SK；region / endpoints / timeout 多行共用 |
 | `autotask` | `default` | 只有地址，内网服务无凭据 |
+| `dify` | `default` | API Key 存 `token`；dataset_id 与分段参数存 `params`，缺项回落代码默认 |
 
-未建行或必填项不全时 `enabled=False`，消费方抛 `ImproperlyConfigured`。配置改完不需要重启，
-下一轮任务 / 探活即生效。`settings` 里不再有 `ZABBIX_CONFIG` / `ALIYUN_CONFIG` /
-`AUTOTASK_CONFIG`。连接健康状态异常时采集 / 巡检任务会快速失败，见
+未建行或必填项不全时 `enabled=False`，消费方抛 `ImproperlyConfigured`（Dify 推送接口据此
+返回 503）。配置改完不需要重启，下一轮任务 / 探活即生效。`settings` 里不再有
+`ZABBIX_CONFIG` / `ALIYUN_CONFIG` / `AUTOTASK_CONFIG` / `DIFY_CONFIG`，对应环境变量
+（含 `DIFY_*`）也不再被读取。连接健康状态异常时采集 / 巡检任务会快速失败，见
 [`integrations.md`](integrations.md)「健康状态」。
-
-### Dify 知识库（`apps/docs` 文档转换的推送目标）
-
-> 本次迁移不涉及 Dify，仍由下列环境变量提供。
-
-| 变量 | 默认 | 说明 |
-|------|------|------|
-| `DIFY_API_BASE_URL` | 空 | 知识库 API 地址（含 `/v1`），如 `https://dify.example.com/v1` |
-| `DIFY_API_KEY` / `DIFY_API_KEY_FILE` | 空 | Bearer 认证，走凭据链 |
-| `DIFY_DATASET_ID` | 空 | 目标知识库（dataset）ID |
-| `DIFY_INDEXING_TECHNIQUE` | `high_quality` | 或 `economy` |
-| `DIFY_TIMEOUT` | `30` | HTTP 超时秒数 |
-| `DIFY_PROCESS_MODE` | `automatic` | 分段模式，或 `custom` |
-| `DIFY_SEGMENT_SEPARATOR` | `\n` | custom 模式的分段分隔符（`\n` / `\t` 转义会被还原） |
-| `DIFY_SEGMENT_MAX_TOKENS` | `500` | custom 模式的分段 token 上限 |
-
-前三项（`base_url` / `api_key` / `dataset_id`）齐备才启用推送；缺失时推送接口返回 503，
-转换与留档不受影响。
 
 ## 守卫矩阵（什么时候拒绝启动）
 

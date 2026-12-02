@@ -1,6 +1,6 @@
 """外部连接配置的数据库解析层。
 
-Zabbix / 阿里云 / Autotask 的地址与凭据统一存 ``core.IntegrationConfig``（admin 维护），
+Zabbix / 阿里云 / Autotask / Dify 的地址与凭据统一存 ``core.IntegrationConfig``（admin 维护），
 这里把它们还原成消费方已有的 CONFIG 字典形状，业务代码不用感知存储位置。
 
 只做「读库 + 归一」，不做缓存：配置改完下一轮任务即生效。异步调用方用 ``aload_*``
@@ -92,6 +92,44 @@ def load_autotask_config() -> dict[str, Any]:
         "credential_ref": _credential_ref("autotask", DEFAULT_INSTANCE),
         "timeout": row.timeout or 30,
         "enabled": bool(row.enabled and row.base_url),
+    }
+
+
+def load_dify_config() -> dict[str, Any]:
+    """Dify 知识库连接配置：API Key 存 ``token``，dataset 与分段参数存 ``params``。
+
+    ``params`` 缺项回落到与原 env 默认一致的值；base_url / API Key / dataset_id
+    三项齐备（且行启用）时 ``enabled=True``。
+    """
+    from core.models import IntegrationConfig
+
+    row = IntegrationConfig.objects.filter(system="dify", instance=DEFAULT_INSTANCE).first()
+    if row is None:
+        return {
+            "base_url": "",
+            "credential_ref": "",
+            "timeout": 30,
+            "enabled": False,
+            "api_key": "",
+            "dataset_id": "",
+            "indexing_technique": "high_quality",
+            "process_mode": "automatic",
+            "segment_separator": "\n",
+            "segment_max_tokens": 500,
+        }
+
+    params = row.params or {}
+    return {
+        "base_url": row.base_url.rstrip("/"),
+        "credential_ref": _credential_ref("dify", DEFAULT_INSTANCE),
+        "timeout": row.timeout or 30,
+        "enabled": bool(row.enabled and row.base_url and row.token and params.get("dataset_id")),
+        "api_key": row.token if row.auth_type in ("none", "token") else "",
+        "dataset_id": str(params.get("dataset_id") or ""),
+        "indexing_technique": str(params.get("indexing_technique") or "high_quality"),
+        "process_mode": str(params.get("process_mode") or "automatic"),
+        "segment_separator": str(params.get("segment_separator") or "\n"),
+        "segment_max_tokens": int(params.get("segment_max_tokens") or 500),
     }
 
 

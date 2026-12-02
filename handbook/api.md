@@ -163,9 +163,8 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 | `/api/docs/documents/<id>/push/` | 投递推送任务（异步 202，返回 `pushing`）：未推送 create（md/html 走 `create_by_text`、pdf 走 `create-by-file`）；已推送且 `pending_sync` 走 `update_by-text` / `update-by-file` 按 `dify_document_id` **原地更新**（不产生重复文档）；已推送无待同步 409、未配置 503；结果由任务写回 `pushed` / `push_failed` |
 | `/api/docs/documents/<id>/status/` | 从 Dify 同步索引进度（waiting / indexing / completed / error） |
 
-Dify 推送配置在 `settings/base.py` 的 `DIFY_CONFIG`，变量清单见 [`settings.md`](settings.md)；
-非密钥项在 `envs/common.env`（模板 `envs/example/common.env`），API Key 按部署方式在
-`envs/container.env` / `envs/host.env` 给 `*_FILE` 或环境变量。
+Dify 推送配置在后台「外部连接配置」（`core.IntegrationConfig`，system=dify），清单见
+[`settings.md`](settings.md)；API Key 存 `token` 字段，dataset_id 与分段参数存 `params`。
 
 ## API 文档（OpenAPI 3，drf-spectacular）
 

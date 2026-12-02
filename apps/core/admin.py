@@ -183,7 +183,7 @@ class IntegrationConfigAdmin(admin.ModelAdmin):
     search_fields = ("system", "instance", "base_url", "region")
     fieldsets = (
         (None, {"fields": ("system", "instance", "enabled", "timeout")}),
-        ("连接", {"fields": ("base_url", "region", "endpoints")}),
+        ("连接", {"fields": ("base_url", "region", "endpoints", "params")}),
         ("认证", {"fields": ("auth_type", "token", "username", "password", "access_key_id", "access_key_secret")}),
     )
 

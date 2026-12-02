@@ -194,26 +194,9 @@ INSPECTION_PRUNE_HOUR = os.environ.get("INSPECTION_PRUNE_HOUR", "6")
 INSPECTION_PRUNE_MINUTE = os.environ.get("INSPECTION_PRUNE_MINUTE", "40")
 INSPECTION_RETENTION_DAYS = int(os.environ.get("INSPECTION_RETENTION_DAYS", "365"))
 
-# Zabbix / 阿里云 / autotask 的连接地址与凭据已改由数据库提供：
+# Zabbix / 阿里云 / autotask / Dify 的连接地址与凭据已改由数据库提供：
 # 后台「外部连接配置」（core.IntegrationConfig）维护，解析见 core/integrations/config.py。
-# 这里不再从环境变量读取这三套配置。
-
-# Dify 知识库：base_url / api_key / dataset_id 齐备才启用，缺失时推送接口返回 503。
-_DIFY_BASE_URL = os.environ.get("DIFY_API_BASE_URL", "").rstrip("/")
-_DIFY_API_KEY = _env_or_file("DIFY_API_KEY")
-_DIFY_DATASET_ID = os.environ.get("DIFY_DATASET_ID", "")
-DIFY_CONFIG = {
-    "base_url": _DIFY_BASE_URL,
-    "credential_ref": "DIFY_API_KEY",
-    "timeout": int(os.environ.get("DIFY_TIMEOUT", "30")),
-    "enabled": bool(_DIFY_BASE_URL and _DIFY_API_KEY and _DIFY_DATASET_ID),
-    "api_key": _DIFY_API_KEY,
-    "dataset_id": _DIFY_DATASET_ID,
-    "indexing_technique": os.environ.get("DIFY_INDEXING_TECHNIQUE", "high_quality"),
-    "process_mode": os.environ.get("DIFY_PROCESS_MODE", "automatic"),
-    "segment_separator": os.environ.get("DIFY_SEGMENT_SEPARATOR", "\n"),
-    "segment_max_tokens": int(os.environ.get("DIFY_SEGMENT_MAX_TOKENS", "500")),
-}
+# 这里不再从环境变量读取这四套配置。
 
 
 # Git 配置仓库：每台设备一个独立仓库 <CONFIG_REPO_PATH>/<hostname>/。
