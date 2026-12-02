@@ -1,0 +1,166 @@
+{% extends "admin/base_site.html" %}
+
+{% block extrahead %}
+  {{ block.super }}
+  <meta http-equiv="refresh" content="{{ refresh_seconds }}">
+{% endblock %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs"><a href="{% url 'admin:index' %}">首页</a> &rsaquo; 运行监控</div>
+{% endblock %}
+
+{% block content %}
+<div id="content-main">
+  <p>每 {{ refresh_seconds }} 秒自动刷新；指标口径与阈值见 handbook/analysis.md。</p>
+
+  {% if queue.alerts %}
+    <div class="errornote">
+      <ul>
+        {% for alert in queue.alerts %}
+        <li><strong>{{ alert.level }}</strong>：{{ alert.message }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% else %}
+    <p>本轮无告警。</p>
+  {% endif %}
+
+  <div class="module">
+    <h2>Celery 队列与访问流（采集于 {{ queue.checked_display }}）</h2>
+    {% if not queue.redis_ok %}
+      <p class="errornote">{{ queue.error }}</p>
+    {% else %}
+      <table>
+        <thead><tr><th>队列</th><th>排队（未执行）</th></tr></thead>
+        <tbody>
+          {% for name, length in queue.queues.items %}
+          <tr><td>{{ name }}</td><td>{{ length }}</td></tr>
+          {% endfor %}
+          <tr><td>执行中未确认（unacked）</td><td>{{ queue.unacked }}</td></tr>
+        </tbody>
+      </table>
+      {% if queue.stream %}
+      <p>
+        访问流 Stream：总量 {{ queue.stream.xlen }}，未消费 lag {{ queue.stream.lag|default:"—" }}，
+        待确认 PEL {{ queue.stream.pending }}，消费者 {{ queue.stream.consumers }}，
+        消费者心跳距今 {{ queue.heartbeat_age|default:"—" }} 秒。
+      </p>
+      {% if queue.stream.top_pending %}
+      <table>
+        <thead><tr><th>消息 ID</th><th>空闲时长</th><th>重投次数</th></tr></thead>
+        <tbody>
+          {% for entry in queue.stream.top_pending %}
+          <tr>
+            <td>{{ entry.id }}</td>
+            <td>{{ entry.idle_ms }}ms</td>
+            <td>{{ entry.deliveries }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+      {% endif %}
+    {% endif %}
+  </div>
+
+  <div class="module">
+    <h2>Redis（采集于 {{ redis.checked_display }}）</h2>
+    {% if not redis.redis_ok %}
+      <p class="errornote">{{ redis.error }}</p>
+    {% else %}
+      <table>
+        <tbody>
+          <tr><th>版本 / 模式</th><td>{{ redis.server.version }} / {{ redis.server.mode }}，已运行 {{ redis.uptime_display }}</td></tr>
+          <tr><th>内存</th><td>已用 {{ redis.memory.used_human }}（峰值 {{ redis.memory.peak_human }}，RSS {{ redis.memory.rss_human }}），上限 {{ redis.memory.maxmemory_human }}（{{ redis.used_ratio_display }}），碎片率 {{ redis.memory.fragmentation }}</td></tr>
+          <tr><th>连接</th><td>普通 {{ redis.clients.connected }}，阻塞 {{ redis.clients.blocked }}，上限 {{ redis.clients.maxclients }}</td></tr>
+          <tr><th>吞吐</th><td>{{ redis.stats.ops_per_sec }} ops/s，累计 {{ redis.stats.total_commands }} 条命令，命中率 {{ redis.hit_rate_display }}</td></tr>
+          <tr><th>键空间</th><td>共 {{ redis.keyspace.dbsize }} 个键（含过期 {{ redis.keyspace.total_keys }}），已逐出 {{ redis.stats.evicted_keys }}，已过期 {{ redis.stats.expired_keys }}</td></tr>
+        </tbody>
+      </table>
+    {% endif %}
+  </div>
+
+  <div class="module">
+    <h2>Celery Worker 与任务（采集于 {{ celery.checked_display }}）</h2>
+    {% if not celery.ok %}
+      <p class="errornote">{{ celery.error }}</p>
+    {% endif %}
+    {% if celery.workers %}
+      <table>
+        <thead><tr><th>Worker</th><th>并发槽</th><th>累计处理</th></tr></thead>
+        <tbody>
+          {% for w in celery.workers %}
+          <tr><td>{{ w.name }}</td><td>{{ w.concurrency }}</td><td>{{ w.processed }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+
+    <h3>执行中（{{ celery.active|length }}）</h3>
+    {% if celery.active %}
+      <table>
+        <thead><tr><th>任务</th><th>参数</th><th>Worker</th><th>开始</th><th>运行</th></tr></thead>
+        <tbody>
+          {% for row in celery.active %}
+          <tr>
+            <td>{{ row.name }}</td>
+            <td>{{ row.args }} {{ row.kwargs }}</td>
+            <td>{{ row.worker }}</td>
+            <td>{{ row.started }}</td>
+            <td>{% if row.runtime %}{{ row.runtime|floatformat:1 }}s{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>无。</p>
+    {% endif %}
+
+    <h3>排队 / 调度中（{{ celery.reserved|length }} / {{ celery.scheduled|length }}）</h3>
+    {% if celery.reserved %}
+      <table>
+        <thead><tr><th>任务</th><th>参数</th><th>Worker</th><th>提交</th></tr></thead>
+        <tbody>
+          {% for row in celery.reserved %}
+          <tr><td>{{ row.name }}</td><td>{{ row.args }} {{ row.kwargs }}</td><td>{{ row.worker }}</td><td>{{ row.submitted }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+    {% if celery.scheduled %}
+      <table>
+        <thead><tr><th>任务</th><th>参数</th><th>Worker</th><th>提交</th><th>ETA</th></tr></thead>
+        <tbody>
+          {% for row in celery.scheduled %}
+          <tr><td>{{ row.name }}</td><td>{{ row.args }} {{ row.kwargs }}</td><td>{{ row.worker }}</td><td>{{ row.submitted }}</td><td>{{ row.eta }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+    {% if not celery.reserved and not celery.scheduled %}
+      <p>无。</p>
+    {% endif %}
+
+    <h3>最近完成</h3>
+    {% if celery.completed %}
+      <table>
+        <thead><tr><th>任务</th><th>Worker</th><th>状态</th><th>提交</th><th>开始</th><th>完成</th></tr></thead>
+        <tbody>
+          {% for row in celery.completed %}
+          <tr>
+            <td>{{ row.name }}</td>
+            <td>{{ row.worker }}</td>
+            <td>{{ row.state|default:"—" }}</td>
+            <td>{{ row.submitted }}</td>
+            <td>{{ row.started }}</td>
+            <td>{{ row.finished }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>无记录。</p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

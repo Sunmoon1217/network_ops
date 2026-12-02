@@ -143,6 +143,20 @@ class CollectionRun(models.Model):
         return f"{self.source} {self.status} @{self.started_at:%Y-%m-%d %H:%M}"
 
 
+class RuntimeMonitor(CollectionRun):
+    """admin 侧栏「运行监控」的占位代理模型（非模型页面）。
+
+    运行监控页没有自有数据表：借 ``CollectionRun`` 的代理把页面挂进 admin 侧栏，
+    changelist 位置由 ``RuntimeMonitorAdmin`` 直接渲染三个监控采集模块的快照。
+    代理模型不产生迁移、页面不读写本表。
+    """
+
+    class Meta:
+        proxy = True
+        verbose_name = "运行监控"
+        verbose_name_plural = "运行监控"
+
+
 class LinkTarget(models.Model):
     """链路采集目标配置：替代旧 ``link_dict`` 的硬编码与运行期就地写 ``itemids``。
 

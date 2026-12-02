@@ -2,8 +2,8 @@
 
 访问流链路任何一段卡死都表现为**静默积压**（2026-10 实盘事故：47 条积压 + consumer
 反复 OOM 重启，外部没有任何信号），本模块把三段的关键指标一次采出来，供
-``manage.py queue_status``、``manage.py queue_backlog`` 与 ``/api/analysis/queue-status/``
-三个出口共用；生产者背压用的是独立的 ``access_stream.backlog()``。
+``manage.py queue_status``、``manage.py queue_backlog``、``/api/analysis/queue-status/``
+与 admin「运行监控」页四个出口共用；生产者背压用的是独立的 ``access_stream.backlog()``。
 
 采集全是 O(1) 的 Redis 命令，不碰 worker、不碰数据库。**指标口径与阈值见
 handbook/analysis.md**（lag 不是 XLEN、unacked 是执行中、top_pending 是毒消息信号）。
