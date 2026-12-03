@@ -41,6 +41,10 @@ apps/core/integrations/
 `enabled` 四个字段；消费方一律看 `enabled`，未配置时抛 `ImproperlyConfigured`
 （Dify 推送接口据此返回 503）。变量与配置项清单见 [`settings.md`](settings.md)。
 
+admin 页面按实例的 system 动态出区块（`IntegrationConfigForm`）：Dify 的 `params` JSON
+拆成 dataset / 索引方式 / 分段表单字段，保存时打包回 `params`，行上已有的未知扩展键
+原样保留；非 Dify 系统看不到 Dify 区块、保存不触碰 `params`，原始 JSON 不再直接暴露。
+
 ## 取用
 
 ```python
