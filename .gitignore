@@ -79,7 +79,7 @@ frontend/auto-imports.d.ts
 frontend/components.d.ts
 
 # Node (frontend)
-node_modules/
+node_modules
 .pnpm-store/
 
 # Docker
