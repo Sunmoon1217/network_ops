@@ -150,6 +150,27 @@ def load_dify_config() -> dict[str, Any]:
     }
 
 
+def load_alarm_push_config() -> dict[str, Any]:
+    """告警推送转发目标的连接配置：``base_url`` 是下游接收地址，可选 Token 取默认凭证。
+
+    ``base_url`` 为空或行被禁用时 ``enabled=False``；行不存在返回同形状的空配置，
+    消费方按 ``enabled`` 门禁（对齐 Dify 的 503 语义）。转发链路当前未实现，先提供读取层。
+    """
+    from core.models import IntegrationConfig
+
+    row = IntegrationConfig.objects.filter(system="alarm_push", instance=DEFAULT_INSTANCE).first()
+    cred = _default_credential(row) if row else None
+    if row is None:
+        return {"base_url": "", "credential_ref": "", "timeout": 30, "enabled": False, "token": ""}
+    return {
+        "base_url": row.base_url.rstrip("/"),
+        "credential_ref": _credential_ref("alarm_push", DEFAULT_INSTANCE, cred.name) if cred else "",
+        "timeout": row.timeout or 30,
+        "enabled": bool(row.enabled and row.base_url),
+        "token": cred.token if cred and cred.auth_type in ("none", "token") else "",
+    }
+
+
 async def aload_zabbix_config() -> dict[str, Any]:
     """``load_zabbix_config`` 的异步版本（在事件循环里读库要走线程）。"""
     from asgiref.sync import sync_to_async
@@ -162,3 +183,10 @@ async def aload_autotask_config() -> dict[str, Any]:
     from asgiref.sync import sync_to_async
 
     return await sync_to_async(load_autotask_config)()
+
+
+async def aload_alarm_push_config() -> dict[str, Any]:
+    """``load_alarm_push_config`` 的异步版本。"""
+    from asgiref.sync import sync_to_async
+
+    return await sync_to_async(load_alarm_push_config)()

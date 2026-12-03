@@ -44,6 +44,10 @@ apps/core/integrations/
 `enabled` 四个字段；消费方一律看 `enabled`，未配置时抛 `ImproperlyConfigured`
 （Dify 推送接口据此返回 503）。变量与配置项清单见 [`settings.md`](settings.md)。
 
+另有 `alarm_push`（告警推送，2026-12 新增）：告警转发下游的接收地址（`base_url`）与可选
+Token（默认凭证），读取层 `load_alarm_push_config` / `aload_alarm_push_config` 已就绪，
+转发链路（富化后推送）尚未实现——告警接收见 `/api/analysis/alarms/webhook/<source>/`。
+
 admin 页面按实例的 system 动态出区块（`IntegrationConfigForm`）：Dify 的 `params` JSON
 拆成 dataset / 索引方式 / 分段表单字段，保存时打包回 `params`，行上已有的未知扩展键
 原样保留；非 Dify 系统看不到 Dify 区块、保存不触碰 `params`，原始 JSON 不再直接暴露。

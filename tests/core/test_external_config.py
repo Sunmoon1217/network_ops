@@ -162,3 +162,34 @@ def test_autotask_refuses_without_config_row(db):
 
     with pytest.raises(ImproperlyConfigured, match="autotask 未配置"):
         asyncio.run(fetch_case())
+
+
+def test_load_alarm_push_config_from_db(db):
+    from core.integrations.config import load_alarm_push_config
+
+    assert load_alarm_push_config()["enabled"] is False
+
+    row = IntegrationConfig.objects.create(system="alarm_push", instance="default", base_url="https://hook.example.com/notify/")
+    add_credential(row, name="转发", auth_type="token", token="tok-1")
+    cfg = load_alarm_push_config()
+    assert cfg["enabled"] is True
+    assert cfg["base_url"] == "https://hook.example.com/notify"
+    assert cfg["token"] == "tok-1"
+    assert cfg["timeout"] == 30
+    assert cfg["credential_ref"] == "IntegrationConfig:alarm_push/default/转发"
+
+    row.enabled = False
+    row.save(update_fields=["enabled"])
+    assert load_alarm_push_config()["enabled"] is False
+
+
+@pytest.mark.django_db(transaction=True)
+def test_aload_alarm_push_config_reads_committed_row():
+    """aload 走独立连接，只能看到已提交数据（事务型测试锁口径）。"""
+    from core.integrations.config import aload_alarm_push_config
+
+    row = IntegrationConfig.objects.create(system="alarm_push", instance="default", base_url="https://hook.example.com/notify/")
+    add_credential(row, name="转发", auth_type="token", token="tok-1")
+    cfg = asyncio.run(aload_alarm_push_config())
+    assert cfg["enabled"] is True
+    assert cfg["token"] == "tok-1"
