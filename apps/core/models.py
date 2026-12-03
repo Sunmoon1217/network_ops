@@ -274,9 +274,9 @@ class SlsQueryTemplate(models.Model):
 
 
 class IntegrationConfig(models.Model):
-    """外部连接的接入配置（Zabbix / 阿里云 / Autotask / Dify），由 admin 维护、采集侧读取。
+    """外部连接的接入配置（Zabbix / 阿里云 / Autotask / Dify / 告警推送），由 admin 维护、消费侧读取。
 
-    一行对应一个 ``(system, instance)``：Zabbix 与 Autotask 与 Dify 用 ``default``，
+    一行对应一个 ``(system, instance)``：Zabbix / Autotask / Dify / 告警推送用 ``default``，
     阿里云按账号拆成 ``prod`` / ``test``。凭证不在行上，统一放 :class:`IntegrationCredential`
     子表（一实例可挂多条不同权限的 token / 账号）。解析逻辑见 ``core/integrations/config.py``。
     """
@@ -286,10 +286,11 @@ class IntegrationConfig(models.Model):
         ("aliyun", "阿里云"),
         ("autotask", "Autotask"),
         ("dify", "Dify"),
+        ("alarm_push", "告警推送"),
     )
 
     system = models.CharField(max_length=32, choices=SYSTEM_CHOICES, verbose_name="外部系统")
-    instance = models.CharField(max_length=32, default="default", verbose_name="实例", help_text="Zabbix / Autotask / Dify 固定 default；阿里云用 prod / test")
+    instance = models.CharField(max_length=32, default="default", verbose_name="实例", help_text="Zabbix / Autotask / Dify / 告警推送 固定 default；阿里云用 prod / test")
     base_url = models.URLField(max_length=255, blank=True, default="", verbose_name="基础地址")
     region = models.CharField(max_length=64, blank=True, default="", verbose_name="Region")
     endpoints = models.JSONField(default=dict, blank=True, verbose_name="产品 Endpoint", help_text='如 {"Ecs": "...", "Vpc": "...", "Slb": "...", "Sls": "...", "Asapi": "..."}')

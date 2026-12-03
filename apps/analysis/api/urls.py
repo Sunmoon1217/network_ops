@@ -8,7 +8,7 @@
 from django.urls import include, path
 from rest_framework.routers import SimpleRouter
 
-from . import accessflows, analysis, dashboard, inspection, lb_chain, overview, runtime, trace
+from . import accessflows, alarms, analysis, dashboard, inspection, lb_chain, overview, runtime, trace
 from .groups import firewall, gslb, ltm
 
 router = SimpleRouter()
@@ -62,6 +62,8 @@ urlpatterns = [
                 # 运行监控（只读）：Redis 服务状态（INFO）/ Celery worker 与任务（inspect），运行监控页轮询
                 path("redis-status/", runtime.redis_status, name="redis-status"),
                 path("celery-status/", runtime.celery_status, name="celery-status"),
+                # 告警 webhook（免认证）：阿里云 SLS / 云监控（SLB 等）推送入口，来源由 URL 段区分
+                path("alarms/webhook/<str:source>/", alarms.alarm_webhook, name="alarm-webhook"),
             ]
             + router.urls
         ),
