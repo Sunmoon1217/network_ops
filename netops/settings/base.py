@@ -8,7 +8,6 @@
 import os
 from pathlib import Path
 
-from celery.schedules import crontab
 from dotenv import load_dotenv
 
 from .defaults import ENV_DEFAULTS
@@ -241,8 +240,8 @@ INSTALLED_APPS = [
     "drf_spectacular_sidecar",
     # GinIndex（analysis.AccessFlow 的 device_ids / policy_ids）要求这个 app 在册
     "django.contrib.postgres",
-    # beat 调度持久化（DatabaseScheduler）：CELERY_BEAT_SCHEDULE 每次启动自动
-    # UPSERT 进 DB（update_from_dict），页面改动写 PeriodicTasks.last_update 触发增量同步。
+    # beat 调度持久化（DatabaseScheduler）：条目由 seed_periodic_tasks 播种进 DB（只在缺失时
+    # 创建），beat 运行中页面改动写 PeriodicTasks.last_update 触发增量同步，重启不被还原。
     "django_celery_beat",
     "core.apps.CoreConfig",
     "ingest.apps.OperatorConfig",
@@ -388,36 +387,5 @@ CELERY_TASK_ROUTES = {
     INSPECTION_TICK_TASK: {"queue": "fast"},
     INSPECTION_PRUNE_TASK: {"queue": "fast"},
 }
-# 大屏三条周期链由内置 beat 投递；条目名固定，改名等于换调度。
-# DatabaseScheduler 会在 beat 每次启动时把这里的条目 UPSERT 进 DB 表（django_celery_beat）。
-CELERY_BEAT_SCHEDULE = {
-    # 外部连接健康状态：探活结果落 core.IntegrationHealth（API 只读，跨进程可见）
-    "integration-health": {
-        "task": INTEGRATION_PROBE_TASK,
-        "schedule": INTEGRATION_PROBE_SECONDS,
-    },
-    "dashboard-link-cache": {
-        "task": DASHBOARD_LINK_CACHE_TASK,
-        "schedule": DASHBOARD_LINK_REFRESH_SECONDS,
-    },
-    # args 就是 collect_dashboard 的 source 参数（未知 source 会抛 ValueError）
-    "dashboard-collect-zabbix": {
-        "task": DASHBOARD_COLLECT_TASK,
-        "schedule": DASHBOARD_COLLECT_SECONDS,
-        "args": ("zabbix",),
-    },
-    "dashboard-collect-autotask": {
-        "task": DASHBOARD_COLLECT_TASK,
-        "schedule": DASHBOARD_AUTOTASK_SECONDS,
-        "args": ("autotask",),
-    },
-    # 巡检：每分钟检查 DB 配置，到配置时间点且当天未投递才投采集（读对象 → 采 Zabbix → 写库）
-    "inspection-tick": {
-        "task": INSPECTION_TICK_TASK,
-        "schedule": crontab(minute="*"),
-    },
-    "inspection-prune": {
-        "task": INSPECTION_PRUNE_TASK,
-        "schedule": crontab(hour=INSPECTION_PRUNE_HOUR, minute=INSPECTION_PRUNE_MINUTE),
-    },
-}
+# beat 周期条目不在 settings：清单在 core.taskcatalog，由 seed_periodic_tasks 播种进
+# django_celery_beat 的 DB 表（只在缺失时创建，之后调度以 DB 为准，页面改动不被还原）。

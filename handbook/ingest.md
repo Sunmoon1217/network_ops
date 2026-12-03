@@ -469,9 +469,10 @@ conf/links.json → collectors/link_cache.py
 
 任务名对账：`tests/ingest/test_dashboard_collect.py`（采集侧）+ `tests/ingest/test_link_cache.py`
 （链路缓存）+ `tests/analysis/test_dashboard_write.py`（写库侧）。**大屏三条链全部由内置 beat
-投递**（`CELERY_BEAT_SCHEDULE`，条目名固定、周期取 settings）：
+投递**（条目清单在 `core/taskcatalog.py`，由 `seed_periodic_tasks` 播种进 DB——只在缺失时创建，
+之后以 DB 为准，admin「周期任务目录」里归在「大屏供数」分组、可开关）：
 
-| 条目 | 任务 | 周期 |
+| 条目 | 任务 | 周期（首次播种取 settings） |
 |------|------|------|
 | `dashboard-link-cache` | `ingest.refresh_link_cache` | `DASHBOARD_LINK_REFRESH_SECONDS`（180s） |
 | `dashboard-collect-zabbix` | `ingest.collect_dashboard("zabbix")` | `DASHBOARD_COLLECT_SECONDS`（180s） |
@@ -487,8 +488,8 @@ conf/links.json → collectors/link_cache.py
   （`celery.beat.Entry`），第一次发送要等满一个周期。所以 beat 刚重启后 Autotask（600s）要等
   10 分钟才会出现 `Sending due task`——`entrypoint/beat.sh` 启动钩子用
   `manage.py collect_dashboard` 先补投一次，避免大屏空 10 分钟。
-- **beat 日志里的「生效调度」**：启动钩子会把 `app.conf.beat_schedule` 打进日志。条目缺失说明
-  beat 读到的还是旧代码（code 卷没重铺 / 容器没重启），而不是调度配置写错了。
+- **beat 日志里的「生效调度」**：启动钩子会把 DB 调度表的条目名打进日志。条目缺失说明播种没跑
+  （DB 不可达，看启动警告）或迁移没跑（表不存在），而不是调度配置写错了。
 
 手工触发与排障（不需要等 beat）：
 

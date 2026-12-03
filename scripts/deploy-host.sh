@@ -201,11 +201,12 @@ cmd_consumer() {
 }
 
 cmd_beat() {
-    # 与 entrypoint/beat.sh 一致：先刷链路缓存、补投一次采集，再自检调度表并起 DatabaseScheduler。
+    # 与 entrypoint/beat.sh 一致：先播种调度、刷链路缓存、补投一次采集，再自检调度表并起 DatabaseScheduler。
+    uv run python manage.py seed_periodic_tasks || echo "警告：调度播种失败，beat 继续启动（沿用 DB 现有条目）" >&2
     uv run python manage.py refresh_link_cache || echo "警告：启动时链路缓存刷新失败，beat 继续启动" >&2
     uv run python manage.py collect_dashboard || echo "警告：启动时大屏采集投递失败，beat 继续启动" >&2
-    uv run python manage.py shell -c "from django_celery_beat.models import PeriodicTask; from netops.celery import app; print('[beat] 代码调度条目:', sorted(app.conf.beat_schedule)); print('[beat] DB 调度表现有:', PeriodicTask.objects.count(), '条')" \
-        || echo "警告：beat 调度自检失败（表未迁移或 DB 不可达，不影响代码侧调度）" >&2
+    uv run python manage.py shell -c "from django_celery_beat.models import PeriodicTask; print('[beat] DB 调度条目:', sorted(PeriodicTask.objects.values_list('name', flat=True)))" \
+        || echo "警告：beat 调度自检失败（表未迁移或 DB 不可达，不影响已播种调度）" >&2
     exec uv run celery -A netops beat \
         --loglevel="$CELERY_LOGLEVEL" \
         --scheduler=django_celery_beat.schedulers:DatabaseScheduler \

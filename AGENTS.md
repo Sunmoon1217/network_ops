@@ -192,7 +192,10 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `docs.push_document`，领域内普通任务不接 core Task，进度用 `Document.status` 表达）。
   平台高频心跳 `core.integrations.probe_all` 也只记异常：正常探活不建 Task，失败才补一条
   `integration_probe` 记录。
-  broker/backend 都是 Redis，**必须有 worker 消费**；大屏三链周期都在 `CELERY_BEAT_SCHEDULE`，
+  broker/backend 都是 Redis，**必须有 worker 消费**；beat 周期条目的清单在 `core/taskcatalog.py`
+  （大屏三链 / 巡检 / 探活都列在「周期任务目录」），由 `seed_periodic_tasks` 播种进
+  django_celery_beat 的 DB 表——**只在缺失时创建，之后调度以 DB 为准**（admin 里按分组展示、
+  开关写 `PeriodicTask.enabled`，settings 里已没有 `CELERY_BEAT_SCHEDULE` 种子）；
   仓库外不要再挂调度器；队列分组（celery / access_flow / fast）见 `CELERY_TASK_ROUTES`，
   改路由要等旧队列排空再滚动（旧 worker 只认旧 `-Q`）。细节：handbook/ingest.md、analysis.md、docs-domain.md。
 - **采集器边界**：`ingest/collectors/` 只做「调外部接口 → 归一成可 JSON 序列化的 dict」
@@ -214,8 +217,8 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `/app`）。`repo` 命名卷、`data` 只读 bind（首次先 `mkdir -p data`）、`conf/` 只读 bind（重跑
   `code-init` 都不覆盖）。app / worker / worker-fast / consumer / **beat** 五进程并存：worker 消费
   `celery,access_flow`，worker-fast 只消费 `fast`（beat 周期心跳，路由在 `CELERY_TASK_ROUTES`）；
-  beat 单实例、调度持久化在 django_celery_beat 的 DB 表（settings 的 `CELERY_BEAT_SCHEDULE`
-  启动时自动 UPSERT），启动先刷链路缓存。
+  beat 单实例、调度持久化在 django_celery_beat 的 DB 表（条目由 `seed_periodic_tasks`
+  启动时播种，只在缺失时创建、之后以 DB 为准），启动先播种、再刷链路缓存。
   nginx 用**变量式** upstream + 启动时推 `resolver`；conf.d 必须 `$http_host` 透传 Host（否则后台
   登录 403）。细节：[`handbook/deploy.md`](handbook/deploy.md)。
 - **双入口静态托管**：`frontend/dist/` 有 `index.html`（主站 `#app`）与 `dashboard.html`
