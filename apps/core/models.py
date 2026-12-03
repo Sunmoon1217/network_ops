@@ -383,6 +383,66 @@ class IntegrationHealth(models.Model):
         return f"{self.system}/{self.instance}: {self.get_status_display()}"
 
 
+class PeriodicTaskCatalog(models.Model):
+    """周期任务目录：beat 调度条目与链内任务的运维台账（分组 / 显示名 / 说明）。
+
+    行由播种命令按 ``core.taskcatalog`` 清单 upsert，admin 只读展示 + 开关动作；
+    开关本体在 django_celery_beat 的 ``PeriodicTask.enabled``（调度以 DB 为准），
+    本表不存 enabled，展示时实时反查。分组让大屏 / 巡检 / 探活的任务单独列出。
+    """
+
+    KIND_CHOICES = (("beat", "周期调度"), ("chain", "链内触发"))
+    GROUP_CHOICES = (
+        ("dashboard", "大屏供数"),
+        ("inspection", "巡检"),
+        ("integration", "外部探活"),
+    )
+
+    name = models.CharField(max_length=100, unique=True, verbose_name="条目标识", help_text="beat 型为调度条目名，chain 型为 Celery 任务全名")
+    task = models.CharField(max_length=100, verbose_name="Celery 任务名")
+    display_name = models.CharField(max_length=100, verbose_name="显示名")
+    group = models.CharField(max_length=32, choices=GROUP_CHOICES, verbose_name="分组")
+    kind = models.CharField(max_length=16, choices=KIND_CHOICES, default="beat", verbose_name="类型")
+    description = models.CharField(max_length=255, blank=True, default="", verbose_name="说明")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    class Meta:
+        verbose_name = "周期任务目录"
+        verbose_name_plural = verbose_name
+        ordering = ("group", "kind", "name")
+
+    def __str__(self):
+        return f"{self.display_name}（{self.get_group_display()}）"
+
+    @property
+    def periodic_task(self):
+        """关联的调度条目（beat 型才有）；链内任务或 DB 缺条目返回 ``None``。"""
+        if self.kind != "beat":
+            return None
+        from django_celery_beat.models import PeriodicTask
+
+        return PeriodicTask.objects.filter(name=self.name).first()
+
+    @property
+    def enabled(self) -> bool | None:
+        """开关状态：beat 型反查 ``PeriodicTask.enabled``（DB 缺条目视为停用）；链内任务恒 ``None``。"""
+        pt = self.periodic_task
+        return bool(pt.enabled) if pt else None
+
+    @property
+    def schedule_display(self) -> str:
+        """调度摘要：区间型「每 N 秒」、crontab 型五段表达式；链内任务为空串。"""
+        pt = self.periodic_task
+        if not pt:
+            return ""
+        if pt.interval:
+            return f"每 {pt.interval.every} 秒"
+        if pt.crontab:
+            c = pt.crontab
+            return f"cron({c.minute} {c.hour} {c.day_of_month} {c.month_of_year} {c.day_of_week})"
+        return "—"
+
+
 class RuntimeSetting(models.Model):
     """运行时运营旋钮：跨进程的阈值 / 展示口径，admin 维护、消费方调用时现读。
 

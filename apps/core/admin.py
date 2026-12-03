@@ -2,7 +2,21 @@ from django import forms
 from django.contrib import admin
 
 from . import tasktypes
-from .models import IntegrationConfig, IntegrationCredential, IntegrationHealth, RuntimeSetting, SlsLogstore, SlsProject, SlsQueryTemplate, Stage, Task, Token, User, UserPreference
+from .models import (
+    IntegrationConfig,
+    IntegrationCredential,
+    IntegrationHealth,
+    PeriodicTaskCatalog,
+    RuntimeSetting,
+    SlsLogstore,
+    SlsProject,
+    SlsQueryTemplate,
+    Stage,
+    Task,
+    Token,
+    User,
+    UserPreference,
+)
 from .runtime import SETTING_HELP
 
 admin.site.site_header = "网络运维管理平台"
@@ -367,6 +381,83 @@ class RuntimeSettingAdmin(admin.ModelAdmin):
     form = RuntimeSettingForm
     list_display = ("key", "value", "updated_at")
     search_fields = ("key",)
+
+
+class CatalogEnabledFilter(admin.SimpleListFilter):
+    """按调度条目的真实开关状态过滤（enabled 存在 PeriodicTask，不在目录行上）。"""
+
+    title = "启用状态"
+    parameter_name = "enabled"
+
+    def lookups(self, request, model_admin):
+        return [("true", "启用"), ("false", "停用"), ("missing", "无调度条目")]
+
+    def queryset(self, request, queryset):
+        from django_celery_beat.models import PeriodicTask
+
+        beat = queryset.filter(kind="beat")
+        value = self.value()
+        if value == "true":
+            return beat.filter(name__in=PeriodicTask.objects.filter(enabled=True).values("name"))
+        if value == "false":
+            return beat.filter(name__in=PeriodicTask.objects.filter(enabled=False).values("name"))
+        if value == "missing":
+            return beat.exclude(name__in=PeriodicTask.objects.values("name"))
+        return queryset
+
+
+@admin.register(PeriodicTaskCatalog)
+class PeriodicTaskCatalogAdmin(admin.ModelAdmin):
+    """周期任务目录：按分组聚合展示，开关动作写 ``PeriodicTask.enabled``（下一轮 beat 生效）。
+
+    台账行由播种命令 upsert，这里不提供增删改；链内任务（kind=chain）没有调度条目，
+    开关动作会跳过。条目缺失 = 播种没跑（beat 启动钩子 / 手动 ``manage.py seed_periodic_tasks``）。
+    """
+
+    list_display = ("id", "display_name", "group", "kind", "task", "schedule_summary", "toggle", "description")
+    list_filter = ("group", "kind", CatalogEnabledFilter)
+    search_fields = ("name", "display_name", "task", "description")
+    actions = ("enable_tasks", "disable_tasks")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    @admin.display(description="调度")
+    def schedule_summary(self, obj):
+        return obj.schedule_display or "—"
+
+    @admin.display(description="启用", boolean=True)
+    def toggle(self, obj):
+        return obj.enabled
+
+    def _set_enabled(self, request, queryset, value):
+        from django.contrib import messages
+        from django_celery_beat.models import PeriodicTask
+
+        names = list(queryset.filter(kind="beat").values_list("name", flat=True))
+        if not names:
+            self.message_user(request, "所选条目均为链内任务，没有可开关的调度。", messages.WARNING)
+            return
+        updated = PeriodicTask.objects.filter(name__in=names).update(enabled=value)
+        self.message_user(
+            request,
+            f"已{'启用' if value else '停用'} {updated} 条调度（下一轮 beat 生效）；目录行实时反查状态。",
+            messages.SUCCESS,
+        )
+
+    @admin.action(description="启用所选任务的调度")
+    def enable_tasks(self, request, queryset):
+        self._set_enabled(request, queryset, True)
+
+    @admin.action(description="停用所选任务的调度")
+    def disable_tasks(self, request, queryset):
+        self._set_enabled(request, queryset, False)
 
 
 class SlsLogstoreInline(admin.TabularInline):

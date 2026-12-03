@@ -161,28 +161,32 @@ queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysi
 
 **beat 的启动钩子**（`entrypoint/beat.sh`，`scripts/deploy-host.sh` 的 `cmd_beat` 同构）：
 
-1. `python manage.py refresh_link_cache` —— **同步**刷一次链路缓存（失败只警告、不阻塞启动）；
-2. `python manage.py collect_dashboard` —— **投递**一次设备组 + Autotask 采集（异步，worker 消费）。
+1. `python manage.py seed_periodic_tasks` —— 播种周期任务（失败只警告、不阻塞启动）；
+2. `python manage.py refresh_link_cache` —— **同步**刷一次链路缓存（失败只警告、不阻塞启动）；
+3. `python manage.py collect_dashboard` —— **投递**一次设备组 + Autotask 采集（异步，worker 消费）。
    为什么必须补这一次：Celery 的 interval 条目在**首次加入时**把 `last_run_at` 记为「加入时刻」
    （`celery.beat.Entry`），第一次发送要等满一个周期。Autotask 默认 600s，不补投的话 beat 起来
    后前 10 分钟大屏没有工单 / SLB / 巡检数据——这不是调度没生效。
-3. `manage.py shell -c "...print(sorted(app.conf.beat_schedule)); print(PeriodicTask.objects.count())"`
-   自检**代码侧调度条目**与 **DB 调度表**：条目数对不上 = 迁移没跑（表不存在）或代码还是旧的
-   （code 卷没重铺、容器没重启），不是调度写错。
-4. `exec celery -A netops beat --scheduler=django_celery_beat.schedulers:DatabaseScheduler
+4. `manage.py shell -c "...print(sorted(PeriodicTask.objects.values_list('name', flat=True)))"`
+   自检 **DB 调度表**：条目缺失 = 播种没跑（DB 不可达）或迁移没跑（表不存在）。
+5. `exec celery -A netops beat --scheduler=django_celery_beat.schedulers:DatabaseScheduler
    --pidfile=/tmp/celerybeat.pid`。
 
-**调度持久化在 DB（django_celery_beat）**：启动时 DatabaseScheduler 把 settings 的
-`CELERY_BEAT_SCHEDULE` 自动 UPSERT 进 `PeriodicTask` 表（settings 就是种子 + 对账基准，
-不需要手写种子迁移）；beat 运行中每 5 分钟全量对账一次，页面改动经 `PeriodicTasks.last_update`
-即时触发增量同步。本地 `--schedule` 状态文件不再需要；pidfile 仍在 `/tmp`（`/app` 是只读
-code 卷，写 cwd 会 EROFS）。beat **单实例**，不能 scale（会重复调度）。**换代码后只重启
-`beat` 不够**：code 卷没重铺时它读到的还是旧 settings，必须先 `docker compose up -d
-code-init` 再重启 `beat`；`django_celery_beat` 的表迁移由 app 启动时的 `migrate_if_needed`
-负责（beat / worker 不自己跑迁移）。
+**调度持久化在 DB（django_celery_beat）**：settings 不再存 `CELERY_BEAT_SCHEDULE` 种子——
+周期条目清单在 `core/taskcatalog.py`，由 `seed_periodic_tasks` 播种进 `PeriodicTask` 表
+（**只在缺失时创建**，之后调度完全以 DB 为准；已存在条目的间隔与开关不会被播种还原，
+调整环境旋钮后可用 `--update-schedule` 强制把间隔刷回 settings 当前值）。admin 的
+「周期任务目录」（`core.PeriodicTaskCatalog`）按分组（大屏供数 / 巡检 / 外部探活）展示
+台账并承载开关动作——开关直接写 `PeriodicTask.enabled`，beat 运行中经 `PeriodicTasks.last_update`
+即时生效（每 5 分钟还有一次全量对账）。目录里 `kind=chain` 的链内任务（如大屏写库）
+没有调度条目，只做展示、不可开关。本地 `--schedule` 状态文件不再需要；pidfile 仍在 `/tmp`
+（`/app` 是只读 code 卷，写 cwd 会 EROFS）。beat **单实例**，不能 scale（会重复调度）。
+**换代码后只重启 `beat` 不够**：code 卷没重铺时它读到的还是旧代码，必须先
+`docker compose up -d code-init` 再重启 `beat`；`django_celery_beat` 的表迁移由 app 启动时的
+`migrate_if_needed` 负责（beat / worker 不自己跑迁移）。
 
 两条启动路径（`entrypoint/beat.sh` 与 `scripts/deploy-host.sh` 的 `cmd_beat`）必须同构，
-由 `tests/deploy/test_beat_startup_hooks.py` 对账：同步刷链路缓存 → 补投两个采集源 →
+由 `tests/deploy/test_beat_startup_hooks.py` 对账：播种 → 同步刷链路缓存 → 补投两个采集源 →
 打印生效调度 → `exec celery beat`，且每步都有 `|| echo` 兜底（`set -e` 下失败不阻塞启动）。
 漏掉补投会让大屏空 10 分钟，而调度条目测试全绿——这类脚本级回归只有这条契约能拦住。
 

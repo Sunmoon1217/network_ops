@@ -254,8 +254,8 @@ def register_providers():
     register_provider(ZabbixProvider(system="zabbix", instance="default"))
 ```
 
-**调度者（2026-11-16 补）**：用 **Celery beat 周期任务**触发——在 `netops/celery.py` 的
-`beat_schedule` 注册一条（默认每 5 分钟）`core.integrations.probe_all` 任务，逐 provider
+**调度者（2026-11-16 补）**：用 **Celery beat 周期任务**触发——`core/taskcatalog.py` 清单里的
+`integration-health` 条目（默认每 5 分钟）经 `seed_periodic_tasks` 播种进 DB，beat 逐 provider
 `acquire()` 成功即记 ok、异常记 down + error。beat 进程本就不建 client（见 §「释放钩子」），
 探测在 worker 里执行，与实例亲和检查同一套循环亲和逻辑（provider 内判定，core 不懂事件循环）。
 

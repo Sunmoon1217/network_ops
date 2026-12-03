@@ -17,6 +17,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core.models import IntegrationHealth, Task, User
+from core.taskcatalog import entries as taskcatalog_entries
 
 INTEGRATIONS_URL = "/api/core/integrations/"
 
@@ -144,8 +145,9 @@ def test_api_lists_instances_and_health(registry, operator, db):
 
 
 def test_beat_schedule_matches_task_name():
-    entry = settings.CELERY_BEAT_SCHEDULE["integration-health"]
-    assert entry["task"] == settings.INTEGRATION_PROBE_TASK
+    entry = next(e for e in taskcatalog_entries() if e.name == "integration-health")
+    assert entry.task == settings.INTEGRATION_PROBE_TASK
+    assert entry.interval_seconds == settings.INTEGRATION_PROBE_SECONDS
 
     from core.tasks import probe_integration_health
 
