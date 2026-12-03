@@ -127,6 +127,7 @@ class StageInline(admin.TabularInline):
 
 @admin.register(Task)
 class TaskAdmin(admin.ModelAdmin):
+    actions = ("cancel_tasks",)
     list_display = (
         "id",
         "task_type",
@@ -154,6 +155,22 @@ class TaskAdmin(admin.ModelAdmin):
         if not obj.target_id:
             return "—"
         return f"{obj.target_label or '?'}（{obj.target_type}#{obj.target_id}）"
+
+    @admin.action(description="取消所选任务（标记 cancelled 并尽力 revoke）")
+    def cancel_tasks(self, request, queryset):
+        """批量取消：与 ``/api/core/tasks/<id>/cancel/`` 同一入口（core.tasks.cancel）。"""
+        from django.contrib import messages
+
+        from .tasks import cancel
+
+        count = 0
+        for task in queryset.exclude(status__in=("success", "failed", "cancelled")):
+            cancel(task)
+            count += 1
+        if count:
+            self.message_user(request, f"已取消 {count} 条任务。", messages.SUCCESS)
+        else:
+            self.message_user(request, "所选任务均已结束，未做取消。", messages.WARNING)
 
 
 @admin.register(Stage)

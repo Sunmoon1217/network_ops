@@ -6,7 +6,7 @@
 """
 
 from .accessflow import AccessFlow
-from .dashboard import CollectionRun, DashboardMetric, ItsmCase, LinkTarget, MetricSample
+from .dashboard import CollectionRun, DashboardMetric, ItsmCase, LinkTarget, MetricSample, RuntimeMonitor
 from .inspection import InspectionConfig, InspectionMetricDaily, InspectionRun, InspectionSample, InspectionTarget
 from .internet import InternetAnalysis
 
@@ -18,6 +18,7 @@ __all__ = [
     "ItsmCase",
     "CollectionRun",
     "LinkTarget",
+    "RuntimeMonitor",
     "InspectionConfig",
     "InspectionTarget",
     "InspectionSample",

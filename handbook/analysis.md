@@ -286,11 +286,14 @@ SLB_Rule规则 / 服务器地址#端口 / 负责人。几个别顺手改坏的�
 访问流是「celery 队列 → Redis Stream → 单写者 consumer」三段接力，任何一段卡死
 （worker 挂了 / consumer OOM 循环 / 毒消息反复重投）都表现为**静默积压**——
 2026-10 的实盘事故就是 Stream 里 47 条消息无人消化、consumer 反复 OOM 重启，外部没有任何信号。
-本模块把三段的关键指标一次采出来，供三个出口共用：
+本模块把三段的关键指标一次采出来，供四个出口共用：
 
 - `manage.py queue_status`：人看表格 / `--json` 机器可读，超阈值退出码 1（可接 cron 告警）；
 - `/api/analysis/queue-status/`：前端 Home 页的积压监控卡片每 30s 轮询；
-- `manage.py queue_backlog`：积压**明细**（`collect_backlog`），回答「积压了哪些」。
+- `manage.py queue_backlog`：积压**明细**（`collect_backlog`），回答「积压了哪些」；
+- admin「运行监控」页（`/admin/analysis/runtimemonitor/`）：queue / redis / celery 三个采集
+  模块一轮快照的服务端渲染，挂在 `RuntimeMonitor`（`CollectionRun` 的代理模型）changelist
+  位置借侧栏入口，meta refresh 30s 自动刷新，只读、无自有数据表。
 
 采集全是 O(1) 的 Redis 命令（LLEN / HLEN / XLEN / XINFO GROUPS / XPENDING 明细限量 50 条 /
 GET），不碰 worker、不碰数据库，30s 轮询无压力。
