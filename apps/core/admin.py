@@ -2,7 +2,8 @@ from django import forms
 from django.contrib import admin
 
 from . import tasktypes
-from .models import IntegrationConfig, IntegrationCredential, IntegrationHealth, SlsLogstore, SlsProject, SlsQueryTemplate, Stage, Task, Token, User, UserPreference
+from .models import IntegrationConfig, IntegrationCredential, IntegrationHealth, RuntimeSetting, SlsLogstore, SlsProject, SlsQueryTemplate, Stage, Task, Token, User, UserPreference
+from .runtime import SETTING_HELP
 
 admin.site.site_header = "网络运维管理平台"
 admin.site.site_title = "网络运维管理平台"
@@ -326,6 +327,29 @@ class IntegrationHealthAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+class RuntimeSettingForm(forms.ModelForm):
+    """旋钮编辑表单：value 的 help_text 随所选 key 给出运维口径说明。"""
+
+    class Meta:
+        model = RuntimeSetting
+        fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        key = self.initial.get("key") or getattr(self.instance, "key", "")
+        if key in SETTING_HELP:
+            self.fields["value"].help_text = SETTING_HELP[key]
+
+
+@admin.register(RuntimeSetting)
+class RuntimeSettingAdmin(admin.ModelAdmin):
+    """运行时运营旋钮：消费方调用时现读（不缓存），改完下一轮调用即生效，无需重启。"""
+
+    form = RuntimeSettingForm
+    list_display = ("key", "value", "updated_at")
+    search_fields = ("key",)
 
 
 class SlsLogstoreInline(admin.TabularInline):

@@ -6,6 +6,7 @@ from django.contrib.auth.models import AbstractUser
 from django.db import models
 
 from core import tasktypes
+from core.runtime import SETTING_KEY_CHOICES
 
 
 class User(AbstractUser):
@@ -380,3 +381,24 @@ class IntegrationHealth(models.Model):
 
     def __str__(self):
         return f"{self.system}/{self.instance}: {self.get_status_display()}"
+
+
+class RuntimeSetting(models.Model):
+    """运行时运营旋钮：跨进程的阈值 / 展示口径，admin 维护、消费方调用时现读。
+
+    key 是白名单（``core.runtime.SETTING_DEFAULTS``），未建行回落代码默认值；
+    读取层见 ``core/runtime.py``。只放「改完要立即生效」的运营旋钮——beat 周期、
+    任务名、部署级开关不进这张表（那些是 settings / 契约常量）。
+    """
+
+    key = models.CharField(max_length=64, choices=SETTING_KEY_CHOICES, unique=True, verbose_name="参数")
+    value = models.JSONField(verbose_name="值")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    class Meta:
+        verbose_name = "运行时参数"
+        verbose_name_plural = verbose_name
+        ordering = ("key",)
+
+    def __str__(self):
+        return f"{self.key}={self.value}"

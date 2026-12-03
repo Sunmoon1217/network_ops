@@ -122,7 +122,7 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
 数组按最终状态重算），重放不脏数据。处理失败**不 ack**：留在 PEL 等下一轮收尸，
 失败在日志里持续可见。
 
-**重投到阈值判死**（`ACCESS_FLOW_MAX_DELIVERIES`，默认 20）：处理**之前**查 XPENDING，
+**重投到阈值判死**（运行时参数 `ACCESS_FLOW_MAX_DELIVERIES`，默认 20，后台「运行时参数」可改）：处理**之前**查 XPENDING，
 投递次数达标就 `XACK + XDEL` 并打 `critical` 点名设备。原因是超大载荷 OOM 是 SIGKILL，
 进程进不了 `except`，只有处理前检查能断掉「重投 → 打挂 → 重启 → 再重投」死循环
 （2026-10 事故与 2026-11 复发都是这个形态）。判死丢的只是派生缓存快照，需要时
@@ -137,7 +137,8 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
   consumer 完成，重试耗尽才把 Task 收尾为失败；
 - 只做展开与投递，**不写库**；路由到独立队列 `access_flow`；
 - 任务级 `acks_late` + `reject_on_worker_lost`：worker 崩溃/被杀时任务重回队列；
-- **背压**：`backlog() > ACCESS_FLOW_MAX_QUEUE` 就 `self.retry(countdown=2)` 让路——
+- **背压**：`backlog() > get_setting("ACCESS_FLOW_MAX_QUEUE")`（运行时参数，默认 500）就
+  `self.retry(countdown=2)` 让路——
   **绝不在任务里 sleep**，那会占死 worker 进程，执行队列的进程全被占住就整池瘫痪；
 - **同设备互斥**：`device_lock` 用 `blocking=False`，拿不到立刻重试（等待同样是占死进程）；
 - `max_retries=150` × 2s ≈ 5 分钟上限：队列持续堵塞时必须以可见的 FAILURE 收场，
@@ -149,11 +150,11 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
 |----|-----|------|
 | `socket_timeout` | 10s | **必须 > 消费端 `XREADGROUP` 的 `block`（5s）**：两者相等时 stream 一空，服务端阻塞满 5s 才回包、客户端 5s 就断读，每轮必抛 TimeoutError（实测消费循环空转 32 次/6 分钟） |
 | `decode_responses` | `False` | 消息体按 bytes 处理；**凡读响应做比较/拼接/展示都要过 `as_str()`**——组名是 bytes 时与 str 常量比较恒为 False，`str(bytes)` 又会拼出 `"b'...'"` 伪 ID（喂给 XRANGE 报错） |
-| Stream `maxlen` | `ACCESS_FLOW_MAX_QUEUE * 4` | 背压是主动限流，maxlen 是爆内存的最后防线 |
+| Stream `maxlen` | `ACCESS_FLOW_MAX_QUEUE * 4` | 背压是主动限流，maxlen 是爆内存的最后防线（值为运行时参数，消费/生产侧每次现读） |
 | 心跳 TTL | 300s | 每轮循环**开头**盖章（不能等 `XREADGROUP` 成功：读超时走 except 也该盖章，否则持续失败会让心跳停更、把活着的进程判死） |
 | 设备锁 | 600s | 超时后 Redis 自动释放，`release()` 失败只告警 |
 | consumer `--count` | 10 | 单轮内存上界：一条消息 = 一台设备整机快照，最坏几十 MB；处理循环弹出即释放 |
-| `ACCESS_FLOW_MAX_DELIVERIES` | 20 | 毒消息判死阈值，必须大于监控告警线 10 |
+| `ACCESS_FLOW_MAX_DELIVERIES` | 20 | 毒消息判死阈值（运行时参数），必须大于监控告警线 10 |
 | worker `--max-tasks-per-child` | 50 | 子进程按任务数轮换；大设备展开留下的 RSS 不会归还，长期不轮换会持续上涨 |
 
 **积压口径是 `XINFO GROUPS` 的 `lag`，不是 XLEN**：XACK 不删条目，已消费的会一直躺到
@@ -376,8 +377,9 @@ target label（不含 host / ifname），前端一次请求拿全。缓存未生
   `label` 可随意改；`host` / `ifname` 只给采集侧，不下发免认证接口。
 - **刷新**：`ingest.refresh_link_cache`（beat 周期 `DASHBOARD_LINK_REFRESH_SECONDS`，默认
   180s）与管理命令 `python manage.py refresh_link_cache [--check]`；beat 启动时先同步刷一次
-  （失败不阻塞，下个周期重试）。TTL `DASHBOARD_LINK_CACHE_TTL`（默认 600s）大于刷新周期，
-  Zabbix 抖动时还能读到上一份。
+  （失败不阻塞，下个周期重试）。TTL `DASHBOARD_LINK_CACHE_TTL`（运行时参数，默认 600s）大于
+  刷新周期，Zabbix 抖动时还能读到上一份；折线窗口 `DASHBOARD_LINK_WINDOW_HOURS`（运行时参数，
+  默认 3 小时）同样是后台「运行时参数」可改，下一轮刷新生效。
 - **失败隔离**：单条链路失败只 warning、其余照常；全部失败抛 `LinkCollectionError`（消息里
   带每个 target 的原因摘要、`from None` 去掉异常链），全挂时**不再逐条 warning**。
   - 管理命令：异常照旧上抛 → 非零退出（`refresh_link_cache` 的 `CommandError`）。

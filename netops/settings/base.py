@@ -132,15 +132,13 @@ CELERY_RESULT_BACKEND = REDIS_URL
 MCP_ENABLED = _env_bool("MCP_ENABLED", _ENV_DEFAULTS["MCP_ENABLED"])
 MCP_RATE_LIMIT_PER_MINUTE = int(os.environ.get("MCP_RATE_LIMIT_PER_MINUTE", "60"))
 
-# 访问流重建链路：阈值口径与任务名对账见 handbook/analysis.md。
-ACCESS_FLOW_MAX_QUEUE = int(os.environ.get("ACCESS_FLOW_MAX_QUEUE", "500"))
+# 访问流重建链路：任务名与任务类型名的唯一定义处，背压 / 判死阈值已迁
+# core.RuntimeSetting（admin 可改，见 core/runtime.py）；口径见 handbook/analysis.md。
 ACCESS_FLOW_DISPATCH = _env_bool("ACCESS_FLOW_DISPATCH", True)
 # 配置保存后投递的是 core.Task（任务页可见），不是裸 Celery 消息：
 # 任务类型名（core.tasktypes 注册键）与执行阶段任务名分开定义。
 ACCESS_FLOW_TASK_TYPE = "access_flow_rebuild"
 ACCESS_FLOW_TASK = "analysis.run_access_flow_rebuild_stage"
-# 毒消息判死阈值（consumer 处理前检查）；必须大于 queue_monitor 的告警线 max_deliveries=10
-ACCESS_FLOW_MAX_DELIVERIES = int(os.environ.get("ACCESS_FLOW_MAX_DELIVERIES", "20"))
 
 # 大屏采集 / 写库两段链路：DASHBOARD_WRITE_TASK 是任务名的唯一定义处，
 # 与 analysis.tasks 的 name= 及测试对账。payload 方案见 handbook/analysis.md。
@@ -165,11 +163,10 @@ DASHBOARD_COLLECT_SECONDS = int(os.environ.get("DASHBOARD_COLLECT_SECONDS", "180
 DASHBOARD_AUTOTASK_SECONDS = int(os.environ.get("DASHBOARD_AUTOTASK_SECONDS", "600"))
 
 # 链路带宽走 Zabbix 直取 + Redis 缓存，不落库：conf/links.json 是采集清单的唯一权威。
+# 窗口小时数与缓存 TTL 已迁 core.RuntimeSetting（admin 可改）。
 DASHBOARD_LINKS_FILE = os.environ.get("DASHBOARD_LINKS_FILE", "conf/links.json")
 DASHBOARD_LINK_CACHE_KEY = "dashboard:link:series"
-DASHBOARD_LINK_CACHE_TTL = int(os.environ.get("DASHBOARD_LINK_CACHE_TTL", "600"))
 DASHBOARD_LINK_REFRESH_SECONDS = int(os.environ.get("DASHBOARD_LINK_REFRESH_SECONDS", "180"))
-DASHBOARD_LINK_WINDOW_HOURS = int(os.environ.get("DASHBOARD_LINK_WINDOW_HOURS", "3"))
 # 大屏是高频心跳：成功不建 Task，只有异常才补一条失败记录（record_failed_task）。
 DASHBOARD_COLLECT_TASK_TYPE = "dashboard_collect"
 DASHBOARD_WRITE_TASK_TYPE = "dashboard_write"

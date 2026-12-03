@@ -12,8 +12,9 @@ import signal
 from logging import getLogger
 from typing import cast
 
-from django.conf import settings
 from django.core.management.base import BaseCommand
+
+from core.runtime import get_setting
 
 logger = getLogger(__name__)
 
@@ -101,7 +102,8 @@ class Command(BaseCommand):
 
         # 判死必须在处理**之前**：超大载荷 OOM 是 SIGKILL，进不了 except
         deliveries = self._deliveries(client, message_id)
-        if deliveries is not None and deliveries >= settings.ACCESS_FLOW_MAX_DELIVERIES:
+        max_deliveries = get_setting("ACCESS_FLOW_MAX_DELIVERIES")
+        if deliveries is not None and deliveries >= max_deliveries:
             client.xack(STREAM, GROUP, message_id)
             client.xdel(STREAM, message_id)
             hostname = as_str(fields.get(b"hostname", fields.get("hostname")))
@@ -109,7 +111,7 @@ class Command(BaseCommand):
             logger.critical(
                 "访问流消息判死（已投递 %s 次 ≥ %s），丢弃并停止重投: message=%s device=%s(%s)；如需重建: manage.py rebuild_access_flows --device %s",
                 deliveries,
-                settings.ACCESS_FLOW_MAX_DELIVERIES,
+                max_deliveries,
                 as_str(message_id),
                 device_id,
                 hostname,
