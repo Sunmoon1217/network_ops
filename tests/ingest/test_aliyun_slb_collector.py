@@ -96,9 +96,10 @@ def _fake_call(overrides: dict | None = None):
 
 def _enable_aliyun():
     """让 collect_slb 认为阿里云已配置（真实凭据不参与，因为 slb_call 已被替换）。"""
-    from core.models import IntegrationConfig
+    from core.models import IntegrationConfig, IntegrationCredential
 
-    IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou", access_key_id="ak", access_key_secret="sk")
+    row = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou")
+    IntegrationCredential.objects.create(config=row, name="采集", access_key_id="ak", access_key_secret="sk", is_default=True)
 
 
 def test_collect_slb_normalizes_instance_listeners_and_groups(monkeypatch, db):

@@ -7,7 +7,8 @@
 > **现状文档见 [`../integrations.md`](../integrations.md)**——本文保留设计论证与未完成部分。
 > **2026-11-30 变更**：Zabbix / 阿里云 / autotask 的连接配置（地址、token、账号密码、AK/SK、
 > region、endpoint）已改由数据库提供（`core.IntegrationConfig`，admin 维护，解析在
-> `core/integrations/config.py`）；下文「密钥不落库」边界只对 Dify 仍然成立。
+> `core/integrations/config.py`）；**2026-12-02 起 Dify 也迁入**（API Key 存 `token`、
+> dataset 与分段参数存 `params`），四套「密钥不落库」边界全部放开。
 > 分层总图与依赖矩阵见 [`layering.md`](layering.md)；core 的任务机制（已落地）见
 > [`../tasks.md`](../tasks.md)。
 
@@ -29,7 +30,7 @@
 |---|---|---|---|
 | 阿里云 | `core.IntegrationConfig`（region + endpoints + accounts） | `core/integrations/aliyun/client.py` | 同步 SDK，per-call `AcsClient` / ASAPI |
 | Zabbix | `core.IntegrationConfig`（url + token/user/password） | `core/integrations/providers/zabbix/client.py` | **异步进程级单例**，绑事件循环 |
-| Dify | `settings.DIFY_CONFIG`（api_base_url + api_key + dataset_id） | `apps/docs/dify.py` | 同步 `requests`，无状态 |
+| Dify | `core.IntegrationConfig`（base_url + token=API Key + params=dataset/分段） | `apps/docs/dify.py` | 同步 `requests`，无状态 |
 | Autotask | `core.IntegrationConfig`（base_url / timeout） | `apps/ingest/collectors/autotask/client.py` | 异步 `httpx2`，per-call |
 
 四套配置字段名各不相同（`url` / `api_base_url`）、超时散落、错误语义三套
@@ -37,7 +38,8 @@
 
 > 上表是 2026-11-16 的盘点原貌。**2026-11-19 Step 1 已统一**：四套配置都有
 > `base_url` / `credential_ref` / `timeout` / `enabled`，autotask 地址走 `AUTOTASK_BASE_URL`。
-> （2026-11-30 起 Zabbix / 阿里云 / autotask 这三套改由 `core.IntegrationConfig` 提供。）
+> （2026-11-30 起 Zabbix / 阿里云 / autotask 这三套改由 `core.IntegrationConfig` 提供；
+> 2026-12-02 起 Dify 也迁入 `core.IntegrationConfig`，四套连接配置全部由数据库提供。）
 
 ### Zabbix 单例已经是目标形态，只是住错了地方
 

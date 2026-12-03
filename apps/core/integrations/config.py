@@ -1,6 +1,6 @@
 """外部连接配置的数据库解析层。
 
-Zabbix / 阿里云 / Autotask 的地址与凭据统一存 ``core.IntegrationConfig``（admin 维护），
+Zabbix / 阿里云 / Autotask / Dify 的地址与凭据统一存 ``core.IntegrationConfig``（admin 维护），
 这里把它们还原成消费方已有的 CONFIG 字典形状，业务代码不用感知存储位置。
 
 只做「读库 + 归一」，不做缓存：配置改完下一轮任务即生效。异步调用方用 ``aload_*``
@@ -14,26 +14,37 @@ from typing import Any
 DEFAULT_INSTANCE = "default"
 
 
-def _credential_ref(system: str, instance: str) -> str:
+def _credential_ref(system: str, instance: str, credential: str = "") -> str:
     """凭据来源的可读标识（探活 / 排障展示用，不是值）。"""
-    return f"IntegrationConfig:{system}/{instance}"
+    return f"IntegrationConfig:{system}/{instance}/{credential or 'default'}"
+
+
+def _default_credential(row):
+    """实例的「默认且启用」凭证；未标默认则取第一条启用的，都没有返回 ``None``。"""
+    creds = [c for c in row.credentials.all() if c.enabled]
+    return next((c for c in creds if c.is_default), creds[0] if creds else None)
 
 
 def load_zabbix_config() -> dict[str, Any]:
-    """Zabbix 连接配置；未建行或必填项不全时 ``enabled=False``。"""
+    """Zabbix 连接配置；未建行或凭证不全时 ``enabled=False``。
+
+    凭证取实例下「默认且启用」的 :class:`IntegrationCredential`，``auth_type`` 按那条凭证
+    解释：``none`` 走旧口径（Token 优先，其次用户名密码），``token`` / ``password`` 显式二选一。
+    """
     from core.models import IntegrationConfig
 
     row = IntegrationConfig.objects.filter(system="zabbix", instance=DEFAULT_INSTANCE).first()
-    if row is None:
+    cred = _default_credential(row) if row else None
+    if row is None or cred is None:
         return {"base_url": "", "credential_ref": "", "timeout": 30, "enabled": False, "token": "", "user": "", "password": ""}
 
     # auth_type 显式指定时按它取；none 走旧口径：Token 优先，其次用户名密码。
-    token = row.token if row.auth_type in ("none", "token") else ""
-    user = row.username if row.auth_type in ("none", "password") else ""
-    password = row.password if row.auth_type in ("none", "password") else ""
+    token = cred.token if cred.auth_type in ("none", "token") else ""
+    user = cred.username if cred.auth_type in ("none", "password") else ""
+    password = cred.password if cred.auth_type in ("none", "password") else ""
     return {
         "base_url": row.base_url.rstrip("/"),
-        "credential_ref": _credential_ref("zabbix", DEFAULT_INSTANCE),
+        "credential_ref": _credential_ref("zabbix", DEFAULT_INSTANCE, cred.name),
         "timeout": row.timeout or 30,
         "enabled": bool(row.enabled and row.base_url and (token or (user and password))),
         "token": token,
@@ -43,21 +54,25 @@ def load_zabbix_config() -> dict[str, Any]:
 
 
 def load_aliyun_config() -> dict[str, Any]:
-    """阿里云连接配置：每个 ``instance`` 是一套账号，region / endpoints 沿用任一行。
+    """阿里云连接配置：每个 ``instance`` 是一套账号（AK/SK 在该实例行的默认凭证上），
+    region / endpoints 沿用任一行。
 
-    账号行被禁用或 AK/SK 不全时，该账号视为未配置；全局 ``enabled`` 只表示
+    账号行被禁用、无凭证或 AK/SK 不全时，该账号视为未配置；全局 ``enabled`` 只表示
     「region 已配且至少一套账号可用」。
     """
     from core.models import IntegrationConfig
 
-    rows = list(IntegrationConfig.objects.filter(system="aliyun").order_by("instance"))
-    active = [row for row in rows if row.enabled]
+    rows = list(IntegrationConfig.objects.filter(system="aliyun").prefetch_related("credentials").order_by("instance"))
+    creds = {row.instance: _default_credential(row) for row in rows}
+    active = [row for row in rows if row.enabled and creds[row.instance]]
+
     accounts = {
         row.instance: {
-            "access_key_id": row.access_key_id if row.enabled else "",
-            "access_key_secret": row.access_key_secret if row.enabled else "",
+            "access_key_id": cred.access_key_id if row.enabled else "",
+            "access_key_secret": cred.access_key_secret if row.enabled else "",
         }
         for row in rows
+        if (cred := creds[row.instance]) is not None
     }
 
     # region / endpoints / timeout 是多账号共用项：优先取启用行里的非空值
@@ -92,6 +107,46 @@ def load_autotask_config() -> dict[str, Any]:
         "credential_ref": _credential_ref("autotask", DEFAULT_INSTANCE),
         "timeout": row.timeout or 30,
         "enabled": bool(row.enabled and row.base_url),
+    }
+
+
+def load_dify_config() -> dict[str, Any]:
+    """Dify 知识库连接配置：API Key 在实例「默认且启用」凭证的 ``token`` 上，
+    dataset 与分段参数存实例行的 ``params``。
+
+    ``params`` 缺项回落到与原 env 默认一致的值；base_url / API Key / dataset_id
+    三项齐备（且行启用）时 ``enabled=True``。
+    """
+    from core.models import IntegrationConfig
+
+    row = IntegrationConfig.objects.filter(system="dify", instance=DEFAULT_INSTANCE).first()
+    cred = _default_credential(row) if row else None
+    if row is None:
+        return {
+            "base_url": "",
+            "credential_ref": "",
+            "timeout": 30,
+            "enabled": False,
+            "api_key": "",
+            "dataset_id": "",
+            "indexing_technique": "high_quality",
+            "process_mode": "automatic",
+            "segment_separator": "\n",
+            "segment_max_tokens": 500,
+        }
+
+    params = row.params or {}
+    return {
+        "base_url": row.base_url.rstrip("/"),
+        "credential_ref": _credential_ref("dify", DEFAULT_INSTANCE, cred.name) if cred else "",
+        "timeout": row.timeout or 30,
+        "enabled": bool(row.enabled and row.base_url and cred and cred.token and params.get("dataset_id")),
+        "api_key": cred.token if cred and cred.auth_type in ("none", "token") else "",
+        "dataset_id": str(params.get("dataset_id") or ""),
+        "indexing_technique": str(params.get("indexing_technique") or "high_quality"),
+        "process_mode": str(params.get("process_mode") or "automatic"),
+        "segment_separator": str(params.get("segment_separator") or "\n"),
+        "segment_max_tokens": int(params.get("segment_max_tokens") or 500),
     }
 
 

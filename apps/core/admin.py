@@ -1,7 +1,8 @@
+from django import forms
 from django.contrib import admin
 
 from . import tasktypes
-from .models import IntegrationConfig, IntegrationHealth, SlsLogstore, SlsProject, SlsQueryTemplate, Stage, Task, Token, User, UserPreference
+from .models import IntegrationConfig, IntegrationCredential, IntegrationHealth, SlsLogstore, SlsProject, SlsQueryTemplate, Stage, Task, Token, User, UserPreference
 
 admin.site.site_header = "网络运维管理平台"
 admin.site.site_title = "网络运维管理平台"
@@ -174,18 +175,136 @@ class StageAdmin(admin.ModelAdmin):
     date_hierarchy = "created_at"
 
 
+class IntegrationConfigForm(forms.ModelForm):
+    """外部连接的 admin 表单：``params`` JSON 按系统展开成独立控件，保存时打包回去。
+
+    ``param_*`` 字段只在 system=dify 的页面出现（fieldsets 按实例系统动态给）；
+    非 Dify 系统保存时不触碰 params，行上已有的未知扩展键原样保留。
+    """
+
+    PARAM_KEYS = ("dataset_id", "indexing_technique", "process_mode", "segment_separator", "segment_max_tokens")
+    PARAM_FIELDS = ("param_dataset_id", "param_indexing_technique", "param_process_mode", "param_segment_separator", "param_segment_max_tokens")
+
+    param_dataset_id = forms.CharField(label="知识库 Dataset ID", required=False, max_length=128)
+    param_indexing_technique = forms.ChoiceField(
+        label="索引方式",
+        choices=[("high_quality", "高质量（high_quality）"), ("economy", "经济（economy）")],
+        initial="high_quality",
+        required=False,
+    )
+    param_process_mode = forms.ChoiceField(
+        label="分段模式",
+        choices=[("automatic", "自动（automatic）"), ("custom", "自定义（custom）")],
+        initial="automatic",
+        required=False,
+    )
+    param_segment_separator = forms.CharField(
+        label="分段分隔符",
+        required=False,
+        strip=False,
+        help_text="仅 custom 模式生效；支持写 \\n / \\t 转义，客户端会还原，留空默认换行符",
+    )
+    param_segment_max_tokens = forms.IntegerField(label="分段 token 上限", required=False, min_value=1, initial=500)
+
+    class Meta:
+        model = IntegrationConfig
+        fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        params = self.instance.params if self.instance.pk else {}
+        self.fields["param_dataset_id"].initial = str(params.get("dataset_id") or "")
+        self.fields["param_indexing_technique"].initial = str(params.get("indexing_technique") or "high_quality")
+        self.fields["param_process_mode"].initial = str(params.get("process_mode") or "automatic")
+        self.fields["param_segment_separator"].initial = str(params.get("segment_separator") or "")
+        self.fields["param_segment_max_tokens"].initial = int(params.get("segment_max_tokens") or 500)
+
+    def clean(self):
+        cleaned = super().clean() or {}
+        if cleaned.get("system") == "dify" and not cleaned.get("param_dataset_id"):
+            self.add_error("param_dataset_id", "Dify 必填：目标知识库的 dataset_id")
+        return cleaned
+
+    def save(self, commit=True):
+        obj = super().save(commit=False)
+        if obj.system == "dify":
+            params = dict(obj.params or {})
+            max_tokens = self.cleaned_data.get("param_segment_max_tokens")
+            params.update(
+                {
+                    "dataset_id": self.cleaned_data.get("param_dataset_id") or "",
+                    "indexing_technique": self.cleaned_data.get("param_indexing_technique") or "high_quality",
+                    "process_mode": self.cleaned_data.get("param_process_mode") or "automatic",
+                    "segment_separator": self.cleaned_data.get("param_segment_separator") or "",
+                    "segment_max_tokens": int(max_tokens or 500),
+                }
+            )
+            obj.params = params
+        if commit:
+            obj.save()
+        return obj
+
+
+class IntegrationCredentialInline(admin.TabularInline):
+    """凭证子表：一实例可挂多条不同权限 / 用途的账号或 token。
+
+    自动任务取「默认且启用」的那条（未标默认则取第一条启用的）；按系统填对应列
+    （Zabbix/Dify 填 Token，阿里云填 AK/SK），无关列留空即可。
+    """
+
+    model = IntegrationCredential
+    # extra=0：Django 5 起 ModelForm 会把字段默认值当 initial，extra 空白行会被误判为
+    # 「已修改」而触发 name/auth_type 的必填校验；加凭证走 admin 的「增加一行」按钮
+    extra = 0
+    fields = ("name", "auth_type", "token", "username", "password", "access_key_id", "access_key_secret", "is_default", "enabled")
+    verbose_name = "凭证"
+    verbose_name_plural = "凭证（自动任务取「默认且启用」的那条）"
+
+
 @admin.register(IntegrationConfig)
 class IntegrationConfigAdmin(admin.ModelAdmin):
-    """外部连接接入配置：采集侧从这里读取地址 / 凭据 / 超时。"""
+    """外部连接接入配置：采集侧从这里读取地址 / 凭据 / 超时，连接参数按系统分区块展示。"""
+
+    form = IntegrationConfigForm
+    inlines = (IntegrationCredentialInline,)
+
+    class Media:
+        #: add 页按 system 下拉动态显隐连接 / 认证 / Dify 参数区块（映射在 JS 里，与 fieldsets 对应）
+        js = ("core/admin_integration_config.js",)
 
     list_display = ("id", "system", "instance", "base_url", "region", "enabled", "timeout", "updated_at")
     list_filter = ("system", "enabled")
     search_fields = ("system", "instance", "base_url", "region")
-    fieldsets = (
+
+    #: 各系统的 change 页区块；新增页（系统未定）用 ADD_FIELDSETS 全量展示。
+    #: 凭证（token / 账号密码 / AK-SK）在凭证 inline 里编辑，不占主表单区块。
+    DIFY_FIELDSETS = (
+        (None, {"fields": ("system", "instance", "enabled", "timeout")}),
+        ("连接", {"fields": ("base_url",), "description": "知识库 API 地址（含 /v1），如 https://dify.example.com/v1；API Key 在下方凭证里维护"}),
+        ("Dify 参数", {"fields": IntegrationConfigForm.PARAM_FIELDS}),
+    )
+    ALIYUN_FIELDSETS = (
+        (None, {"fields": ("system", "instance", "enabled", "timeout")}),
+        ("连接", {"fields": ("base_url", "region", "endpoints"), "description": "每个实例是一套账号，AK/SK 在下方凭证里维护"}),
+    )
+    DEFAULT_FIELDSETS = (
+        (None, {"fields": ("system", "instance", "enabled", "timeout")}),
+        ("连接", {"fields": ("base_url",)}),
+    )
+    ADD_FIELDSETS = (
         (None, {"fields": ("system", "instance", "enabled", "timeout")}),
         ("连接", {"fields": ("base_url", "region", "endpoints")}),
-        ("认证", {"fields": ("auth_type", "token", "username", "password", "access_key_id", "access_key_secret")}),
+        ("Dify 参数", {"fields": IntegrationConfigForm.PARAM_FIELDS}),
     )
+
+    def get_fieldsets(self, request, obj=None):
+        if obj is None:
+            return self.ADD_FIELDSETS
+        if obj.system == "dify":
+            return self.DIFY_FIELDSETS
+        if obj.system == "aliyun":
+            return self.ALIYUN_FIELDSETS
+        return self.DEFAULT_FIELDSETS
 
     def save_model(self, request, obj, form, change):
         """配置改完后清掉旧健康行：下轮任务重新尝试连接，不必等下一次探活。"""

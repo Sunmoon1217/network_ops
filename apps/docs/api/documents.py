@@ -301,7 +301,7 @@ def document_push(request, pk):
     if doc.status == Document.STATUS_PUSHED and not doc.pending_sync:
         return Response({"detail": "文档已推送且无待同步修改"}, status=status.HTTP_409_CONFLICT)
     if not dify.is_configured():
-        return Response({"detail": "Dify 未配置（DIFY_API_BASE_URL / DIFY_API_KEY / DIFY_DATASET_ID）"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response({"detail": dify.DIFY_NOT_CONFIGURED}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
     is_update = doc.status == Document.STATUS_PUSHED
     prev_status, prev_pending = doc.status, doc.pending_sync
@@ -320,7 +320,7 @@ def document_status(request, pk):
     if doc.status != Document.STATUS_PUSHED:
         return Response({"detail": "文档尚未推送，无索引状态可查"}, status=status.HTTP_400_BAD_REQUEST)
     if not dify.is_configured():
-        return Response({"detail": "Dify 未配置（DIFY_API_BASE_URL / DIFY_API_KEY / DIFY_DATASET_ID）"}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        return Response({"detail": dify.DIFY_NOT_CONFIGURED}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     try:
         rows = dify.indexing_status(doc.dify_batch)
     except dify.DifyError as e:
