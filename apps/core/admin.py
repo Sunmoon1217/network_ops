@@ -251,6 +251,10 @@ class IntegrationConfigAdmin(admin.ModelAdmin):
 
     form = IntegrationConfigForm
 
+    class Media:
+        #: add 页按 system 下拉动态显隐连接 / 认证 / Dify 参数区块（映射在 JS 里，与 fieldsets 对应）
+        js = ("core/admin_integration_config.js",)
+
     list_display = ("id", "system", "instance", "base_url", "region", "enabled", "timeout", "updated_at")
     list_filter = ("system", "enabled")
     search_fields = ("system", "instance", "base_url", "region")

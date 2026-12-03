@@ -53,6 +53,11 @@ def test_add_page_renders_all_sections(admin_client):
     assert "AccessKey ID" in body
 
 
+def test_add_page_includes_dynamic_toggle_script(admin_client):
+    """add 页带按 system 动态显隐区块的 JS（映射在 JS 文件里，与 fieldsets 同步维护）。"""
+    assert "core/admin_integration_config.js" in admin_client.get(ADD_URL).content.decode("utf-8")
+
+
 def test_aliyun_change_page_hides_dify_section(admin_client, db):
     row = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou")
     resp = admin_client.get(CHANGE_URL.format(pk=row.pk))
