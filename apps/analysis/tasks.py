@@ -13,6 +13,8 @@ from celery import shared_task
 from celery.exceptions import Retry
 from django.conf import settings
 
+from core.runtime import get_setting
+
 logger = logging.getLogger(__name__)
 
 
@@ -56,7 +58,7 @@ def rebuild_access_flows(self, stage_id):
     try:
         # 1) 背压：下游积压就退出重试。绝不在任务里 sleep——那会占死 worker 进程。
         try:
-            waiting = backlog() > settings.ACCESS_FLOW_MAX_QUEUE
+            waiting = backlog() > get_setting("ACCESS_FLOW_MAX_QUEUE")
         except Exception as exc:
             raise self.retry(exc=exc, countdown=2)
 
@@ -465,15 +467,16 @@ def prune_inspection():
 def run_inspection_prune_stage(self, stage_id):
     """巡检滚存阶段：删除业务日期早于保留期的历史明细、日统计与批次；保留期为 0 时跳过。
 
-    单阶段任务，成功/失败都直接反映到任务页；``INSPECTION_RETENTION_DAYS <= 0`` 走
-    ``skipped`` 收尾（任务成功但标注跳过），不产生误导性的「清理了 0 行」。
+    单阶段任务，成功/失败都直接反映到任务页；保留期读巡检配置（``InspectionConfig``
+    页面可改，改完下一轮滚存即生效），``<= 0`` 走 ``skipped`` 收尾（任务成功但标注
+    跳过），不产生误导性的「清理了 0 行」。
     """
     from datetime import timedelta
 
     from django.db import transaction
     from django.utils import timezone
 
-    from analysis.models import InspectionMetricDaily, InspectionRun, InspectionSample
+    from analysis.models import InspectionConfig, InspectionMetricDaily, InspectionRun, InspectionSample
     from core.models import Stage
     from core.tasks import update_stage_status
 
@@ -483,7 +486,7 @@ def run_inspection_prune_stage(self, stage_id):
         return {}
 
     update_stage_status(stage_id, "running")
-    days = settings.INSPECTION_RETENTION_DAYS
+    days = InspectionConfig.load().retention_days
     if days <= 0:
         logger.info("巡检保留期为 0（永久保留），跳过清理")
         update_stage_status(stage_id, "success", output_data={"skipped": "保留期为 0（永久保留）"})

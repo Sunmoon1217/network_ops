@@ -111,11 +111,12 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `ACCESS_FLOW_MAX_QUEUE` | `500` | 背压阈值，口径是 Stream **未投递积压**（`XINFO GROUPS` 的 lag，不是 XLEN）。取值理由与事故复盘见 [`analysis.md`](analysis.md) |
 | `ACCESS_FLOW_DISPATCH` | `1` | 投递总开关；测试里 conftest 统一置 False，避免保存策略就往真实 Redis 发消息 |
 | `ACCESS_FLOW_TASK` | `analysis.run_access_flow_rebuild_stage` | 执行阶段任务名的**唯一定义处**：装饰器 `name=` 与 `CELERY_TASK_ROUTES` 的 key 必须与之一致，`tests/analysis/test_access_flow_task.py` 对账 |
 | `ACCESS_FLOW_TASK_TYPE` | `access_flow_rebuild` | core 任务类型注册键：`configs.trigger` 按它 `create_task`（任务页可见），`analysis` 在 `ready()` 注册；与执行任务名分开，`creatable=False` |
-| `ACCESS_FLOW_MAX_DELIVERIES` | `20` | consumer 处理前判死阈值（投递次数达标即 XACK+XDEL）；必须大于监控告警线 `max_deliveries=10`，理由见 [`analysis.md`](analysis.md) |
+
+背压阈值（`ACCESS_FLOW_MAX_QUEUE`，默认 500）与毒消息判死阈值（`ACCESS_FLOW_MAX_DELIVERIES`，
+默认 20）已迁**运行时参数表**（见下文「运行时运营旋钮」），口径见 [`analysis.md`](analysis.md)。
 
 ### 大屏（Dashboard）链路
 
@@ -131,9 +132,10 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 | `DASHBOARD_AUTOTASK_SECONDS` | `600` | 工单 / SLB / 巡检采集周期（秒）：投递 `ingest.collect_dashboard("autotask")`，外部系统较慢故默认更长 |
 | `DASHBOARD_LINKS_FILE` | `conf/links.json` | 链路清单与展示 label 的唯一权威；容器 `/etc/netops/conf/links.json`、宿主相对 `BASE_DIR` 解析 |
 | `DASHBOARD_LINK_CACHE_KEY` | `dashboard:link:series` | 链路缓存 key（常量，不支持 env 覆盖）；ingest 写、analysis 只读 |
-| `DASHBOARD_LINK_CACHE_TTL` | `600` | 缓存 TTL（秒），应大于刷新周期，Zabbix 抖动时保留上一份 |
 | `DASHBOARD_LINK_REFRESH_SECONDS` | `180` | beat 刷新周期（秒）；管理命令 `refresh_link_cache` 可立即刷新 |
-| `DASHBOARD_LINK_WINDOW_HOURS` | `3` | 链路折线窗口（小时） |
+
+链路折线窗口（`DASHBOARD_LINK_WINDOW_HOURS`，默认 3）与缓存 TTL（`DASHBOARD_LINK_CACHE_TTL`，
+默认 600）已迁**运行时参数表**（见下文「运行时运营旋钮」）。
 
 ### 外部连接健康探活
 
@@ -149,6 +151,23 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 |------|------|------|
 | `MCP_ENABLED` | dev/container 开、prod 关 | `0` = 不 import `llmtools`、不建 MCP 子应用、不装 lifespan 钩子，`/mcp` 明确回 404（**不能**交给 Django，SPA 兜底会返回 `index.html`）。默认值在 `settings/defaults.py`，env 可覆盖。见 [`llmtools.md`](llmtools.md) |
 | `MCP_RATE_LIMIT_PER_MINUTE` | `60` | 匿名出口的护栏：按客户端 IP 的分钟固定窗口，`0` = 不限流；Redis 不可用时**放行**（只告警）。身份口径见 `netops/mcp.py` 模块注释 |
+
+### 运行时运营旋钮：数据库提供（`core.RuntimeSetting`）
+
+跨进程的阈值 / 展示口径存 `core.RuntimeSetting`（后台「运行时参数」，admin 维护），
+读取层 `core/runtime.py` 的 `get_setting(key)` **调用时现读、不缓存**——改完下一轮
+调用即生效（app / worker / consumer / beat 全部进程），无需重启。键是白名单
+（`SETTING_DEFAULTS`），未建行或值损坏回落代码默认值；已知键都是整数口径。
+
+| key | 默认 | 说明 |
+|-----|------|------|
+| `ACCESS_FLOW_MAX_QUEUE` | `500` | 访问流背压阈值（Stream 未投递积压）；Stream maxlen = 4 × 此值。见 [`analysis.md`](analysis.md) |
+| `ACCESS_FLOW_MAX_DELIVERIES` | `20` | 访问流毒消息判死阈值；必须大于监控告警线 `max_deliveries=10` |
+| `DASHBOARD_LINK_WINDOW_HOURS` | `3` | 大屏链路折线窗口（小时），下一轮缓存刷新生效 |
+| `DASHBOARD_LINK_CACHE_TTL` | `600` | 大屏链路缓存 TTL（秒），应大于刷新周期 |
+
+只放「改完要立即生效」的运营旋钮；beat 周期、任务名、部署级开关是 settings / 契约
+常量，不进这张表。巡检保留天数同类（页面可改），挂在域内的 `InspectionConfig`。
 
 ### Git 配置仓库（`core/repo.py`）
 

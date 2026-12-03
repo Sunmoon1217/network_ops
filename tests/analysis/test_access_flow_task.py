@@ -20,6 +20,7 @@ from django.conf import settings
 from analysis.tasks import rebuild_access_flows
 from core import tasktypes
 from core.models import Stage, Task
+from core.runtime import SETTING_DEFAULTS
 from ingest.tasks import run_collection_stage, run_config_parse_stage
 
 
@@ -61,7 +62,7 @@ def stage_factory(db):
 def test_backpressure_releases_task_via_retry(monkeypatch, stage_factory):
     """队列积压超阈值 → self.retry（任务结束、进程释放），而不是在任务里等待"""
     stage = stage_factory()
-    monkeypatch.setattr("analysis.access_stream.backlog", lambda: settings.ACCESS_FLOW_MAX_QUEUE + 1)
+    monkeypatch.setattr("analysis.access_stream.backlog", lambda: SETTING_DEFAULTS["ACCESS_FLOW_MAX_QUEUE"] + 1)
 
     with pytest.raises(Retry):
         rebuild_access_flows(stage.pk)
@@ -156,7 +157,7 @@ def test_missing_target_fails_stage(stage_factory):
     assert task.status == "failed"
 
 
-def test_backlog_threshold_is_configurable():
-    """背压阈值来自 settings（env 注入），有默认值且是整数"""
-    assert isinstance(settings.ACCESS_FLOW_MAX_QUEUE, int)
-    assert settings.ACCESS_FLOW_MAX_QUEUE > 0
+def test_backlog_threshold_has_valid_default():
+    """背压旋钮的代码默认值是正整数；DB 未建行时 get_setting 回落该默认值"""
+    assert isinstance(SETTING_DEFAULTS["ACCESS_FLOW_MAX_QUEUE"], int)
+    assert SETTING_DEFAULTS["ACCESS_FLOW_MAX_QUEUE"] > 0

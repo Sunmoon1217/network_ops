@@ -8,13 +8,13 @@ import inspect
 
 import pytest
 import redis
-from django.conf import settings
 
 from analysis.access_stream import decode_message, encode_message, handle_message
 from analysis.management.commands.access_flow_consumer import Command as ConsumerCommand
 from analysis.policy_expand import collect_device_flows
 from assets.models import Device
 from configs.models import AddressBook, Policy, Service
+from core.runtime import SETTING_DEFAULTS
 
 
 def _device(hostname: str) -> Device:
@@ -170,6 +170,7 @@ class _FakeClient:
         return []
 
 
+@pytest.mark.django_db
 def test_consumer_acks_after_successful_handle(monkeypatch):
     monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: (1, 2))
     client = _FakeClient()
@@ -179,6 +180,7 @@ def test_consumer_acks_after_successful_handle(monkeypatch):
     assert client.acked == ["100-0"], "入库成功才 ack"
 
 
+@pytest.mark.django_db
 def test_consumer_keeps_message_on_failure(monkeypatch):
     """处理失败不 ack：消息留在 PEL 等 XAUTOCLAIM 重投（幂等重放不脏数据）"""
 
@@ -193,12 +195,13 @@ def test_consumer_keeps_message_on_failure(monkeypatch):
     assert client.acked == []
 
 
+@pytest.mark.django_db
 def test_consumer_dead_letters_at_threshold_before_processing(monkeypatch):
     """已投递 ≥ 阈值的毒消息在处理前判死：XACK + XDEL，不碰载荷。"""
     handled: list = []
     monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: handled.append(fields) or (1, 0))
     client = _FakeClient()
-    client.deliveries["100-0"] = settings.ACCESS_FLOW_MAX_DELIVERIES
+    client.deliveries["100-0"] = SETTING_DEFAULTS["ACCESS_FLOW_MAX_DELIVERIES"]
 
     ConsumerCommand()._process(client, "100-0", {"flows": b"[]", "hostname": b"fw-1", "device_id": b"7"})
 
@@ -207,11 +210,12 @@ def test_consumer_dead_letters_at_threshold_before_processing(monkeypatch):
     assert client.deleted == ["100-0"], "XDEL 释放 redis 里的大载荷"
 
 
+@pytest.mark.django_db
 def test_consumer_processes_below_dead_letter_threshold(monkeypatch):
     """阈值以下照常处理：判死只针对反复失败的毒消息，不误伤正常重投。"""
     monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: (1, 0))
     client = _FakeClient()
-    client.deliveries["100-0"] = settings.ACCESS_FLOW_MAX_DELIVERIES - 1
+    client.deliveries["100-0"] = SETTING_DEFAULTS["ACCESS_FLOW_MAX_DELIVERIES"] - 1
 
     ConsumerCommand()._process(client, "100-0", {"flows": b"[]"})
 
@@ -219,6 +223,7 @@ def test_consumer_processes_below_dead_letter_threshold(monkeypatch):
     assert client.deleted == []
 
 
+@pytest.mark.django_db
 def test_consumer_fails_open_when_pending_lookup_fails(monkeypatch):
     """XPENDING 查询失败按首次投递处理：宁可多试一次，也不能把正常消息误判死。"""
 

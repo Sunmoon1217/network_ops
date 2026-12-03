@@ -9,6 +9,7 @@ import pytest
 import redis
 from django.conf import settings
 
+from core.runtime import SETTING_DEFAULTS
 from ingest.collectors import link_cache
 from ingest.collectors.link_config import parse_links_config
 from ingest.collectors.zabbix import queries
@@ -53,6 +54,7 @@ def test_build_payload_buckets_and_keeps_max():
     assert "ifname" not in payload["targets"][0]
 
 
+@pytest.mark.django_db
 def test_build_payload_isolates_single_failure(caplog):
     config = _config()
     base = int(NOW.timestamp())
@@ -71,6 +73,7 @@ def test_build_payload_isolates_single_failure(caplog):
     assert [row for row in caplog.records if "ipv4/zjbgp" in row.getMessage()]
 
 
+@pytest.mark.django_db
 def test_build_payload_raises_when_all_fail():
     """全挂抛专用异常：消息里带每个 target 的原因，且不留异常链（traceback 只有一行）。"""
     with patch.object(queries, "link_history", new=AsyncMock(side_effect=RuntimeError("boom"))):
@@ -83,6 +86,7 @@ def test_build_payload_raises_when_all_fail():
     assert exc_info.value.__cause__ is None  # raise ... from None
 
 
+@pytest.mark.django_db
 def test_all_fail_skips_per_target_warning(caplog):
     """全挂时只在异常里报一次，不再逐条 warning（180s 一轮不该刷 10 行）。"""
     with caplog.at_level(logging.WARNING, logger=link_cache.logger.name):
@@ -93,6 +97,7 @@ def test_all_fail_skips_per_target_warning(caplog):
     assert not [row for row in caplog.records if "链路历史采集失败" in row.getMessage()]
 
 
+@pytest.mark.django_db
 def test_build_payload_skips_all_disabled():
     with patch.object(queries, "link_history", new=AsyncMock()) as mocked:
         payload = asyncio.run(link_cache.build_link_payload(_config(enabled=False), now=NOW))
@@ -100,6 +105,7 @@ def test_build_payload_skips_all_disabled():
     mocked.assert_not_called()
 
 
+@pytest.mark.django_db
 def test_refresh_writes_json_with_ttl():
     client = MagicMock()
     payload = {"points": [], "targets": [], "refreshed_at": "2026-11-11T10:00:00+00:00", "panels": [], "scopes": {}, "window_hours": 3}
@@ -108,7 +114,7 @@ def test_refresh_writes_json_with_ttl():
 
     args, kwargs = client.set.call_args
     assert args[0] == settings.DASHBOARD_LINK_CACHE_KEY
-    assert kwargs["ex"] == settings.DASHBOARD_LINK_CACHE_TTL
+    assert kwargs["ex"] == SETTING_DEFAULTS["DASHBOARD_LINK_CACHE_TTL"]
     assert summary == {"points": 0, "targets": 0, "refreshed_at": payload["refreshed_at"]}
 
 

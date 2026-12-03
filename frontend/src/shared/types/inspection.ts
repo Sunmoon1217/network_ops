@@ -1,4 +1,4 @@
-/** 巡检全局配置（/api/analysis/inspection-config/）：时间点 + 每天采集时段 */
+/** 巡检全局配置（/api/analysis/inspection-config/）：时间点 + 每天采集时段 + 保留天数 */
 export interface InspectionConfig {
   schedule_hour: number
   schedule_minute: number
@@ -6,6 +6,8 @@ export interface InspectionConfig {
   window_start: string
   /** HH:MM:SS */
   window_end: string
+  /** 历史保留天数，0 = 永久保留 */
+  retention_days: number
   last_dispatch_date: string | null
   updated_at: string
 }
@@ -15,6 +17,7 @@ export interface InspectionConfigPayload {
   schedule_minute: number
   window_start: string
   window_end: string
+  retention_days: number
 }
 
 /** 统一巡检目标（/api/analysis/inspection-targets/）：一行 = 主题 + 主机 + 一组监控项 */
