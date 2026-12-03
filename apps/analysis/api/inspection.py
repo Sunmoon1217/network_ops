@@ -24,11 +24,11 @@ from analysis.models import (
 
 
 class InspectionConfigSerializer(serializers.ModelSerializer):
-    """巡检全局配置：时间点（时/分）与每天采集的时间范围。"""
+    """巡检全局配置：时间点（时/分）、每天采集的时间范围与历史保留天数。"""
 
     class Meta:
         model = InspectionConfig
-        fields = ("schedule_hour", "schedule_minute", "window_start", "window_end", "last_dispatch_date", "updated_at")
+        fields = ("schedule_hour", "schedule_minute", "window_start", "window_end", "retention_days", "last_dispatch_date", "updated_at")
         read_only_fields = ("last_dispatch_date", "updated_at")
 
     def validate_schedule_hour(self, value):

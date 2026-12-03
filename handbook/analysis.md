@@ -415,7 +415,7 @@ analysis.run_inspection_collect_stage(stage)   # 读 Task.params，只调 Zabbix
   → advance_stage → analysis.run_inspection_write_stage(stage)
 analysis.run_inspection_write_stage(stage)     # 读采集阶段的 payload；唯一写库入口
 analysis.prune_inspection()                    # beat 每日：只建一条 inspection_prune Task
-analysis.run_inspection_prune_stage(stage)     # 单阶段清理：删除 date < today - INSPECTION_RETENTION_DAYS
+analysis.run_inspection_prune_stage(stage)     # 单阶段清理：删除 date < today - InspectionConfig.retention_days
 ```
 
 - **任务记录**：每分钟的 tick 不建 `Task`（绝大多数是空跑）；真正到点由 `dispatch_inspection`
@@ -444,7 +444,8 @@ analysis.run_inspection_prune_stage(stage)     # 单阶段清理：删除 date <
   warning 并跳过，解析全失败由采集阶段落 `failed` 批次、写库阶段把任务判失败。
 - **物化**：`panel=inspection, group=device, name=list`，形状对齐前端 `InspectItem`
   （`name / avg / max / count`）。**只在当天有统计行时写**，一次采集失败不清空上次成功的数据。
-- **保留**：按业务日期滚存 `INSPECTION_RETENTION_DAYS`（默认 365，0 = 永久保留直接跳过）。
+- **保留**：按业务日期滚存 `InspectionConfig.retention_days`（默认 365，0 = 永久保留直接跳过），
+  在「巡检配置」页修改，改完下一轮每日滚存生效。
 - **接口**：`GET /api/analysis/inspection-metrics/`（日统计）与 `inspection-samples/`（历史明细，
   只读，`?date=` 缺省取最新有数据的一天，`?topic=` / `?host=` 模糊）；`inspection-metrics/summary/`
   给当天概览；`inspection-runs/?date=` 返回每日批次；`inspection-config/` 读写调度与时段；

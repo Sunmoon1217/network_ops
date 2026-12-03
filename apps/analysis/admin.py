@@ -61,7 +61,7 @@ class AccessFlowAdmin(admin.ModelAdmin):
 class InspectionConfigAdmin(admin.ModelAdmin):
     """巡检配置单例：时间点与采集时段，也可在「巡检」页修改。"""
 
-    list_display = ("id", "schedule_hour", "schedule_minute", "window_start", "window_end", "last_dispatch_date")
+    list_display = ("id", "schedule_hour", "schedule_minute", "window_start", "window_end", "retention_days", "last_dispatch_date")
     readonly_fields = ("last_dispatch_date", "updated_at")
 
 

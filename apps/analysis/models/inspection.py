@@ -18,12 +18,14 @@ class InspectionConfig(models.Model):
 
     beat 每分钟触发 ``analysis.inspection_tick``，到点且 ``last_dispatch_date`` 不是今天
     才投递，避免同一分钟 / 同一天重复采集。时间范围按自然日内的 ``[开始, 结束]`` 取样本。
+    保留天数由每日滚存任务读取：0 = 永久保留（清理直接跳过）。
     """
 
     schedule_hour = models.PositiveSmallIntegerField(default=23, verbose_name="巡检时间点-时")
     schedule_minute = models.PositiveSmallIntegerField(default=50, verbose_name="巡检时间点-分")
     window_start = models.TimeField(default=time(0, 0), verbose_name="巡检时间范围-开始")
     window_end = models.TimeField(default=time(23, 59), verbose_name="巡检时间范围-结束")
+    retention_days = models.PositiveIntegerField(default=365, verbose_name="保留天数", help_text="巡检历史保留天数，0 = 永久保留（每日滚存跳过）")
     last_dispatch_date = models.DateField(null=True, blank=True, verbose_name="最近投递日期")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 

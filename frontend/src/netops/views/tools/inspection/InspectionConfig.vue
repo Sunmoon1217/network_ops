@@ -26,6 +26,7 @@ const config = ref<InspectionConfig | null>(null)
 const scheduleTime = ref('06:00')
 const windowStart = ref('00:00')
 const windowEnd = ref('06:00')
+const retentionDays = ref(365)
 const pad = (value: number) => String(value).padStart(2, '0')
 
 const loadConfig = async () => {
@@ -36,6 +37,7 @@ const loadConfig = async () => {
     scheduleTime.value = `${pad(data.schedule_hour)}:${pad(data.schedule_minute)}`
     windowStart.value = data.window_start.slice(0, 5)
     windowEnd.value = data.window_end.slice(0, 5)
+    retentionDays.value = data.retention_days
   } catch {
     ElMessage.error('加载巡检配置失败')
   } finally {
@@ -57,6 +59,7 @@ const saveSchedule = async () => {
         schedule_minute: minute,
         window_start: `${windowStart.value}:00`,
         window_end: `${windowEnd.value}:00`,
+        retention_days: retentionDays.value ?? 365,
       })
     ).data
     ElMessage.success('巡检调度已保存')
@@ -237,7 +240,7 @@ const goOverview = () => router.push('/monitor/inspection')
                 />
               </el-form-item>
             </el-col>
-            <el-col :span="12">
+            <el-col :span="10">
               <el-form-item label="巡检时间范围">
                 <div class="range-row">
                   <el-time-picker v-model="windowStart" format="HH:mm" value-format="HH:mm" :clearable="false" style="width: 140px" />
@@ -246,7 +249,19 @@ const goOverview = () => router.push('/monitor/inspection')
                 </div>
               </el-form-item>
             </el-col>
+            <el-col :span="6">
+              <el-form-item label="保留天数">
+                <el-input-number v-model="retentionDays" :min="0" :step="30" controls-position="right" style="width: 130px" />
+              </el-form-item>
+            </el-col>
           </el-row>
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="保留天数：巡检历史按业务日期滚存，0 = 永久保留；修改后下一轮每日滚存生效"
+            class="card-tip"
+          />
           <el-alert
             v-if="scheduleTime < windowEnd"
             type="warning"

@@ -247,8 +247,10 @@ def test_prune_scheduler_creates_task(monkeypatch):
 
 
 @pytest.mark.django_db
-def test_prune_stage_removes_rows_older_than_retention(settings):
-    settings.INSPECTION_RETENTION_DAYS = 365
+def test_prune_stage_removes_rows_older_than_retention():
+    config = InspectionConfig.load()
+    config.retention_days = 365
+    config.save()
     today = timezone.localdate()
     old = today - timedelta(days=400)
     recent = today - timedelta(days=10)
@@ -278,8 +280,10 @@ def test_prune_stage_removes_rows_older_than_retention(settings):
 
 
 @pytest.mark.django_db
-def test_prune_stage_skipped_when_retention_is_zero(settings):
-    settings.INSPECTION_RETENTION_DAYS = 0
+def test_prune_stage_skipped_when_retention_is_zero():
+    config = InspectionConfig.load()
+    config.retention_days = 0
+    config.save()
     target = _target()
     InspectionSample.objects.create(target=target, date=timezone.localdate() - timedelta(days=1000), itemid="cpu-1", clock=1, value=1.0)
 

@@ -176,10 +176,9 @@ DASHBOARD_WRITE_TASK_TYPE = "dashboard_write"
 DASHBOARD_LINK_CACHE_TASK_TYPE = "dashboard_link_cache"
 
 # 巡检：按「巡检配置」的时间点采集配置时段内的 CPU / 内存 / 接口带宽，落 analysis 日表。
-# beat 每分钟触发 tick，由 DB 里的 InspectionConfig 决定是否到点（可随时在页面调整）。
-# 任务名只在这里定义一遍（与 analysis / ingest 的装饰器 name= 及测试对账）；
-# INSPECTION_RETENTION_DAYS 按业务日期滚存，0 = 永久保留（清理任务直接跳过）。
-# 链路与口径见 handbook/analysis.md「巡检」。
+# beat 每分钟触发 tick，由 DB 里的 InspectionConfig 决定是否到点（可随时在页面调整）；
+# 保留天数也在 InspectionConfig（页面可改）。任务名只在这里定义一遍（与 analysis /
+# ingest 的装饰器 name= 及测试对账）。链路与口径见 handbook/analysis.md「巡检」。
 INSPECTION_TICK_TASK = "analysis.inspection_tick"
 INSPECTION_DISPATCH_TASK = "analysis.dispatch_inspection"
 # 巡检一次采集 = 一条 core.Task（两阶段：采集 → 写库），beat 的每分钟 tick 不建任务。
@@ -192,7 +191,6 @@ INSPECTION_PRUNE_TASK_TYPE = "inspection_prune"
 INSPECTION_PRUNE_STAGE_TASK = "analysis.run_inspection_prune_stage"
 INSPECTION_PRUNE_HOUR = os.environ.get("INSPECTION_PRUNE_HOUR", "6")
 INSPECTION_PRUNE_MINUTE = os.environ.get("INSPECTION_PRUNE_MINUTE", "40")
-INSPECTION_RETENTION_DAYS = int(os.environ.get("INSPECTION_RETENTION_DAYS", "365"))
 
 # Zabbix / 阿里云 / autotask / Dify 的连接地址与凭据已改由数据库提供：
 # 后台「外部连接配置」（core.IntegrationConfig）维护，解析见 core/integrations/config.py。
