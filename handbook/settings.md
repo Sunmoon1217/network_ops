@@ -172,10 +172,10 @@ Dify 的 dataset_id 与分段参数，存 `params` JSON）原样保留。
 
 | system | instance | 说明 |
 |--------|----------|------|
-| `zabbix` | `default` | 地址 + Token 或用户名密码；`auth_type` 显式指定，`none` 时 Token 优先 |
-| `aliyun` | `prod` / `test` | 每个账号一行，各带 AK/SK；region / endpoints / timeout 多行共用 |
+| `zabbix` | `default` | 地址 + 凭证子表（Token 或用户名密码；`auth_type` 在凭证上，`none` 时 Token 优先） |
+| `aliyun` | `prod` / `test` | 每个账号一行，AK/SK 在该行的默认凭证上；region / endpoints / timeout 多行共用 |
 | `autotask` | `default` | 只有地址，内网服务无凭据 |
-| `dify` | `default` | API Key 存 `token`；dataset_id 与分段参数存 `params`，缺项回落代码默认 |
+| `dify` | `default` | API Key 在凭证子表的 `token`；dataset_id 与分段参数存 `params`，缺项回落代码默认 |
 
 未建行或必填项不全时 `enabled=False`，消费方抛 `ImproperlyConfigured`（Dify 推送接口据此
 返回 503）。配置改完不需要重启，下一轮任务 / 探活即生效。`settings` 里不再有

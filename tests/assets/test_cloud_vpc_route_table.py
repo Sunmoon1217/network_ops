@@ -112,9 +112,10 @@ def _fake_vpc_call(overrides: dict | None = None):
 
 
 def _enable_aliyun():
-    from core.models import IntegrationConfig
+    from core.models import IntegrationConfig, IntegrationCredential
 
-    IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou", access_key_id="ak", access_key_secret="sk")
+    row = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou")
+    IntegrationCredential.objects.create(config=row, name="采集", access_key_id="ak", access_key_secret="sk", is_default=True)
 
 
 def test_collect_route_tables_normalizes_entries(monkeypatch, db):

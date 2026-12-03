@@ -7,21 +7,21 @@ import json
 
 import pytest
 
-from core.models import IntegrationConfig
+from core.models import IntegrationConfig, IntegrationCredential
 from docs import dify
 
 
 @pytest.fixture
 def dify_row(db):
-    return IntegrationConfig.objects.create(
+    row = IntegrationConfig.objects.create(
         system="dify",
         instance="default",
         base_url="https://dify.example.com/v1",
-        auth_type="token",
-        token="sk-test",
         timeout=5,
         params={"dataset_id": "ds-1", "indexing_technique": "high_quality"},
     )
+    IntegrationCredential.objects.create(config=row, name="推送", auth_type="token", token="sk-test", is_default=True)
+    return row
 
 
 class _Resp:

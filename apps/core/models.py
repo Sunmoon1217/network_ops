@@ -276,8 +276,8 @@ class IntegrationConfig(models.Model):
     """外部连接的接入配置（Zabbix / 阿里云 / Autotask / Dify），由 admin 维护、采集侧读取。
 
     一行对应一个 ``(system, instance)``：Zabbix 与 Autotask 与 Dify 用 ``default``，
-    阿里云按账号拆成 ``prod`` / ``test``。密钥为明文存储（历史约定已由「env 提供」改为
-    「DB 提供」），因此列表页只展示非敏感字段。解析逻辑见 ``core/integrations/config.py``。
+    阿里云按账号拆成 ``prod`` / ``test``。凭证不在行上，统一放 :class:`IntegrationCredential`
+    子表（一实例可挂多条不同权限的 token / 账号）。解析逻辑见 ``core/integrations/config.py``。
     """
 
     SYSTEM_CHOICES = (
@@ -286,21 +286,10 @@ class IntegrationConfig(models.Model):
         ("autotask", "Autotask"),
         ("dify", "Dify"),
     )
-    AUTH_CHOICES = (
-        ("none", "无需认证"),
-        ("token", "Token"),
-        ("password", "用户名密码"),
-    )
 
     system = models.CharField(max_length=32, choices=SYSTEM_CHOICES, verbose_name="外部系统")
-    instance = models.CharField(max_length=32, default="default", verbose_name="实例", help_text="Zabbix / Autotask 固定 default；阿里云用 prod / test")
+    instance = models.CharField(max_length=32, default="default", verbose_name="实例", help_text="Zabbix / Autotask / Dify 固定 default；阿里云用 prod / test")
     base_url = models.URLField(max_length=255, blank=True, default="", verbose_name="基础地址")
-    auth_type = models.CharField(max_length=16, choices=AUTH_CHOICES, default="none", verbose_name="认证方式")
-    token = models.CharField(max_length=255, blank=True, default="", verbose_name="API Token")
-    username = models.CharField(max_length=128, blank=True, default="", verbose_name="用户名")
-    password = models.CharField(max_length=255, blank=True, default="", verbose_name="密码")
-    access_key_id = models.CharField(max_length=255, blank=True, default="", verbose_name="AccessKey ID")
-    access_key_secret = models.CharField(max_length=255, blank=True, default="", verbose_name="AccessKey Secret")
     region = models.CharField(max_length=64, blank=True, default="", verbose_name="Region")
     endpoints = models.JSONField(default=dict, blank=True, verbose_name="产品 Endpoint", help_text='如 {"Ecs": "...", "Vpc": "...", "Slb": "...", "Sls": "...", "Asapi": "..."}')
     params = models.JSONField(
@@ -321,6 +310,47 @@ class IntegrationConfig(models.Model):
 
     def __str__(self):
         return f"{self.get_system_display()}/{self.instance}"
+
+
+class IntegrationCredential(models.Model):
+    """外部连接实例的凭证子表：一实例可挂多条不同权限 / 用途的账号或 token。
+
+    自动任务统一取「默认且启用」的那条（未标默认则取第一条启用的）；多条凭证用于
+    留档与将来的按权限选用。``auth_type`` 说明这条凭证的认证形态，与实例无关。
+    """
+
+    AUTH_CHOICES = (
+        ("none", "无需认证"),
+        ("token", "Token"),
+        ("password", "用户名密码"),
+    )
+
+    config = models.ForeignKey(IntegrationConfig, on_delete=models.CASCADE, related_name="credentials", verbose_name="所属实例")
+    name = models.CharField(max_length=64, verbose_name="名称/用途", help_text="如「只读采集」「管理写入」，便于区分权限")
+    auth_type = models.CharField(max_length=16, choices=AUTH_CHOICES, default="none", verbose_name="认证方式")
+    token = models.CharField(max_length=255, blank=True, default="", verbose_name="API Token")
+    username = models.CharField(max_length=128, blank=True, default="", verbose_name="用户名")
+    password = models.CharField(max_length=255, blank=True, default="", verbose_name="密码")
+    access_key_id = models.CharField(max_length=255, blank=True, default="", verbose_name="AccessKey ID")
+    access_key_secret = models.CharField(max_length=255, blank=True, default="", verbose_name="AccessKey Secret")
+    is_default = models.BooleanField(default=False, verbose_name="默认", help_text="自动任务取默认且启用的那条；保存新默认会自动取消旧默认")
+    enabled = models.BooleanField(default=True, verbose_name="启用")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    class Meta:
+        verbose_name = "外部连接凭证"
+        verbose_name_plural = verbose_name
+        ordering = ("config", "name")
+        constraints = (models.UniqueConstraint(fields=("config", "name"), name="uni_integration_credential_name"),)
+
+    def __str__(self):
+        return f"{self.config}/{self.name}"
+
+    def save(self, *args, **kwargs):
+        """默认凭证全局唯一：标记默认时先把同实例其它默认行取消。"""
+        if self.is_default:
+            IntegrationCredential.objects.filter(config=self.config, is_default=True).exclude(pk=self.pk).update(is_default=False)
+        super().save(*args, **kwargs)
 
 
 class IntegrationHealth(models.Model):

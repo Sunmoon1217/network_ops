@@ -4,16 +4,11 @@
 (function () {
     "use strict";
 
-    // 字段名 → 只在这些 system 下显示；未列出的字段（system / instance / enabled / timeout / base_url）恒显示
+    // 字段名 → 只在这些 system 下显示；未列出的字段（system / instance / enabled / timeout / base_url）恒显示。
+    // 凭证字段在 inline 子表里（见下方 inline-group 排除），不参与主表单显隐。
     const FIELD_SYSTEMS = {
         region: ["aliyun"],
         endpoints: ["aliyun"],
-        access_key_id: ["aliyun"],
-        access_key_secret: ["aliyun"],
-        auth_type: ["zabbix", "dify"],
-        token: ["zabbix", "dify"],
-        username: ["zabbix"],
-        password: ["zabbix"],
         param_dataset_id: ["dify"],
         param_indexing_technique: ["dify"],
         param_process_mode: ["dify"],
@@ -26,6 +21,8 @@
         if (!select) return;
         const system = select.value;
         document.querySelectorAll("fieldset.module").forEach((fieldset) => {
+            // 凭证 inline 子表不参与按 system 显隐（列按系统自行取舍）
+            if (fieldset.closest(".inline-group")) return;
             let total = 0;
             let visible = 0;
             fieldset.querySelectorAll(".form-row").forEach((row) => {

@@ -37,7 +37,10 @@ apps/core/integrations/
 
 四套外部连接（Zabbix / 阿里云 / Dify / autotask）的地址与凭据**全部由数据库提供**：
 后台「外部连接配置」（`core.IntegrationConfig`）按 `(system, instance)` 维护，解析在
-`core/integrations/config.py`。四套配置字典共用 `base_url` / `credential_ref` / `timeout` /
+`core/integrations/config.py`。**凭证在子表** `core.IntegrationCredential`（一实例可挂多条
+不同权限的 token / 账号，admin 用 inline 编辑），自动任务统一取「默认且启用」的那条
+（未标默认则取第一条启用的）；阿里云的「多账号」仍由多实例行（prod/test）表达，AK/SK
+挂在各自实例行的凭证上。四套配置字典共用 `base_url` / `credential_ref` / `timeout` /
 `enabled` 四个字段；消费方一律看 `enabled`，未配置时抛 `ImproperlyConfigured`
 （Dify 推送接口据此返回 503）。变量与配置项清单见 [`settings.md`](settings.md)。
 
