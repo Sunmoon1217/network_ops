@@ -29,11 +29,13 @@ const router = createRouter({
       meta: { skipLayout: true },
     },
     {
-      // 总览：根路径已交给大屏（服务端 302），主站入口是 /overview
+      // 总览：根路径已交给大屏（服务端 302），主站入口是 /overview；告警是它下面的三级页
       path: '/overview',
-      name: 'home',
-      component: () => import('@netops/views/Home.vue'),
       meta: { requiresAuth: true },
+      children: [
+        { path: '', name: 'home', component: () => import('@netops/views/Home.vue') },
+        { path: 'alarms', name: 'overview-alarms', component: () => import('@netops/views/overview/alarms.vue') },
+      ],
     },
     {
       // 资产域。前缀用 /asset 而不是 /assets：/assets/* 是构建产物保留前缀

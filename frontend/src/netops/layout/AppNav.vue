@@ -38,7 +38,7 @@ const targetOf = (item: MenuItem) => (item.children?.length ? (firstPath(item) ?
       class="app-menu"
     >
       <template v-for="item in menuOptions" :key="item.index">
-        <!-- 一级叶子（总览） -->
+        <!-- 一级叶子（没有二级的单页入口） -->
         <el-menu-item v-if="!item.children?.length" :index="item.index" class="nav-item">
           <el-icon><component :is="item.icon?.()?.children?.default" /></el-icon>
           <template #title><span>{{ item.label }}</span></template>

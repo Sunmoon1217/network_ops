@@ -71,6 +71,9 @@ export const TABLE_KEYS = {
   monitorCompleted: 'tasks.monitor.completed', // 运行监控·最近完成任务表
   monitorTopPending: 'tasks.monitor.top-pending', // 运行监控·毒消息表
 
+  // ── overview ─────────────────────────────────────────────
+  overviewAlarms: 'overview.alarms', // 告警记录（/overview/alarms）
+
   // ── tools ────────────────────────────────────────────────
   dnsQuery: 'tools.dns-query', // DNS 查询·分组结果 预留
   dnsQueryBatch: 'tools.dns-query.batch', // DNS 查询·批量明细 预留

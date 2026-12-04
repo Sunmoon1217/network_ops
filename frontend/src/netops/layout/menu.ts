@@ -17,7 +17,18 @@ const renderIcon = (icon: Component) => {
 
 /** 导航分组：侧栏只到一级 > 二级，三级放顶栏水平。 */
 export const menuOptions: MenuItem[] = [
-  { index: '/overview', label: '总览', icon: renderIcon(IconOverview) },
+  {
+    index: 'overview', label: '总览', icon: renderIcon(IconOverview),
+    children: [
+      {
+        index: 'overview-summary', label: '综合',
+        children: [
+          { index: '/overview', label: '资产总览' },
+          { index: '/overview/alarms', label: '告警' },
+        ],
+      },
+    ],
+  },
   {
     index: 'assets', label: '资产', icon: renderIcon(IconDevices),
     children: [
