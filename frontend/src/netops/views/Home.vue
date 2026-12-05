@@ -41,8 +41,6 @@ onMounted(async () => {
 
 const charts = ref<any[]>([])
 
-watch(data, () => { buildCharts() }, { immediate: true })
-
 const buildCharts = () => {
   const d = data.value
   const list: any[] = []
@@ -118,6 +116,9 @@ const buildCharts = () => {
   charts.value = list
 }
 
+// 数据变化时重建全部图表（immediate 回调必须挂在 buildCharts 定义之后，否则 TDZ 崩溃）
+watch(data, () => { buildCharts() }, { immediate: true })
+
 // ---------------------------------------------------------------------------
 // 任务队列监控：celery 队列 / 访问流 Stream / 消费者心跳，30s 轮询
 // ---------------------------------------------------------------------------
@@ -166,7 +167,7 @@ const queueLevel = computed(() => {
 })
 
 const queueLevelText = computed(() => {
-  const count = queueStatus.value?.alerts.length ?? 0
+  const count = queueStatus.value?.alerts?.length ?? 0
   if (queueLevel.value === 'ok') return '正常'
   return `告警 ${count} 条`
 })
