@@ -1,5 +1,5 @@
 """分析域的 API：路径追踪 / 路由采集 / DNS 查询 / 互联网资产分析 / 关联链聚合 /
-设备组配置合并（GSLB 集群、LTM 主备）/ 访问流 / 运行监控 / 资产总览。
+设备组配置合并（GSLB 集群、LTM 主备）/ 访问流 / 运行监控 / 资产总览 / 告警。
 
 全部挂在 ``/api/analysis/`` 下，大屏供数是唯一的独立面（``/api/dashboard/``，免认证、
 契约不同）。路由表见 handbook/api.md。
@@ -20,6 +20,8 @@ router.register("inspection-samples", inspection.InspectionSampleViewSet, basena
 router.register("inspection-metrics", inspection.InspectionMetricDailyViewSet, basename="inspection-metric")
 # 巡检批次（只读）：巡检页展示结果
 router.register("inspection-runs", inspection.InspectionRunViewSet, basename="inspection-run")
+# 告警记录（只读：列表 / 详情 / 统计）：写入口只有下面的 webhook
+router.register("alarms", alarms.AlarmViewSet, basename="alarm")
 
 urlpatterns = [
     path(

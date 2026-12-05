@@ -11,16 +11,21 @@ const top = computed(() => findTopGroup(route.path))
 const second = computed(() => findSecondGroup(route.path, top.value))
 const children = computed(() => second.value?.children ?? [])
 
-// 当前激活的三级项 label（用于触发器显示）
+// 当前激活的三级项 label（用于触发器显示）。与 findTopGroup 同口径取**最长前缀**：
+// 否则叶子路径互为前缀时（/overview 与 /overview/alarms）会命中先遍历到的那个
 const currentLabel = computed(() => {
+  let matched = ''
+  let matchedLength = -1
   for (const child of children.value) {
     for (const leaf of collectPaths(child)) {
-      if (route.path === leaf || route.path.startsWith(`${leaf}/`)) {
-        return child.label
+      const hit = route.path === leaf || route.path.startsWith(`${leaf}/`)
+      if (hit && leaf.length > matchedLength) {
+        matched = child.label
+        matchedLength = leaf.length
       }
     }
   }
-  return ''
+  return matched
 })
 
 const handleCommand = (path: string) => {

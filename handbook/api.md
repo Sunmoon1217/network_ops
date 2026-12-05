@@ -147,6 +147,8 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 | `/api/analysis/inspection-targets/` | 专线巡检对象（host + ifname）：登录用户可读，operator / 超管可增删改 |
 | `/api/analysis/lb-chain/slb/`、`/api/analysis/lb-chain/gslb/` 等 | SLB/GSLB 链路查询与导出（含 `facets/`、`export/`） |
 | `/api/analysis/gslb-clusters/`、`/api/analysis/ltm-groups/`、`/api/analysis/firewall-groups/` | 分组聚合查询（列表 / `facets/` / `export/`；防火墙分 `policies/` 与 `nat-rules/`） |
+| `/api/analysis/alarms/`、`/api/analysis/alarms/<id>/` | 告警记录只读查询（登录用户可读）：列表不随行带 `payload`，详情带原始报文；`?source=` / `?severity=` 精确过滤，`?start=` / `?end=` 是接收时间闭区间（ISO 8601），`?search=` 搜标题 / 对象 / 级别，`?ordering=` 支持 `occurred_at` / `received_at` / `severity` / `source`，缺省按接收时间倒序 |
+| `/api/analysis/alarms/summary/` | 告警全局统计（只读，不随列表过滤变化）：总数 / 今日接收数（服务器时区）/ 按来源与级别计数；告警页顶部卡片与筛选下拉取数 |
 | `/api/analysis/alarms/webhook/<source>/` | 告警 webhook 接收（**免认证** POST）：阿里云 SLS / 云监控（SLB 等）推送入口，`source` 取 `sls` / `cloudmonitor`；报文原样入 `analysis.Alarm`，富化与转发（外部连接 `alarm_push`）后续实现 |
 
 ## docs 业务域（`apps/docs/api/urls.py`，前缀 `/api/docs/`）
