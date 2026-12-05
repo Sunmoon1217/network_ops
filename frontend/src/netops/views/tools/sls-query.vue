@@ -58,9 +58,6 @@ const formatTime = (epoch: number) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-const summaryOf = (contents: Record<string, string>) =>
-  Object.entries(contents).map(([key, value]) => `${key}=${value}`).join('  ')
-
 const loadLogstores = async () => {
   optionsLoading.value = true
   optionsError.value = ''
@@ -269,10 +266,16 @@ onMounted(loadLogstores)
           <DataColumn prop="time" label="时间" width="180">
             <template #default="{ row }">{{ formatTime(row.time) }}</template>
           </DataColumn>
-          <DataColumn prop="contents" label="日志内容" min-width="480">
-            <template #default="{ row }">
-              <span class="log-line">{{ summaryOf(row.contents) }}</span>
-            </template>
+          <!-- 字段动态成列：列 key 带 content. 前缀，避免与 time 等固定列的偏好键冲突 -->
+          <DataColumn
+            v-for="key in contentKeys"
+            :key="key"
+            :column-key="`content.${key}`"
+            :label="key"
+            min-width="140"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">{{ row.contents[key] ?? '' }}</template>
           </DataColumn>
         </DataTable>
       </div>
@@ -297,5 +300,4 @@ onMounted(loadLogstores)
 .detail-row { display: flex; gap: 12px; line-height: 22px; font-size: 12px; }
 .detail-key { flex-shrink: 0; width: 180px; color: var(--el-text-color-secondary); font-family: monospace; }
 .detail-value { color: var(--el-text-color-regular); word-break: break-all; }
-.log-line { font-family: monospace; font-size: 12px; }
 </style>
