@@ -10,10 +10,11 @@ const route = useRoute()
 const layoutStore = useLayoutStore()
 const collapsed = computed(() => layoutStore.collapsed)
 
-// 当前路由归属的一级 / 二级。二级组（自己还有三级）用组 key 高亮，
-// 一级叶子与二级叶子用路由路径——这样三级菜单移走后，侧栏仍能标出所在分组。
+// 当前路由归属的一级 / 二级。折叠型一级（flat）侧栏只画单项，两个三级页都高亮它本身；
+// 其余：二级组（自己还有三级）用组 key 高亮，一级叶子与二级叶子用路由路径。
 const activeIndex = computed(() => {
   const top = findTopGroup(route.path)
+  if (top?.flat) return top.index
   const second = findSecondGroup(route.path, top)
   if (second?.children?.length) return second.index
   return second?.index ?? top?.index ?? route.path
@@ -38,11 +39,11 @@ const targetOf = (item: MenuItem) => (item.children?.length ? (firstPath(item) ?
       class="app-menu"
     >
       <template v-for="item in menuOptions" :key="item.index">
-        <!-- 一级叶子（没有二级的单页入口） -->
-        <el-menu-item v-if="!item.children?.length" :index="item.index" class="nav-item">
+        <!-- 一级叶子，或折叠型一级（flat）：侧栏单项直达，三级页在顶栏（SubMenuBar） -->
+        <el-menu-item v-if="!item.children?.length || item.flat" :index="item.index" class="nav-item">
           <el-icon><component :is="item.icon?.()?.children?.default" /></el-icon>
           <template #title><span>{{ item.label }}</span></template>
-          <router-link :to="item.index" class="nav-link-overlay" :aria-label="item.label" />
+          <router-link :to="firstPath(item) ?? item.index" class="nav-link-overlay" :aria-label="item.label" />
         </el-menu-item>
 
         <!-- 一级分组：展开后是一级下的二级菜单；三级菜单在顶栏（SubMenuBar） -->

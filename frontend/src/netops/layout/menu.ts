@@ -19,9 +19,11 @@ const renderIcon = (icon: Component) => {
 export const menuOptions: MenuItem[] = [
   {
     index: 'overview', label: '总览', icon: renderIcon(IconOverview),
+    // 折叠型一级：侧栏只有「总览」单项；资产总览 / 告警两个页面由左上角 SubMenuBar 下拉切换
+    flat: true,
     children: [
       {
-        index: 'overview-summary', label: '综合',
+        index: 'overview-summary', label: '总览',
         children: [
           { index: '/overview', label: '资产总览' },
           { index: '/overview/alarms', label: '告警' },
