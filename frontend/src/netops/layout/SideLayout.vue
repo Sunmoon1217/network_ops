@@ -38,7 +38,8 @@ const isCollapsed = computed(() => layoutStore.collapsed)
   border-right: 1px solid color-mix(in srgb, var(--el-color-white) 14%, transparent);
 }
 html.dark .side-aside {
-  background: color-mix(in srgb, var(--el-color-primary) 10%, var(--el-color-black));
+  /* 暗色本体与页面底同族（海军蓝 + 一点主色青调），压深一档与内容区拉开 */
+  background: color-mix(in srgb, var(--el-color-primary) 12%, var(--el-bg-color-page));
 }
 .side-header {
   display: flex;

@@ -3,8 +3,9 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import api from '@/api/index'
 import StatCard from '@/components/StatCard.vue'
 import ChartCard from '@/components/ChartCard.vue'
-import { pieOpt, barOpt, gaugeOpt, emptyOpt, lookup, mapItems } from '@/composables/useEcharts'
+import { pieOpt, barOpt, gaugeOpt, emptyOpt, lookup, mapItems, COLORS } from '@/composables/useEcharts'
 import { getQueueStatus } from '@/api/monitor'
+import { useThemeStore } from '@netops/stores/theme'
 import type { QueueStatus } from '@/types'
 
 // 默认值：保证空库时整页结构正常渲染，数字 0、图表「暂无数据」占位
@@ -40,8 +41,6 @@ onMounted(async () => {
 })
 
 const charts = ref<any[]>([])
-
-watch(data, () => { buildCharts() }, { immediate: true })
 
 const buildCharts = () => {
   const d = data.value
@@ -118,6 +117,11 @@ const buildCharts = () => {
   charts.value = list
 }
 
+// 数据变化或主题切换（图表骨架色构建时从 CSS 变量现取）时重建全部图表
+watch(data, () => { buildCharts() }, { immediate: true })
+const themeStore = useThemeStore()
+watch(() => themeStore.isDark, () => { buildCharts() })
+
 // ---------------------------------------------------------------------------
 // 任务队列监控：celery 队列 / 访问流 Stream / 消费者心跳，30s 轮询
 // ---------------------------------------------------------------------------
@@ -166,7 +170,7 @@ const queueLevel = computed(() => {
 })
 
 const queueLevelText = computed(() => {
-  const count = queueStatus.value?.alerts.length ?? 0
+  const count = queueStatus.value?.alerts?.length ?? 0
   if (queueLevel.value === 'ok') return '正常'
   return `告警 ${count} 条`
 })
@@ -214,14 +218,14 @@ const queueCards = computed(() => {
 <template>
   <div v-loading="loading" class="dashboard">
     <div class="summary-row">
-      <StatCard v-for="s in [
-        { label: '设备', value: data.device_count, color: '#5470c6' },
-        { label: '接口', value: data.interface_count, color: '#91cc75' },
-        { label: '路由', value: data.route_count, color: '#fac858' },
-        { label: '策略', value: data.policy_count, color: '#ee6666' },
-        { label: 'NAT', value: data.nat_rule_count, color: '#73c0de' },
-        { label: '子网', value: data.subnet_count, color: '#3ba272' },
-        { label: 'VS', value: data.vs_count, color: '#9a60b4' },
+      <StatCard v-for="(s, i) in [
+        { label: '设备', value: data.device_count, color: COLORS[0] },
+        { label: '接口', value: data.interface_count, color: COLORS[1] },
+        { label: '路由', value: data.route_count, color: COLORS[2] },
+        { label: '策略', value: data.policy_count, color: COLORS[3] },
+        { label: 'NAT', value: data.nat_rule_count, color: COLORS[5] },
+        { label: '子网', value: data.subnet_count, color: COLORS[6] },
+        { label: 'VS', value: data.vs_count, color: COLORS[4] },
       ]" :key="s.label" :label="s.label" :value="s.value" :color="s.color" style="flex: 1; min-width: 110px;" />
     </div>
 

@@ -119,14 +119,18 @@ const handleRegister = async () => {
   align-items: center;
   justify-content: center;
   min-height: 100vh;
-  background: var(--el-bg-color-page);
+  /* 页面底 + 两团很淡的品牌色光晕，亮暗模式都跟随主色 */
+  background:
+    radial-gradient(1100px 520px at 82% -10%, color-mix(in srgb, var(--el-color-primary) 16%, transparent), transparent 60%),
+    radial-gradient(900px 480px at 12% 110%, color-mix(in srgb, var(--el-color-primary) 10%, transparent), transparent 55%),
+    var(--el-bg-color-page);
 }
 .register-card {
   position: relative;
   width: 400px;
   padding: 40px 36px 28px;
   border-radius: 12px;
-  background: var(--el-fill-color-blank);
+  background: var(--el-bg-color);
   box-shadow: var(--el-box-shadow-light);
 }
 .theme-toggle {

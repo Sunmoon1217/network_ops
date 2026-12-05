@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Graph, type GraphData } from '@/composables/useG6'
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { useThemeStore } from '@netops/stores/theme'
 
 const props = withDefaults(defineProps<{
   topologyId?: number
@@ -15,10 +16,19 @@ const emit = defineEmits<{
   (e: 'edit-edge', edgeId: string, mouseEvent: MouseEvent): void
 }>()
 
+const themeStore = useThemeStore()
+
 const containerRef = ref<HTMLElement>()
 let graph: Graph | null = null
 let currentData: GraphData = { nodes: [], edges: [] }
 let resizeObserver: ResizeObserver | null = null
+
+// 画布配色（G6 是 canvas，读不到 CSS 变量）：亮色浅节点，暗色海军蓝节点 + 青色高亮
+const CANVAS_COLORS = {
+  light: { fill: '#ffffff', stroke: '#d9d9d9', labelFill: '#333', hover: '#5ec5f0', selected: '#0894c8', glow: 'rgba(8, 148, 200, 0.30)', edge: '#a9cfe4' },
+  dark: { fill: '#16223a', stroke: '#31445f', labelFill: '#c7d2e2', hover: '#5ed4ff', selected: '#34c8ff', glow: 'rgba(52, 200, 255, 0.35)', edge: '#3d5279' },
+}
+const canvasColors = () => (themeStore.isDark ? CANVAS_COLORS.dark : CANVAS_COLORS.light)
 
 // 右键菜单点击兜底
 let contextmenuClickHandler: ((e: MouseEvent) => void) | null = null
@@ -30,6 +40,7 @@ const getBehaviors = () => {
   ]
 
   if (props.editing) {
+    const c = canvasColors()
     return [
       ...base,
       { type: 'drag-element', key: 'drag-element' },
@@ -39,11 +50,11 @@ const getBehaviors = () => {
         key: 'create-edge',
         trigger: 'click',
         enable: false, // 默认禁用，右键菜单触发后启用
-        style: { stroke: '#1890ff', lineWidth: 1.5, lineDash: [6, 3] },
+        style: { stroke: c.selected, lineWidth: 1.5, lineDash: [6, 3] },
         onCreate: (edge: any) => ({
           ...edge,
           id: `edge-${edge.source}-${edge.target}-${Date.now()}`,
-          style: { stroke: '#91caff', lineWidth: 1.5 },
+          style: { stroke: c.edge, lineWidth: 1.5 },
         }),
         onFinish: () => {
           // 连线完成，禁用 create-edge
@@ -95,6 +106,7 @@ const initGraph = async () => {
   if (!containerRef.value) return
   const w = containerRef.value.clientWidth
   const h = containerRef.value.clientHeight || 600
+  const canvasStyle = canvasColors()
 
   graph = new Graph({
     container: containerRef.value,
@@ -103,6 +115,8 @@ const initGraph = async () => {
     behaviors: getBehaviors(),
     autoFit: 'center',
     background: 'transparent',
+    // G6 内置 light / dark 主题（tooltip 等内置样式跟随）
+    theme: themeStore.isDark ? 'dark' : 'light',
     plugins: props.editing
       ? [{
           key: 'contextmenu',
@@ -145,11 +159,9 @@ const initGraph = async () => {
     node: {
       style: {
         size: 64,
-        fill: '#ffffff',
-        stroke: '#d9d9d9',
+        ...canvasStyle,
         lineWidth: 1.5,
         radius: 10,
-        labelFill: '#333',
         labelFontSize: 11,
         labelPlacement: 'bottom',
         labelOffsetY: 8,
@@ -161,25 +173,25 @@ const initGraph = async () => {
       },
       state: {
         hover: {
-          stroke: '#40a9ff',
+          stroke: canvasStyle.hover,
           lineWidth: 2,
         },
         selected: {
-          stroke: '#1890ff',
+          stroke: canvasStyle.selected,
           lineWidth: 2.5,
-          shadowColor: 'rgba(24,144,255,0.35)',
+          shadowColor: canvasStyle.glow,
           shadowBlur: 12,
         },
       },
     },
     edge: {
       style: {
-        stroke: '#91caff',
+        stroke: canvasStyle.edge,
         lineWidth: 1.5,
         endArrow: false,
       },
       state: {
-        selected: { stroke: '#1890ff', lineWidth: 2.5 },
+        selected: { stroke: canvasStyle.selected, lineWidth: 2.5 },
       },
     },
   })
@@ -271,6 +283,16 @@ watch(() => props.editing, () => {
     contextmenuClickHandler = null
   }
   if (graph) { graph.destroy(); graph = null }
+  initGraph()
+})
+
+// 主题切换：canvas 读不到 CSS 变量，整体重建图（G6 主题 + 节点配色）
+watch(() => themeStore.isDark, () => {
+  if (graph) {
+    currentData = graph.getData()
+    graph.destroy()
+    graph = null
+  }
   initGraph()
 })
 
