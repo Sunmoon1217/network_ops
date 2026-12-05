@@ -2,7 +2,10 @@
 import PageLayout from '@/components/PageLayout.vue'
 import ChartCard from '@/components/ChartCard.vue'
 import { lineOpt } from '@/composables/useEcharts'
+import { useThemeStore } from '@netops/stores/theme'
 import { fetchAllPages } from '@/utils/fetchAllPages'
+
+const themeStore = useThemeStore()
 
 const subnets = ref<any[]>([])
 const selectedSubnet = ref<number | ''>('')
@@ -10,6 +13,7 @@ const loading = ref(false)
 const logs = ref<any[]>([])
 
 const chartOption = computed(() => {
+  void themeStore.isDark // 主题切换时重算，图表骨架色从 CSS 变量现取
   if (!logs.value.length) return null
   // 接口按 ordering=recorded_at 返回升序，这里再兜底排序一次，确保时间轴正序
   const sorted = [...logs.value].sort(

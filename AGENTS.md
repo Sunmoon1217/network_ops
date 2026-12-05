@@ -247,6 +247,10 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
 - **前端颜色禁用硬编码**：UI 颜色只用 `var(--el-*)`（否则暗色主题不跟随）。三类例外保留字面量：
   图表/数据系列色（canvas 不读 CSS 变量）、品牌主色 `#34c8ff`、主题变量定义源头
   （`netops/stores/theme.ts`）。`var(--el-bg-color, #fafafa)` 的 fallback 不算硬编码。
+  亮 / 暗两套完整调色板（中性色 + 主色与状态色全色阶）都在 `theme.ts` 按 EP 色阶算法生成；
+  亮色主色是同色相加深档（白字可读），暗色亮青主色的实心按钮文字经 `--netops-on-primary`
+  （`shared/assets/theme.css`）转深色，link/text/plain 变体不适用。图表骨架色随主题由页面
+  重建 option（`useEcharts` 构建时读 CSS 变量）。
 - **表格列宽偏好只认注册表**：key 集中在 `frontend/src/shared/constants/tableKeys.ts`
   （`TABLE_KEYS`），页面只传 `<DataTable :table-key="TABLE_KEYS.xxx">`，不自己调 `useTablePrefs` /
   `widthFor`；后端 `/api/me/preferences/` 只是按用户存取的不透明 JSON KV；改 key 走

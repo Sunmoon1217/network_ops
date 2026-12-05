@@ -5,7 +5,10 @@ import DataTable from '@/components/DataTable.vue'
 import DataColumn from '@/components/DataColumn.vue'
 import { TABLE_KEYS } from '@/constants/tableKeys'
 import { pieOpt } from '@/composables/useEcharts'
+import { useThemeStore } from '@netops/stores/theme'
 import api from '@/api/index'
+
+const themeStore = useThemeStore()
 
 const domain = ref('')
 const domains = ref('')
@@ -17,6 +20,12 @@ const error = ref('')
 const results = ref<any[]>([])
 const batchStats = ref<any[]>([])
 const batchDetails = ref<any[]>([])
+// 批量解析的饼图数据单独存，option 按主题现取（骨架色从 CSS 变量读取，切换主题自动重建）
+const batchPie = ref<{ name: string; value: number }[] | null>(null)
+const batchPieOption = computed(() => {
+  void themeStore.isDark
+  return batchPie.value ? pieOpt(`${recordType.value} 解析结果分布`, batchPie.value) : null
+})
 
 const recordTypes = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'SRV', 'PTR']
 
@@ -30,6 +39,7 @@ const query = async () => {
     if (!domain.value.trim()) { error.value = '请输入域名'; return }
     await querySingle(domain.value.trim())
   } else {
+    batchPie.value = null
     const lines = domains.value.split('\n').map(l => l.trim()).filter(Boolean)
     if (!lines.length) { error.value = '请输入至少一个域名'; return }
     await queryBatch(lines)
@@ -111,9 +121,7 @@ const queryBatch = async (names: string[]) => {
 
     const pieData = Object.entries(successCounts).map(([name, value]) => ({ name, value }))
     if (total - success > 0) pieData.push({ name: '失败', value: total - success })
-    if (pieData.length > 0) {
-      results.value = [{ chart: pieOpt(`${recordType.value} 解析结果分布`, pieData) }]
-    }
+    if (pieData.length > 0) batchPie.value = pieData
   } catch (e: any) {
     error.value = e.message || '批量查询失败'
   } finally {
@@ -201,7 +209,7 @@ const isSameResult = (a: any[], b: any[]): boolean => {
             <div class="stat-label">{{ s.label }}</div>
           </el-card>
         </div>
-        <ChartCard v-if="results.length && results[0].chart" :option="results[0].chart" height="300px" />
+        <ChartCard v-if="batchPieOption" :option="batchPieOption" height="300px" />
 
         <!-- 批量明细表格 -->
         <div v-if="batchDetails.length" class="batch-table-wrap">
