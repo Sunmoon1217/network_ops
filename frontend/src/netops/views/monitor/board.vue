@@ -144,7 +144,7 @@ const removeTab = async (name: string | number) => {
 // ---------- 图表编辑器：实例 → dashboard → panel 三级联动，选项经后端实时拉取 ----------
 const editorVisible = ref(false)
 const editingId = ref<string | null>(null)
-const form = reactive({ title: '', instance: '', dashboardUid: '', panelId: '', size: 'half' as GrafanaBoardChart['size'], height: 300 })
+const form = reactive({ instance: '', dashboardUid: '', panelId: '', size: 'half' as GrafanaBoardChart['size'], height: 300 })
 const dashboards = ref<GrafanaDashboardOption[]>([])
 const panels = ref<GrafanaPanelOption[]>([])
 const dashLoading = ref(false)
@@ -194,7 +194,6 @@ const openChartEditor = async (chart?: GrafanaBoardChart | null) => {
     return
   }
   editingId.value = chart?.id ?? null
-  form.title = chart?.title ?? ''
   form.instance = chart?.instance ?? ''
   form.dashboardUid = chart?.dashboardUid ?? ''
   form.panelId = chart?.panelId ?? ''
@@ -216,10 +215,10 @@ const saveChart = () => {
     ElMessage.warning('请依次选择实例 / Dashboard / 面板')
     return
   }
-  const panelTitle = panels.value.find((p) => String(p.id) === form.panelId)?.title
-  const title = form.title.trim() || panelTitle || `面板 ${form.panelId}`
+  const target = editingId.value ? tab.charts.find((c) => c.id === editingId.value) : undefined
+  // 标题直接用 Grafana 面板自带名称；面板列表缺失时保留原标题兜底
+  const title = panels.value.find((p) => String(p.id) === form.panelId)?.title || target?.title || `面板 ${form.panelId}`
   if (editingId.value) {
-    const target = tab.charts.find((c) => c.id === editingId.value)
     if (target) Object.assign(target, { instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, title, size: form.size, height: form.height })
   } else {
     tab.charts.push({ id: crypto.randomUUID(), instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, title, size: form.size, height: form.height })
@@ -301,9 +300,6 @@ const removeChart = async (chartId: string) => {
 
     <el-dialog v-model="editorVisible" :title="editingId ? '编辑图表' : '添加图表'" width="520px">
       <el-form label-width="100px">
-        <el-form-item label="图表标题">
-          <el-input v-model="form.title" placeholder="留空则用 Grafana 面板名" maxlength="32" />
-        </el-form-item>
         <el-form-item label="Grafana 实例" required>
           <el-select v-model="form.instance" placeholder="选择实例" @change="onInstanceChange">
             <el-option v-for="i in instances" :key="i.instance" :value="i.instance" :label="i.instance" />
