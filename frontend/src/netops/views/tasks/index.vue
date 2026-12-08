@@ -42,4 +42,6 @@ const switchTab = (name: string | number) => {
 /* 内容整体流式：面板内部不固定高，超出由 tab 容器统一滚动 */
 .merged-tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .merged-tabs :deep(.el-tabs__content) { flex: 1; min-height: 0; overflow: auto; }
+/* 页签内容撑满内容区：任务列表页签靠「表格吃满剩余高度」限定表格高度（同设备列表） */
+.merged-tabs :deep(.el-tab-pane) { height: 100%; }
 </style>

@@ -288,7 +288,7 @@ onMounted(() => {
     </el-collapse>
 
     <div class="table-wrapper">
-      <DataTable height="auto" :table-key="TABLE_KEYS.taskList" :data="tasks" :loading="loading">
+      <DataTable :table-key="TABLE_KEYS.taskList" :data="tasks" :loading="loading">
         <DataColumn label="类型" width="130">
           <template #default="{ row }">{{ taskTypeLabel(row) }}</template>
         </DataColumn>
@@ -402,14 +402,14 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.task-panel { display: flex; flex-direction: column; gap: 12px; }
+.task-panel { display: flex; flex-direction: column; gap: 12px; height: 100%; }
 .panel-toolbar { display: flex; gap: 8px; }
 .failure-collapse { border-radius: 8px; }
 .failure-collapse :deep(.el-collapse-item__header) { font-weight: 600; padding: 0 12px; }
 .failure-collapse :deep(.el-collapse-item__content) { padding: 0 0 12px; }
-/* 合并页滚动统一交给 el-tabs__content：表格自然高度（height="auto"），不再内部滚动 */
+/* 主表格吃满剩余高度（同设备列表）：页面不随行数变长，表格内部滚动 */
 .failure-wrapper { max-height: 320px; overflow: auto; }
-.table-wrapper { background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
+.table-wrapper { flex: 1; min-height: 240px; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
 .detail { min-height: 120px; }
 .section-title { margin: 16px 0 8px; font-size: 0.95rem; font-weight: 600; }
 .stage-wrapper { height: 320px; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
