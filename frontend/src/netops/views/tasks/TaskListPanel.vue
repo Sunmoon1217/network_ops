@@ -11,15 +11,17 @@ import {
 import type { Task, DeviceOption, TaskFailureSummary } from '@/types'
 import { useAuthStore } from '@netops/stores/auth'
 
-const { data: tasks, loading, search, page, pageSize, total, fetchData, refetch, pageParams } =
+const { data: tasks, loading, page, pageSize, total, fetchData, refetch, pageParams } =
   useCrudApi<Task>()
 
 const authStore = useAuthStore()
 const deviceOptions = ref<DeviceOption[]>([])
 const filterStatus = ref<string>('')
+// 创建时间范围（Date 对象数组）；接口参数 created_after / created_before 传 ISO
+const timeRange = ref<[Date, Date] | null>(null)
 
-// 状态筛选变化回到第一页（重新构造请求，首次 fetch 完成前也不会失效）
-watch(filterStatus, () => {
+// 状态 / 时间筛选变化回到第一页（重新构造请求，首次 fetch 完成前也不会失效）
+watch([filterStatus, timeRange], () => {
   page.value = 1
   fetchAll()
 })
@@ -29,6 +31,12 @@ const fetchAll = () =>
     getTasks(
       pageParams({
         status: filterStatus.value || undefined,
+        ...(timeRange.value
+          ? {
+              created_after: timeRange.value[0].toISOString(),
+              created_before: timeRange.value[1].toISOString(),
+            }
+          : {}),
       })
     )
   )
@@ -244,7 +252,14 @@ onMounted(() => {
       <el-select v-model="filterStatus" placeholder="状态" clearable style="width: 130px">
         <el-option v-for="item in STATUS_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
       </el-select>
-      <el-input v-model="search" placeholder="搜索设备主机名" clearable style="width: 220px" />
+      <el-date-picker
+        v-model="timeRange"
+        type="datetimerange"
+        start-placeholder="创建开始"
+        end-placeholder="创建结束"
+        clearable
+        style="width: 360px"
+      />
       <el-button :icon="Refresh" @click="refetch()">刷新</el-button>
       <el-button v-if="authStore.canWrite" type="primary" @click="openCreate">新建任务</el-button>
     </div>
@@ -274,7 +289,6 @@ onMounted(() => {
 
     <div class="table-wrapper">
       <DataTable :table-key="TABLE_KEYS.taskList" :data="tasks" :loading="loading">
-        <DataColumn prop="device_hostname" label="设备" min-width="150" show-overflow-tooltip />
         <DataColumn label="类型" width="130">
           <template #default="{ row }">{{ taskTypeLabel(row) }}</template>
         </DataColumn>

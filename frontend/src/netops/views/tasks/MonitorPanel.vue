@@ -5,7 +5,7 @@ import StatCard from '@/components/StatCard.vue'
 import DataTable from '@/components/DataTable.vue'
 import DataColumn from '@/components/DataColumn.vue'
 import { TABLE_KEYS } from '@/constants/tableKeys'
-import type { CeleryStatus, QueueStatus, RedisStatus } from '@/types'
+import type { CeleryStatus, CeleryTaskInfo, QueueStatus, RedisStatus } from '@/types'
 
 // ---------------------------------------------------------------------------
 // 运行监控：Celery worker/任务（inspect）+ Redis 服务状态（INFO）+ 队列积压
@@ -116,7 +116,6 @@ const formatUptime = (seconds: number) => {
 }
 
 // --------------------------------- Celery ---------------------------------
-const workerRows = computed(() => celeryStatus.value?.workers ?? [])
 const activeRows = computed(() => celeryStatus.value?.active ?? [])
 const completedRows = computed(() => celeryStatus.value?.completed ?? [])
 const pendingRows = computed(() => {
@@ -126,6 +125,30 @@ const pendingRows = computed(() => {
     ...s.reserved.map((t) => ({ ...t, segment: '已取走待执行' })),
     ...s.scheduled.map((t) => ({ ...t, segment: '延迟(eta)' })),
   ]
+})
+
+/** worker 行带各自的执行中 / 待执行计数（按任务行上的 worker 名归组） */
+const workerRows = computed(() =>
+  (celeryStatus.value?.workers ?? []).map((w) => ({
+    ...w,
+    activeCount: activeRows.value.filter((t) => t.worker === w.name).length,
+    pendingCount: pendingRows.value.filter((t) => t.worker === w.name).length,
+  }))
+)
+
+/** 每个 worker 的待处理明细（执行中 + 已取走待执行 + 延迟），分组标题已示 worker 名 */
+const perWorkerTasks = computed(() => {
+  const rows: Array<CeleryTaskInfo & { segment: string }> = [
+    ...activeRows.value.map((t) => ({ ...t, segment: '执行中' })),
+    ...pendingRows.value,
+  ]
+  const map = new Map<string, Array<CeleryTaskInfo & { segment: string }>>()
+  for (const w of workerRows.value) map.set(w.name, [])
+  for (const t of rows) {
+    const list = map.get(t.worker)
+    if (list) list.push(t)
+  }
+  return map
 })
 
 const celeryCards = computed(() => {
@@ -219,45 +242,43 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
             </template>
           </DataColumn>
           <DataColumn prop="concurrency" label="并发" :width="90" />
+          <DataColumn prop="activeCount" label="执行中" :width="90" />
+          <DataColumn prop="pendingCount" label="待执行" :width="90" />
           <DataColumn prop="processed" label="累计处理" :min-width="110" />
         </DataTable>
 
-        <h4 class="section-title">执行中任务</h4>
-        <DataTable :table-key="TABLE_KEYS.monitorActive" :data="activeRows">
-          <DataColumn prop="name" label="任务" :min-width="220" />
-          <DataColumn prop="worker" label="Worker" :min-width="160" />
-          <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
-            <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
-          </DataColumn>
-          <DataColumn prop="started" label="领取时间" :width="150" anchor>
-            <template #default="{ row }">{{ formatStamp(row.started) }}</template>
-          </DataColumn>
-          <DataColumn prop="finished" label="完成时间" :width="150" anchor>
-            <template #default="{ row }">{{ formatStamp(row.finished) }}</template>
-          </DataColumn>
-          <DataColumn prop="runtime" label="已跑" :width="90">
-            <template #default="{ row }">{{ row.runtime != null ? `${row.runtime}s` : '--' }}</template>
-          </DataColumn>
-          <DataColumn prop="args" label="参数" :min-width="200" />
-        </DataTable>
-
-        <h4 class="section-title">待执行任务</h4>
-        <DataTable :table-key="TABLE_KEYS.monitorPending" :data="pendingRows">
-          <DataColumn prop="segment" label="来源" :width="130" anchor>
-            <template #default="{ row }">
-              <el-tag :type="row.segment === '延迟(eta)' ? 'info' : 'warning'" size="small">{{ row.segment }}</el-tag>
-            </template>
-          </DataColumn>
-          <DataColumn prop="name" label="任务" :min-width="220" />
-          <DataColumn prop="worker" label="Worker" :min-width="160" />
-          <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
-            <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
-          </DataColumn>
-          <DataColumn prop="eta" label="计划执行" :width="150" anchor>
-            <template #default="{ row }">{{ row.eta ? formatIso(row.eta) : '待领取' }}</template>
-          </DataColumn>
-          <DataColumn prop="args" label="参数" :min-width="200" />
-        </DataTable>
+        <template v-for="w in workerRows" :key="w.name">
+          <h4 class="section-title">{{ w.name }}</h4>
+          <DataTable
+            v-if="perWorkerTasks.get(w.name)?.length"
+            :table-key="TABLE_KEYS.monitorWorkerTasks"
+            :data="perWorkerTasks.get(w.name) ?? []"
+          >
+            <DataColumn prop="segment" label="来源" :width="120" anchor>
+              <template #default="{ row }">
+                <el-tag
+                  :type="row.segment === '执行中' ? 'success' : row.segment === '延迟(eta)' ? 'info' : 'warning'"
+                  size="small"
+                >{{ row.segment }}</el-tag>
+              </template>
+            </DataColumn>
+            <DataColumn prop="name" label="任务" :min-width="220" />
+            <DataColumn prop="submitted" label="提交时间" :width="150">
+              <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
+            </DataColumn>
+            <DataColumn prop="started" label="领取时间" :width="150">
+              <template #default="{ row }">{{ formatStamp(row.started) }}</template>
+            </DataColumn>
+            <DataColumn prop="eta" label="计划执行" :width="150">
+              <template #default="{ row }">{{ row.eta ? formatIso(row.eta) : '待领取' }}</template>
+            </DataColumn>
+            <DataColumn prop="runtime" label="已跑" :width="100">
+              <template #default="{ row }">{{ row.runtime != null ? `${row.runtime}s` : '--' }}</template>
+            </DataColumn>
+            <DataColumn prop="args" label="参数" :min-width="200" />
+          </DataTable>
+          <p v-else class="empty-hint">暂无执行中 / 待执行任务</p>
+        </template>
 
         <h4 class="section-title">最近完成任务</h4>
         <DataTable :table-key="TABLE_KEYS.monitorCompleted" :data="completedRows">
@@ -352,5 +373,6 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
 .group-title { margin: 6px 0 2px; font-size: 16px; font-weight: 600; color: var(--el-text-color-primary); }
 .stat-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
 .section-title { margin: 14px 0 8px; font-size: 14px; color: var(--el-text-color-primary); }
+.empty-hint { margin: 0; font-size: 12px; color: var(--el-text-color-secondary); }
 .alert-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
 </style>
