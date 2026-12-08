@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import PageLayout from '@/components/PageLayout.vue'
 import DataTable from '@/components/DataTable.vue'
 import DataColumn from '@/components/DataColumn.vue'
 import { TABLE_KEYS } from '@/constants/tableKeys'
@@ -55,10 +54,10 @@ const handleToggle = async (row: ScheduleTask, value: boolean) => {
 </script>
 
 <template>
-  <PageLayout title="定时任务">
-    <template #actions>
+  <div class="schedule-panel">
+    <div class="panel-toolbar">
       <el-button :icon="Refresh" @click="load()">刷新</el-button>
-    </template>
+    </div>
 
     <div class="table-wrapper">
       <DataTable :table-key="TABLE_KEYS.scheduleTasks" :data="rows" :loading="loading">
@@ -98,10 +97,12 @@ const handleToggle = async (row: ScheduleTask, value: boolean) => {
         <DataColumn prop="description" label="说明" min-width="180" show-overflow-tooltip />
       </DataTable>
     </div>
-  </PageLayout>
+  </div>
 </template>
 
 <style scoped>
-.table-wrapper { flex: 1; min-height: 0; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
+.schedule-panel { display: flex; flex-direction: column; gap: 12px; }
+.panel-toolbar { display: flex; gap: 8px; }
+.table-wrapper { background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
 .muted { color: var(--el-text-color-secondary); }
 </style>

@@ -112,9 +112,8 @@ export const menuOptions: MenuItem[] = [
   {
     index: 'monitor', label: '监控', icon: renderIcon(Timer),
     children: [
-      // 任务列表与运行监控合并为「任务监控」单页（页内 Tab 切换）
+      // 任务列表 / 运行监控 / 定时任务合并为「任务监控」单页（页内 Tab 切换）
       { index: '/monitor/tasks', label: '任务监控', icon: renderIcon(Timer) },
-      { index: '/monitor/schedule', label: '定时任务' },
       { index: '/monitor/inspection', label: '巡检', icon: renderIcon(Timer) },
       { index: '/monitor/sls-query', label: 'SLS 日志查询' },
     ],

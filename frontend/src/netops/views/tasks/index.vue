@@ -4,19 +4,21 @@ import { useRoute, useRouter } from 'vue-router'
 import PageLayout from '@/components/PageLayout.vue'
 import TaskListPanel from './TaskListPanel.vue'
 import MonitorPanel from './MonitorPanel.vue'
+import SchedulePanel from './SchedulePanel.vue'
 
-// 任务列表 + 运行监控合并成一个页面，顶层 Tab 切换；tab 状态同步到
-// ?tab=status 查询参数，旧路径 /monitor/status 重定向过来能直达运行监控。
+// 任务列表 + 运行监控 + 定时任务合并成一个页面，顶层 Tab 切换；tab 状态同步到
+// ?tab= 查询参数，旧路径 /monitor/status、/monitor/schedule 重定向后能直达对应页签。
 const route = useRoute()
 const router = useRouter()
-const activeTab = ref(route.query.tab === 'status' ? 'status' : 'tasks')
+const TAB_NAMES = ['tasks', 'status', 'schedule']
+const activeTab = ref(TAB_NAMES.includes(String(route.query.tab)) ? String(route.query.tab) : 'tasks')
 
 watch(() => route.query.tab, (tab) => {
-  activeTab.value = tab === 'status' ? 'status' : 'tasks'
+  activeTab.value = TAB_NAMES.includes(String(tab)) ? String(tab) : 'tasks'
 })
 
 const switchTab = (name: string | number) => {
-  router.replace({ query: { ...route.query, tab: name === 'status' ? 'status' : undefined } })
+  router.replace({ query: { ...route.query, tab: name === 'tasks' ? undefined : name } })
 }
 </script>
 
@@ -28,6 +30,9 @@ const switchTab = (name: string | number) => {
       </el-tab-pane>
       <el-tab-pane label="运行监控" name="status">
         <MonitorPanel v-if="activeTab === 'status'" />
+      </el-tab-pane>
+      <el-tab-pane label="定时任务" name="schedule">
+        <SchedulePanel v-if="activeTab === 'schedule'" />
       </el-tab-pane>
     </el-tabs>
   </PageLayout>
