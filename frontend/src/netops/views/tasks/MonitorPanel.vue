@@ -270,9 +270,9 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
       </template>
     </section>
 
-    <!-- ───────────────────────── Worker（Celery） ───────────────────────── -->
+    <!-- ───────────────────────── Celery ───────────────────────── -->
     <section class="monitor-section">
-      <h3 class="group-title">Worker</h3>
+      <h3 class="group-title">Celery</h3>
       <el-alert v-if="celeryError" :title="celeryError" type="warning" :closable="false" show-icon />
       <el-alert
         v-else-if="celeryStatus && !celeryStatus.ok"
@@ -282,7 +282,6 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
         show-icon
       />
       <template v-else-if="celeryStatus">
-        <h4 class="section-title">Worker 与任务</h4>
         <DataTable height="auto" :table-key="TABLE_KEYS.monitorWorkers" :data="workerRows">
           <DataColumn type="expand" width="48">
             <template #default="{ row }">
