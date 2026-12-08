@@ -22,6 +22,10 @@ logger = getLogger(__name__)
 #: 是 10s——0.5s 既在预算内（局域网 RTT 是毫秒级），又不至于把慢应答误判成没应答。
 INSPECT_TIMEOUT = 0.5
 
+#: ping 是唯一等满超时的调用（后续段带 limit 收满即返），放宽到 2s：worker 刚重启
+#: 或 GIL 忙时的慢应答不该被误判成「不在线」——在线名单以 ping 应答为准，漏列比多等更糟。
+PING_TIMEOUT = 2.0
+
 #: active 任务的 args/kwargs 展示上限（字符），防整份配置原文进响应
 _ARG_CLIP = 200
 
@@ -91,12 +95,13 @@ def collect(inspector=None, clock=None) -> dict:
     """
     clock = clock if clock is not None else task_clock
     injected = inspector is not None
-    inspector = inspector or _make_inspector(INSPECT_TIMEOUT)
+    inspector = inspector or _make_inspector(PING_TIMEOUT)
     stats: dict = {
         "checked_at": time.time(),
         "ok": True,
         "error": None,
         "workers": [],
+        "worker_queues": {},
         "active": [],
         "reserved": [],
         "scheduled": [],
@@ -127,6 +132,17 @@ def collect(inspector=None, clock=None) -> dict:
         inspector = _make_inspector(INSPECT_TIMEOUT, limit=len(ping))
 
     stats["workers"] = _workers(safe(inspector.stats, {}) or {}, ping)
+    # 每个 worker 声明消费的队列（active_queues）：监控页 worker 展开面板用。
+    # getattr 走 lambda：旧 fake / 异常时整段降级为空，不影响其余段
+    for worker, queues in (safe(lambda: inspector.active_queues(), {}) or {}).items():
+        stats["worker_queues"][worker] = [
+            {
+                "name": str(q.get("name") or ""),
+                "exchange": str((q.get("exchange") or {}).get("name") or ""),
+                "routing_key": str(q.get("routing_key") or ""),
+            }
+            for q in queues or []
+        ]
     now = time.time()
     for worker, tasks in (safe(inspector.active, {}) or {}).items():
         for task in tasks or []:

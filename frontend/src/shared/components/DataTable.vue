@@ -28,6 +28,7 @@ export default defineComponent({
   props: {
     data: { type: Array as PropType<any[]>, required: true },
     loading: { type: Boolean, default: false },
+    /** 传 'auto' 表示自然高度（行全渲染、随内容撑开）；不传默认 '100%'（吃满父容器、内部滚动） */
     height: { type: String, default: '' },
     stripe: { type: Boolean, default: true },
     border: { type: Boolean, default: true },
@@ -122,7 +123,7 @@ export default defineComponent({
           {
             ref: tableRef,
             data: props.data,
-            height: props.height || '100%',
+            height: props.height === 'auto' ? undefined : props.height || '100%',
             stripe: props.stripe,
             border: props.border,
             size: props.size,

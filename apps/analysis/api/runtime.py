@@ -7,12 +7,22 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from analysis.monitor import celery, redis
-from analysis.monitor.queue import collect
+from analysis.monitor.queue import collect, collect_backlog
 
 
 @api_view(["GET"])
 def queue_status(request):
     return Response(collect())
+
+
+@api_view(["GET"])
+def queue_backlog(request):
+    """积压明细：各 celery 队列排队消息 + Stream PEL / 未投递的点名清单（人看的抽样）。"""
+    try:
+        limit = min(max(int(request.query_params.get("limit", 20)), 1), 100)
+    except ValueError:
+        limit = 20
+    return Response(collect_backlog(limit=limit))
 
 
 @api_view(["GET"])

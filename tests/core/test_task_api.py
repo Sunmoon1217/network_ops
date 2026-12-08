@@ -266,3 +266,31 @@ def test_failure_summary_respects_days_window(client):
     assert {r["error_message"] for r in client.get(f"{TASKS_URL}failure_summary/").json()} == {"新错误"}
     # days=0 表示不限制窗口
     assert len(client.get(f"{TASKS_URL}failure_summary/", {"days": 0}).json()) == 2
+
+
+@pytest.mark.django_db
+def test_task_list_time_range_filter(client):
+    """created_after / created_before 按创建时间过滤；非法值忽略（全量返回）。"""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    now = timezone.now()
+    old = Task.objects.create(task_type="dashboard_collect", target_label="old", status="failed")
+    Task.objects.filter(pk=old.pk).update(created_at=now - timedelta(days=10))
+    Task.objects.create(task_type="dashboard_collect", target_label="new", status="success")
+
+    iso = lambda d: d.isoformat()  # noqa: E731
+    labels = lambda resp: {r["status"] for r in resp.json()["results"]}  # noqa: E731
+
+    resp = client.get(TASKS_URL, {"created_after": iso(now - timedelta(days=5))})
+    assert labels(resp) == {"success"}
+    resp = client.get(TASKS_URL, {"created_before": iso(now - timedelta(days=5))})
+    assert labels(resp) == {"failed"}
+    resp = client.get(
+        TASKS_URL,
+        {"created_after": iso(now - timedelta(days=11)), "created_before": iso(now - timedelta(days=5))},
+    )
+    assert labels(resp) == {"failed"}
+    # 非法时间串：忽略该参数，不报错
+    assert client.get(TASKS_URL, {"created_after": "not-a-date"}).status_code == 200

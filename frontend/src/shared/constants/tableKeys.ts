@@ -65,11 +65,13 @@ export const TABLE_KEYS = {
   taskList: 'tasks.list', // 任务列表 主表 预留
   taskStages: 'tasks.stages', // 任务详情展开的阶段表 预留
   taskFailures: 'tasks.failures', // 周期任务错误聚合表 预留
-  monitorWorkers: 'tasks.monitor.workers', // 运行监控·Celery worker 表
+  monitorWorkers: 'tasks.monitor.workers', // 运行监控·Celery worker 表（展开行内嵌该 worker 的任务明细）
   monitorActive: 'tasks.monitor.active', // 运行监控·执行中任务表
   monitorPending: 'tasks.monitor.pending', // 运行监控·待执行任务表
   monitorCompleted: 'tasks.monitor.completed', // 运行监控·最近完成任务表
-  monitorTopPending: 'tasks.monitor.top-pending', // 运行监控·毒消息表
+  monitorStreamPending: 'tasks.monitor.stream-pending', // 运行监控·Stream PEL 待确认明细表
+  monitorStreamUndelivered: 'tasks.monitor.stream-undelivered', // 运行监控·Stream 未投递积压表
+  scheduleTasks: 'tasks.schedule', // 定时任务目录（/monitor/schedule）
 
   // ── overview ─────────────────────────────────────────────
   overviewAlarms: 'overview.alarms', // 告警记录（/overview/alarms）
@@ -99,4 +101,6 @@ export const TABLE_KEY_RENAMES: Record<string, (typeof TABLE_KEYS)[keyof typeof 
   // 表格编辑器移入「文档」菜单（/tools/spreadsheet → /docs/spreadsheet），key 随路由改名
   'tools.spreadsheet': TABLE_KEYS.spreadsheetList,
   'tools.spreadsheet.grid': TABLE_KEYS.spreadsheetGrid,
+  // 毒消息表并入更详细的 Stream PEL 明细（含设备名），key 随之改名
+  'tasks.monitor.top-pending': TABLE_KEYS.monitorStreamPending,
 }

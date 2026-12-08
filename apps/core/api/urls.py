@@ -8,6 +8,8 @@ router = SimpleRouter(trailing_slash=True)
 # 任务工作流：新建任务即投递采集阶段，阶段只读
 router.register(r"tasks", views.TaskViewSet, basename="task")
 router.register(r"stages", views.StageViewSet, basename="stage")
+# 周期任务目录（只读台账 + 开关，开关写 PeriodicTask.enabled）
+router.register(r"schedule-tasks", views.ScheduleTaskViewSet, basename="schedule-task")
 # SLS 日志查询的登记项（只读，维护走 admin）
 router.register(r"sls-projects", sls.SlsProjectViewSet, basename="sls-project")
 router.register(r"sls-logstores", sls.SlsLogstoreViewSet, basename="sls-logstore")

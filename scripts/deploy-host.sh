@@ -177,8 +177,9 @@ cmd_app() {
 
 cmd_worker() {
     # 命令与 entrypoint/worker.sh 一致：队列由 CELERY_QUEUES 决定（默认主队列+access_flow），
-    # 并发默认 2，子进程按任务数轮换
+    # 并发默认 2，子进程按任务数轮换；-n 节点名与 worker-fast 区分（同机双进程默认同名）
     exec uv run celery -A netops worker \
+        -n "${CELERY_NODENAME:-worker@%h}" \
         -Q "${CELERY_QUEUES:-celery,access_flow}" \
         --concurrency="$CELERY_CONCURRENCY" \
         --max-tasks-per-child="$CELERY_MAX_TASKS_PER_CHILD" \
@@ -189,6 +190,7 @@ cmd_worker_fast() {
     # 与 cmd_worker 同一入口逻辑（容器里与 worker 共用 worker.sh）：只消费 fast 队列，
     # 隔离 beat 周期心跳（探活 / 大屏 / 巡检），不被慢任务挤占
     exec uv run celery -A netops worker \
+        -n "${CELERY_NODENAME:-worker-fast@%h}" \
         -Q fast \
         --concurrency="$CELERY_CONCURRENCY" \
         --max-tasks-per-child="$CELERY_MAX_TASKS_PER_CHILD" \

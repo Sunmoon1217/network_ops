@@ -118,6 +118,7 @@ services:
     environment:
       DJANGO_ENV: ${DJANGO_ENV:-container}
       CELERY_QUEUES: fast
+      CELERY_NODENAME: worker-fast
     env_file:
       - envs/common.env
       - envs/celery.env
