@@ -175,12 +175,21 @@ export interface CeleryTaskInfo {
   eta?: string | null
 }
 
+/** worker 声明消费的队列（active_queues 摘要） */
+export interface CeleryWorkerQueue {
+  name: string
+  exchange: string
+  routing_key: string
+}
+
 /** 一轮 Celery worker/任务采集的全貌 */
 export interface CeleryStatus {
   checked_at: number
   ok: boolean
   error: string | null
   workers: CeleryWorkerInfo[]
+  /** 各 worker 声明消费的队列（键 = worker 名，如 celery@host） */
+  worker_queues: Record<string, CeleryWorkerQueue[]>
   active: CeleryTaskInfo[]
   reserved: CeleryTaskInfo[]
   scheduled: CeleryTaskInfo[]

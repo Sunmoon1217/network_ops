@@ -101,6 +101,7 @@ def collect(inspector=None, clock=None) -> dict:
         "ok": True,
         "error": None,
         "workers": [],
+        "worker_queues": {},
         "active": [],
         "reserved": [],
         "scheduled": [],
@@ -131,6 +132,17 @@ def collect(inspector=None, clock=None) -> dict:
         inspector = _make_inspector(INSPECT_TIMEOUT, limit=len(ping))
 
     stats["workers"] = _workers(safe(inspector.stats, {}) or {}, ping)
+    # 每个 worker 声明消费的队列（active_queues）：监控页 worker 展开面板用。
+    # getattr 走 lambda：旧 fake / 异常时整段降级为空，不影响其余段
+    for worker, queues in (safe(lambda: inspector.active_queues, {}) or {}).items():
+        stats["worker_queues"][worker] = [
+            {
+                "name": str(q.get("name") or ""),
+                "exchange": str((q.get("exchange") or {}).get("name") or ""),
+                "routing_key": str(q.get("routing_key") or ""),
+            }
+            for q in queues or []
+        ]
     now = time.time()
     for worker, tasks in (safe(inspector.active, {}) or {}).items():
         for task in tasks or []:
