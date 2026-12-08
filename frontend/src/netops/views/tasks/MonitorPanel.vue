@@ -5,7 +5,7 @@ import StatCard from '@/components/StatCard.vue'
 import DataTable from '@/components/DataTable.vue'
 import DataColumn from '@/components/DataColumn.vue'
 import { TABLE_KEYS } from '@/constants/tableKeys'
-import type { BacklogStatus, CeleryStatus, CeleryTaskInfo, QueueStatus, RedisStatus } from '@/types'
+import type { BacklogMessageBrief, BacklogStatus, CeleryStatus, CeleryTaskInfo, QueueStatus, RedisStatus } from '@/types'
 
 // ---------------------------------------------------------------------------
 // 运行监控：Redis 服务状态（INFO）+ Celery worker/任务（inspect）+ 队列积压
@@ -238,11 +238,8 @@ const queueCards = computed(() => {
 
 const queueAlerts = computed(() => queueStatus.value?.alerts ?? [])
 
-/** celery 队列排队消息展平（带队列名列），每队列最多 limit 条 */
-const queueMessageRows = computed(() => {
-  const queues = backlogStatus.value?.queues ?? {}
-  return Object.entries(queues).flatMap(([queue, msgs]) => msgs.map((m) => ({ queue, ...m })))
-})
+/** 队列头部消息抽屉：从 worker 展开面板的队列表进入（数据与队列积压组同源缓存） */
+const queueMsgsDrawer = ref<{ queue: string; rows: BacklogMessageBrief[] } | null>(null)
 const streamPendingRows = computed(() => backlogStatus.value?.stream?.pending ?? [])
 const streamUndeliveredRows = computed(() => backlogStatus.value?.stream?.undelivered ?? [])
 const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deliveries ?? 0) >= 10).length)
@@ -304,6 +301,18 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
                     </DataColumn>
                     <DataColumn prop="depth" label="排队中" :width="100" align="right">
                       <template #default="{ row: q }">{{ queueDepths.get(q.name) ?? '--' }}</template>
+                    </DataColumn>
+                    <DataColumn label="头部消息" :width="100">
+                      <template #default="{ row: q }">
+                        <el-link
+                          type="primary"
+                          :underline="false"
+                          :disabled="!(backlogStatus?.queues?.[q.name]?.length)"
+                          @click="queueMsgsDrawer = { queue: q.name, rows: backlogStatus?.queues?.[q.name] ?? [] }"
+                        >
+                          查看{{ backlogStatus?.queues?.[q.name]?.length ? ` (${backlogStatus.queues[q.name].length})` : '' }}
+                        </el-link>
+                      </template>
                     </DataColumn>
                   </DataTable>
                 </template>
@@ -379,16 +388,6 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
           />
         </div>
 
-        <h4 class="section-title">celery 队列排队消息</h4>
-        <DataTable height="auto" :table-key="TABLE_KEYS.monitorQueueMsgs" :data="queueMessageRows">
-          <DataColumn prop="queue" label="队列" :width="130" anchor />
-          <DataColumn prop="task" label="任务" :min-width="220">
-            <template #default="{ row }">{{ row.task ?? '--' }}</template>
-          </DataColumn>
-          <DataColumn prop="id" label="消息 ID" :min-width="220" show-overflow-tooltip />
-          <DataColumn prop="args" label="参数预览" :min-width="240" show-overflow-tooltip />
-        </DataTable>
-
         <h4 class="section-title">Stream 待确认（PEL，已投递未确认）</h4>
         <p v-if="poisonCount" class="section-hint">其中 {{ poisonCount }} 条重投已达 10 次，疑似毒消息，处理前先查 consumer 日志。</p>
         <DataTable height="auto" :table-key="TABLE_KEYS.monitorStreamPending" :data="streamPendingRows">
@@ -438,6 +437,30 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
             </DataColumn>
             <DataColumn prop="duration" label="耗时" :width="120">
               <template #default="{ row }">{{ formatSpan(row.started, row.finished) }}</template>
+            </DataColumn>
+          </DataTable>
+        </div>
+      </div>
+    </el-drawer>
+
+    <!-- 队列头部消息抽屉：从 worker 展开面板的「消费的队列」进入 -->
+    <el-drawer :model-value="!!queueMsgsDrawer" title="队列头部消息" size="60%" @close="queueMsgsDrawer = null">
+      <div v-if="queueMsgsDrawer" class="completed-drawer">
+        <p class="section-hint">
+          队列 <b>{{ queueMsgsDrawer.queue }}</b> 头部最先被领取的 {{ queueMsgsDrawer.rows.length }} 条消息（每队列最多展示 20 条），这些消息尚未被任何 worker 领取。
+        </p>
+        <div class="completed-table">
+          <DataTable height="100%" :data="queueMsgsDrawer.rows">
+            <DataColumn prop="task" label="任务" :min-width="240">
+              <template #default="{ row }">{{ row.task ?? '--' }}</template>
+            </DataColumn>
+            <DataColumn prop="id" label="消息 ID" :min-width="220" show-overflow-tooltip />
+            <DataColumn prop="args" label="参数预览" :min-width="260" show-overflow-tooltip />
+            <DataColumn prop="decode_error" label="解析" :width="90" anchor>
+              <template #default="{ row }">
+                <el-tag v-if="row.decode_error" type="warning" size="small">异常</el-tag>
+                <span v-else>--</span>
+              </template>
             </DataColumn>
           </DataTable>
         </div>

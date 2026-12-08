@@ -69,7 +69,6 @@ export const TABLE_KEYS = {
   monitorActive: 'tasks.monitor.active', // 运行监控·执行中任务表
   monitorPending: 'tasks.monitor.pending', // 运行监控·待执行任务表
   monitorCompleted: 'tasks.monitor.completed', // 运行监控·最近完成任务表
-  monitorQueueMsgs: 'tasks.monitor.queue-msgs', // 运行监控·celery 队列排队消息表
   monitorStreamPending: 'tasks.monitor.stream-pending', // 运行监控·Stream PEL 待确认明细表
   monitorStreamUndelivered: 'tasks.monitor.stream-undelivered', // 运行监控·Stream 未投递积压表
   scheduleTasks: 'tasks.schedule', // 定时任务目录（/monitor/schedule）
