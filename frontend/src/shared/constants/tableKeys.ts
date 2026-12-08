@@ -65,10 +65,9 @@ export const TABLE_KEYS = {
   taskList: 'tasks.list', // 任务列表 主表 预留
   taskStages: 'tasks.stages', // 任务详情展开的阶段表 预留
   taskFailures: 'tasks.failures', // 周期任务错误聚合表 预留
-  monitorWorkers: 'tasks.monitor.workers', // 运行监控·Celery worker 表
+  monitorWorkers: 'tasks.monitor.workers', // 运行监控·Celery worker 表（展开行内嵌该 worker 的任务明细）
   monitorActive: 'tasks.monitor.active', // 运行监控·执行中任务表
   monitorPending: 'tasks.monitor.pending', // 运行监控·待执行任务表
-  monitorWorkerTasks: 'tasks.monitor.worker-tasks', // 运行监控·按 worker 分组的待处理任务表（多表共享同结构偏好）
   monitorCompleted: 'tasks.monitor.completed', // 运行监控·最近完成任务表
   monitorQueueMsgs: 'tasks.monitor.queue-msgs', // 运行监控·celery 队列排队消息表
   monitorStreamPending: 'tasks.monitor.stream-pending', // 运行监控·Stream PEL 待确认明细表

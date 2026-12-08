@@ -295,8 +295,43 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
           <StatCard v-for="c in celeryCards" :key="c.label" :label="c.label" :value="c.value" :color="c.color" style="flex: 1; min-width: 140px;" />
         </div>
 
-        <h4 class="section-title">Worker</h4>
+        <h4 class="section-title">Worker 与任务</h4>
         <DataTable height="auto" :table-key="TABLE_KEYS.monitorWorkers" :data="workerRows">
+          <DataColumn type="expand" width="48">
+            <template #default="{ row }">
+              <div class="worker-expand">
+                <DataTable
+                  v-if="perWorkerTasks.get(row.name)?.length"
+                  height="auto"
+                  :data="perWorkerTasks.get(row.name) ?? []"
+                >
+                  <DataColumn prop="segment" label="来源" :width="120" anchor>
+                    <template #default="{ row: task }">
+                      <el-tag
+                        :type="task.segment === '执行中' ? 'success' : task.segment === '延迟(eta)' ? 'info' : 'warning'"
+                        size="small"
+                      >{{ task.segment }}</el-tag>
+                    </template>
+                  </DataColumn>
+                  <DataColumn prop="name" label="任务" :min-width="220" />
+                  <DataColumn prop="submitted" label="提交时间" :width="150">
+                    <template #default="{ row: task }">{{ formatStamp(task.submitted) }}</template>
+                  </DataColumn>
+                  <DataColumn prop="started" label="领取时间" :width="150">
+                    <template #default="{ row: task }">{{ formatStamp(task.started) }}</template>
+                  </DataColumn>
+                  <DataColumn prop="eta" label="计划执行" :width="150">
+                    <template #default="{ row: task }">{{ task.eta ? formatIso(task.eta) : '待领取' }}</template>
+                  </DataColumn>
+                  <DataColumn prop="runtime" label="已跑" :width="100">
+                    <template #default="{ row: task }">{{ task.runtime != null ? `${task.runtime}s` : '--' }}</template>
+                  </DataColumn>
+                  <DataColumn prop="args" label="参数" :min-width="200" />
+                </DataTable>
+                <p v-else class="empty-hint">暂无执行中 / 待执行任务</p>
+              </div>
+            </template>
+          </DataColumn>
           <DataColumn prop="name" label="Worker" :min-width="220" />
           <DataColumn prop="status" label="状态" :width="90" anchor>
             <template #default="{ row }">
@@ -308,40 +343,6 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
           <DataColumn prop="pendingCount" label="待执行" :width="90" />
           <DataColumn prop="processed" label="累计处理" :min-width="110" />
         </DataTable>
-
-        <template v-for="w in workerRows" :key="w.name">
-          <h4 class="section-title">{{ w.name }}</h4>
-          <DataTable
-            v-if="perWorkerTasks.get(w.name)?.length"
-            height="auto"
-            :table-key="TABLE_KEYS.monitorWorkerTasks"
-            :data="perWorkerTasks.get(w.name) ?? []"
-          >
-            <DataColumn prop="segment" label="来源" :width="120" anchor>
-              <template #default="{ row }">
-                <el-tag
-                  :type="row.segment === '执行中' ? 'success' : row.segment === '延迟(eta)' ? 'info' : 'warning'"
-                  size="small"
-                >{{ row.segment }}</el-tag>
-              </template>
-            </DataColumn>
-            <DataColumn prop="name" label="任务" :min-width="220" />
-            <DataColumn prop="submitted" label="提交时间" :width="150">
-              <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
-            </DataColumn>
-            <DataColumn prop="started" label="领取时间" :width="150">
-              <template #default="{ row }">{{ formatStamp(row.started) }}</template>
-            </DataColumn>
-            <DataColumn prop="eta" label="计划执行" :width="150">
-              <template #default="{ row }">{{ row.eta ? formatIso(row.eta) : '待领取' }}</template>
-            </DataColumn>
-            <DataColumn prop="runtime" label="已跑" :width="100">
-              <template #default="{ row }">{{ row.runtime != null ? `${row.runtime}s` : '--' }}</template>
-            </DataColumn>
-            <DataColumn prop="args" label="参数" :min-width="200" />
-          </DataTable>
-          <p v-else class="empty-hint">暂无执行中 / 待执行任务</p>
-        </template>
 
         <div class="section-head">
           <h4 class="section-title">最近完成的 Celery 任务</h4>
@@ -455,6 +456,8 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
 .section-head { display: flex; align-items: baseline; gap: 10px; }
 .section-head .section-title { flex: none; }
 .section-hint { margin: 0 0 8px; font-size: 12px; color: var(--el-text-color-secondary); }
+/* 展开面板缩进与类型列宽（48px）对齐，列宽基准见 DataColumn.vue 的 isTypeCol 注释 */
+.worker-expand { padding: 4px 12px 8px 48px; }
 .empty-hint { margin: 0; font-size: 12px; color: var(--el-text-color-secondary); }
 .alert-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
 .completed-drawer { display: flex; flex-direction: column; gap: 8px; height: 100%; }
