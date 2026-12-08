@@ -154,10 +154,10 @@ const perWorkerTasks = computed(() => {
 const celeryCards = computed(() => {
   const s = celeryStatus.value
   if (!s) return []
+  // 不放「在线 worker」卡：ping 应答数 ≠ 部署进程数，容易误读；在册名单直接看下面 Worker 表
   return [
-    { label: '在线 worker', value: s.workers.length, color: s.workers.length ? undefined : 'var(--el-color-danger)' },
-    { label: '执行中', value: s.active.length },
-    { label: '待执行', value: s.reserved.length + s.scheduled.length },
+    { label: '执行中', value: s.active.length, color: undefined },
+    { label: '待执行', value: s.reserved.length + s.scheduled.length, color: undefined },
   ]
 })
 
