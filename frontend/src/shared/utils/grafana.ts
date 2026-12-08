@@ -1,7 +1,4 @@
-// Grafana 嵌入地址拼接；默认实例（巡检页用）可用构建时环境变量 VITE_GRAFANA_BASE 覆盖
-const DEFAULT_GRAFANA_BASE = import.meta.env.VITE_GRAFANA_BASE || 'http://localhost:3000'
-const LEGACY_DASHBOARD_UID = 'ad86r9v'
-const LEGACY_DASHBOARD_SLUG = 'zabbix-server-cpue4bdbf-e794a8-e78e87'
+// Grafana 嵌入地址拼接（数据可视化页用；地址来自实例配置，无本文件默认值）
 const ORG_ID = 1
 const TIMEZONE = 'browser'
 
@@ -47,12 +44,3 @@ export const buildGrafanaDashboardUrl = (opts: { baseUrl: string; dashboardUid: 
   const base = opts.baseUrl.replace(/\/+$/, '')
   return `${base}/d/${opts.dashboardUid}?${search.toString()}`
 }
-
-/** 巡检页的固定面板地址（默认 Grafana 实例 + 内置 dashboard） */
-export const buildGrafanaUrl = (panelId: string, isDark: boolean): string =>
-  buildGrafanaPanelUrl({
-    baseUrl: DEFAULT_GRAFANA_BASE,
-    dashboardUid: `${LEGACY_DASHBOARD_UID}/${LEGACY_DASHBOARD_SLUG}`,
-    panelId,
-    isDark,
-  })
