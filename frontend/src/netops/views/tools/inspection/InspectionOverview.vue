@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import PageLayout from '@/components/PageLayout.vue'
+import { useGrafanaPanelUrl } from '@/composables/useGrafanaPanelUrl'
 import { getInspectionConfig, getInspectionRuns, getInspectionSummary } from '@/api/inspection'
 
 import type { InspectionConfig, InspectionRun, InspectionSummary } from '@/types'
@@ -37,6 +38,9 @@ const runStatus = computed(() => {
   if (!run.value) return { tag: 'info' as const, text: '未执行' }
   return { tag: run.value.status === 'success' ? ('success' as const) : ('danger' as const), text: run.value.status === 'success' ? '成功' : '失败' }
 })
+
+const cpuUrl = useGrafanaPanelUrl('panel-1')
+const gaugeUrl = useGrafanaPanelUrl('panel-2')
 
 const loadAll = async () => {
   runLoading.value = true
@@ -160,6 +164,16 @@ const goConfig = () => router.push('/monitor/inspection/config')
           description="时间点 / 采集时段 / 巡检目标（主题 + 主机参数 + 监控项参数）均可在「巡检配置」里调整，保存后下次 tick 自动生效。"
         />
       </div>
+      <div class="panel-grid">
+        <div class="panel-card">
+          <div class="panel-title">CPU 使用率趋势</div>
+          <iframe :src="cpuUrl" title="CPU 使用率趋势" class="panel-frame" loading="lazy" />
+        </div>
+        <div class="panel-card">
+          <div class="panel-title">资源仪表盘</div>
+          <iframe :src="gaugeUrl" title="资源仪表盘" class="panel-frame" loading="lazy" />
+        </div>
+      </div>
     </div>
   </PageLayout>
 </template>
@@ -218,7 +232,21 @@ const goConfig = () => router.push('/monitor/inspection/config')
 
 .config-hint { margin-top: 4px; }
 
+.panel-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 14px; }
+.panel-card {
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.panel-title { font-size: 15px; font-weight: 600; }
+.panel-frame { width: 100%; height: 300px; border: 0; }
+
 @media (max-width: 960px) {
   .card-grid { grid-template-columns: 1fr; }
+  .panel-grid { grid-template-columns: 1fr; }
 }
 </style>
