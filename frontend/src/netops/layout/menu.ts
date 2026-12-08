@@ -114,7 +114,7 @@ export const menuOptions: MenuItem[] = [
     children: [
       { index: '/monitor/tasks', label: '任务列表', icon: renderIcon(Timer) },
       { index: '/monitor/status', label: '运行监控', icon: renderIcon(DataAnalysis) },
-      { index: '/monitor/board', label: '监控大盘', icon: renderIcon(TrendCharts) },
+      { index: '/monitor/board', label: '数据可视化', icon: renderIcon(TrendCharts) },
       { index: '/monitor/inspection', label: '巡检', icon: renderIcon(Timer) },
       { index: '/monitor/sls-query', label: 'SLS 日志查询' },
     ],

@@ -171,6 +171,35 @@ def load_alarm_push_config() -> dict[str, Any]:
     }
 
 
+def load_grafana_config(instance: str = DEFAULT_INSTANCE) -> dict[str, Any]:
+    """Grafana 连接配置：service account token 取实例「默认且启用」凭证的 ``token``。
+
+    ``base_url`` 需是前端浏览器可直达的地址（iframe 嵌入用它拼 d-solo 地址）；
+    行不存在返回同形状的空配置，消费方按 ``enabled`` 门禁。
+    """
+    from core.models import IntegrationConfig
+
+    row = IntegrationConfig.objects.filter(system="grafana", instance=instance).first()
+    cred = _default_credential(row) if row else None
+    if row is None:
+        return {"base_url": "", "credential_ref": "", "timeout": 30, "enabled": False, "token": ""}
+    return {
+        "base_url": row.base_url.rstrip("/"),
+        "credential_ref": _credential_ref("grafana", instance, cred.name) if cred else "",
+        "timeout": row.timeout or 30,
+        "enabled": bool(row.enabled and row.base_url),
+        "token": cred.token if cred and cred.auth_type in ("none", "token") else "",
+    }
+
+
+def list_grafana_configs() -> list[dict[str, Any]]:
+    """全部 Grafana 实例的连接配置（含 ``instance`` 名，按实例名排序）。"""
+    from core.models import IntegrationConfig
+
+    rows = IntegrationConfig.objects.filter(system="grafana").order_by("instance")
+    return [{**load_grafana_config(row.instance), "instance": row.instance} for row in rows]
+
+
 async def aload_zabbix_config() -> dict[str, Any]:
     """``load_zabbix_config`` 的异步版本（在事件循环里读库要走线程）。"""
     from asgiref.sync import sync_to_async

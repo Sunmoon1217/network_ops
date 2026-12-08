@@ -149,15 +149,37 @@ export interface CeleryStatus {
 }
 
 // ---------------------------------------------------------------------------
-// 监控大盘（Grafana 面板嵌入，清单配置见 netops/views/monitor/boardPanels.ts）
+// 数据可视化（Grafana 面板嵌入；实例配置在 core.IntegrationConfig，标签页存用户偏好 KV）
 // ---------------------------------------------------------------------------
 
-/** 监控大盘的单个 Grafana 面板 */
-export interface GrafanaPanelConfig {
-  /** Grafana 面板 ID（dashboard JSON 里的 panel id） */
-  panelId: string
-  /** 面板卡片标题 */
+/** Grafana 实例选项（/api/core/grafana/instances/，只含启用实例） */
+export interface GrafanaInstanceOption {
+  instance: string
+  /** 浏览器可达的基础地址（iframe 嵌入用它拼 d-solo 地址） */
+  base_url: string
+}
+
+/** Grafana dashboard 选项（/api/core/grafana/dashboards/） */
+export interface GrafanaDashboardOption {
+  uid: string
   title: string
+}
+
+/** Grafana 面板选项（/api/core/grafana/panels/） */
+export interface GrafanaPanelOption {
+  id: number
+  title: string
+  type: string
+}
+
+/** 数据可视化页的单个标签页配置（按用户存 /api/me/preferences/） */
+export interface GrafanaBoardTab {
+  id: string
+  title: string
+  /** Grafana 实例名（core.IntegrationConfig.instance） */
+  instance: string
+  dashboardUid: string
+  panelId: string
   /** iframe 高度像素，缺省 300 */
   height?: number
 }

@@ -2,7 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import SimpleRouter
 from rest_framework.urls import app_name
 
-from . import auth, preferences, sls, views
+from . import auth, grafana, preferences, sls, views
 
 router = SimpleRouter(trailing_slash=True)
 # 任务工作流：新建任务即投递采集阶段，阶段只读
@@ -25,5 +25,8 @@ urlpatterns = [
     path("me/preferences/", preferences.preferences, name="preferences"),
     path("core/integrations/", views.IntegrationHealthView.as_view(), name="integration-health"),
     path("core/sls/query/", sls.SlsQueryView.as_view(), name="sls-query"),
+    path("core/grafana/instances/", grafana.GrafanaInstancesView.as_view(), name="grafana-instances"),
+    path("core/grafana/dashboards/", grafana.GrafanaDashboardsView.as_view(), name="grafana-dashboards"),
+    path("core/grafana/panels/", grafana.GrafanaPanelsView.as_view(), name="grafana-panels"),
     path("core/", include(router.urls)),
 ]
