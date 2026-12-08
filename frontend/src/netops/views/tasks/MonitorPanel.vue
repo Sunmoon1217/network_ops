@@ -234,7 +234,7 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
         </div>
 
         <h4 class="section-title">Worker</h4>
-        <DataTable :table-key="TABLE_KEYS.monitorWorkers" :data="workerRows">
+        <DataTable height="auto" :table-key="TABLE_KEYS.monitorWorkers" :data="workerRows">
           <DataColumn prop="name" label="Worker" :min-width="220" />
           <DataColumn prop="status" label="状态" :width="90" anchor>
             <template #default="{ row }">
@@ -251,6 +251,7 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
           <h4 class="section-title">{{ w.name }}</h4>
           <DataTable
             v-if="perWorkerTasks.get(w.name)?.length"
+            height="auto"
             :table-key="TABLE_KEYS.monitorWorkerTasks"
             :data="perWorkerTasks.get(w.name) ?? []"
           >
@@ -280,8 +281,9 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
           <p v-else class="empty-hint">暂无执行中 / 待执行任务</p>
         </template>
 
-        <h4 class="section-title">最近完成任务</h4>
-        <DataTable :table-key="TABLE_KEYS.monitorCompleted" :data="completedRows">
+        <h4 class="section-title">最近完成的 Celery 任务</h4>
+        <p class="section-hint">来自 Celery 信号埋点（提交 / 领取 / 完成时刻），是 worker 实际执行记录，与「任务列表」里的业务任务不是一回事。</p>
+        <DataTable height="420" :table-key="TABLE_KEYS.monitorCompleted" :data="completedRows">
           <DataColumn prop="name" label="任务" :min-width="220" />
           <DataColumn prop="worker" label="Worker" :min-width="160" />
           <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
@@ -354,7 +356,7 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
         </div>
         <template v-if="topPending.length">
           <h4 class="section-title">重投最多的消息（疑似毒消息）</h4>
-          <DataTable :table-key="TABLE_KEYS.monitorTopPending" :data="topPending">
+          <DataTable height="auto" :table-key="TABLE_KEYS.monitorTopPending" :data="topPending">
             <DataColumn prop="id" label="消息 ID" :min-width="220" />
             <DataColumn prop="deliveries" label="重投次数" :width="110" anchor />
             <DataColumn prop="idle_ms" label="空闲" :width="110">
@@ -368,7 +370,7 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
 </template>
 
 <style scoped>
-.monitor-panel { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; }
+.monitor-panel { display: flex; flex-direction: column; gap: 12px; }
 .panel-refresh { align-self: flex-end; font-size: 12px; color: var(--el-text-color-secondary); }
 .group-title { margin: 6px 0 2px; font-size: 16px; font-weight: 600; color: var(--el-text-color-primary); }
 .stat-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }

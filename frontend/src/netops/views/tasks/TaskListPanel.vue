@@ -402,13 +402,13 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.task-panel { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; }
+.task-panel { display: flex; flex-direction: column; gap: 12px; }
 .panel-toolbar { display: flex; gap: 8px; }
 .failure-collapse { border-radius: 8px; }
 .failure-collapse :deep(.el-collapse-item__header) { font-weight: 600; padding: 0 12px; }
 .failure-collapse :deep(.el-collapse-item__content) { padding: 0 0 12px; }
 .failure-wrapper { height: 280px; }
-.table-wrapper { flex: 1; min-height: 0; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
+.table-wrapper { background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
 .detail { min-height: 120px; }
 .section-title { margin: 16px 0 8px; font-size: 0.95rem; font-weight: 600; }
 .stage-wrapper { height: 320px; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }

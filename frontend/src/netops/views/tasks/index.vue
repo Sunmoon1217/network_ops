@@ -34,7 +34,7 @@ const switchTab = (name: string | number) => {
 </template>
 
 <style scoped>
+/* 内容整体流式：面板内部不固定高，超出由 tab 容器统一滚动 */
 .merged-tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .merged-tabs :deep(.el-tabs__content) { flex: 1; min-height: 0; overflow: auto; }
-.merged-tabs :deep(.el-tab-pane) { height: 100%; }
 </style>
