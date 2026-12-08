@@ -173,15 +173,6 @@ const perWorkerTasks = computed(() => {
   return map
 })
 
-const celeryCards = computed(() => {
-  const s = celeryStatus.value
-  if (!s) return []
-  return [
-    { label: '执行中', value: s.active.length, color: undefined },
-    { label: '待执行', value: s.reserved.length + s.scheduled.length, color: undefined },
-  ]
-})
-
 // 最近完成的 Celery 任务收进抽屉：完整执行史有 100 条，不值得常驻主页面
 const completedVisible = ref(false)
 
@@ -279,9 +270,9 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
       </template>
     </section>
 
-    <!-- ───────────────────────── Celery ───────────────────────── -->
+    <!-- ───────────────────────── Worker（Celery） ───────────────────────── -->
     <section class="monitor-section">
-      <h3 class="group-title">Celery</h3>
+      <h3 class="group-title">Worker</h3>
       <el-alert v-if="celeryError" :title="celeryError" type="warning" :closable="false" show-icon />
       <el-alert
         v-else-if="celeryStatus && !celeryStatus.ok"
@@ -291,10 +282,6 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
         show-icon
       />
       <template v-else-if="celeryStatus">
-        <div class="stat-row">
-          <StatCard v-for="c in celeryCards" :key="c.label" :label="c.label" :value="c.value" :color="c.color" style="flex: 1; min-width: 140px;" />
-        </div>
-
         <h4 class="section-title">Worker 与任务</h4>
         <DataTable height="auto" :table-key="TABLE_KEYS.monitorWorkers" :data="workerRows">
           <DataColumn type="expand" width="48">
