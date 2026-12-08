@@ -134,7 +134,7 @@ def collect(inspector=None, clock=None) -> dict:
     stats["workers"] = _workers(safe(inspector.stats, {}) or {}, ping)
     # 每个 worker 声明消费的队列（active_queues）：监控页 worker 展开面板用。
     # getattr 走 lambda：旧 fake / 异常时整段降级为空，不影响其余段
-    for worker, queues in (safe(lambda: inspector.active_queues, {}) or {}).items():
+    for worker, queues in (safe(lambda: inspector.active_queues(), {}) or {}).items():
         stats["worker_queues"][worker] = [
             {
                 "name": str(q.get("name") or ""),
