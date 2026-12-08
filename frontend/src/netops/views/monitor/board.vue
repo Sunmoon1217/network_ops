@@ -34,7 +34,7 @@ const normalizeTabs = (raw: unknown): GrafanaBoardTab[] => {
           title: t.title,
           charts: t.charts
             .filter((c) => c && c.instance && c.dashboardUid && c.panelId)
-            .map((c) => ({ ...c, size: CHART_SIZES.includes(c.size) ? c.size : 'half' })),
+            .map((c) => ({ id: c.id, instance: c.instance, dashboardUid: c.dashboardUid, panelId: c.panelId, size: CHART_SIZES.includes(c.size) ? c.size : 'half', height: c.height })),
         }
       }
       const legacy = t as GrafanaBoardTab & Partial<GrafanaBoardChart>
@@ -216,12 +216,10 @@ const saveChart = () => {
     return
   }
   const target = editingId.value ? tab.charts.find((c) => c.id === editingId.value) : undefined
-  // 标题直接用 Grafana 面板自带名称；面板列表缺失时保留原标题兜底
-  const title = panels.value.find((p) => String(p.id) === form.panelId)?.title || target?.title || `面板 ${form.panelId}`
   if (editingId.value) {
-    if (target) Object.assign(target, { instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, title, size: form.size, height: form.height })
+    if (target) Object.assign(target, { instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, size: form.size, height: form.height })
   } else {
-    tab.charts.push({ id: crypto.randomUUID(), instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, title, size: form.size, height: form.height })
+    tab.charts.push({ id: crypto.randomUUID(), instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, size: form.size, height: form.height })
   }
   persist()
   editorVisible.value = false
@@ -276,18 +274,15 @@ const removeChart = async (chartId: string) => {
           </el-empty>
           <div v-else class="chart-grid" :class="{ editing: editMode }">
             <div v-for="chart in tab.charts" :key="chart.id" class="chart-card" :class="`size-${chart.size ?? 'half'}`">
-              <div class="chart-head">
-                <span class="chart-title" :title="chart.title">{{ chart.title }}</span>
-                <span v-if="editMode" class="chart-tools">
-                  <el-button link type="primary" @click="openChartEditor(chart)">编辑</el-button>
-                  <el-button link type="danger" @click="removeChart(chart.id)">删除</el-button>
-                </span>
-              </div>
+              <span v-if="editMode" class="chart-tools">
+                <el-button link type="primary" @click="openChartEditor(chart)">编辑</el-button>
+                <el-button link type="danger" @click="removeChart(chart.id)">删除</el-button>
+              </span>
               <div v-if="!baseByInstance.get(chart.instance)" class="chart-missing">实例 {{ chart.instance }} 不存在或未启用，请在「外部连接配置」里检查</div>
               <iframe
                 v-else
                 :src="buildChartUrl(chart)"
-                :title="chart.title"
+                :title="`Grafana 面板 ${chart.panelId}`"
                 class="chart-frame"
                 :style="{ height: `${chart.height ?? 300}px` }"
                 loading="lazy"
@@ -343,24 +338,31 @@ const removeChart = async (chartId: string) => {
 
 .chart-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; }
 .chart-card {
+  position: relative;
   background: var(--el-bg-color);
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 12px;
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
+  overflow: hidden;
 }
 .chart-grid.editing .chart-card { border-style: dashed; border-color: var(--el-color-primary-light-5); }
 .size-full { grid-column: span 6; }
 .size-half { grid-column: span 3; }
 .size-third { grid-column: span 2; }
-.chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.chart-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chart-tools { flex-shrink: 0; }
-.chart-frame { width: 100%; border: 0; }
-.chart-missing { padding: 24px 0; text-align: center; font-size: 13px; color: var(--el-text-color-secondary); }
+.chart-tools {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+  padding: 2px 6px;
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  box-shadow: var(--el-box-shadow-light);
+}
+.chart-frame { display: block; width: 100%; border: 0; }
+.chart-missing { padding: 24px 16px; text-align: center; font-size: 13px; color: var(--el-text-color-secondary); }
 
 @media (max-width: 960px) {
   .chart-card { grid-column: 1 / -1; }
