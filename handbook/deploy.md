@@ -151,6 +151,12 @@ worker 入口的 `-Q` 由 `CELERY_QUEUES` 决定（默认 `celery,access_flow`�
 `entrypoint/worker.sh`——一个脚本、两种角色。`--concurrency` 沿用同一默认 2：fast 里
 的巡检采集仍会写库，并发不放开。宿主路径对应 `scripts/deploy-host.sh` 的 `cmd_worker_fast`。
 
+节点名（`-n`）**必须让两个 worker 可区分**：`entrypoint/worker.sh` 默认 `worker@%h`，
+`scripts/deploy-host.sh` 的 `cmd_worker_fast` 默认 `worker-fast@%h`，compose 的 worker-fast 显式注入
+`CELERY_NODENAME: worker-fast`，统一由 `CELERY_NODENAME` 覆盖。宿主直跑时有多个 worker
+共用同一主机名，不加 `-n` 两个进程都叫 `celery@<主机名>`——inspect 按节点名聚合，重名会
+让运行监控的 worker 名单与任务归属无法分辨（表现为「只看到一个 worker」或归属错乱）。
+
 queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysis/monitor/queue.py` 的
 `queue_names()`），fast 队列自动纳入积压监控，不用单独注册。契约由
 `tests/deploy/test_task_queues.py` 守（路由集合 / 入口脚本 / compose / 宿主路径四处对账）。

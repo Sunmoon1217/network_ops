@@ -58,6 +58,8 @@ ingest 的 Excel 导入、analysis 的 overview——四个 app 抢一个前缀�
 | `/api/core/tasks/<id>/` | 任务详情（含嵌套的阶段数组） |
 | `/api/core/tasks/<id>/cancel/` | 取消任务（已结束的返回 400） |
 | `/api/core/stages/` | 阶段列表（只读，可按 `task` / `stage_type` / `status` 过滤） |
+| `/api/core/schedule-tasks/` | 周期任务目录（只读，前端「任务监控 → 定时任务」页签）：台账来自 `PeriodicTaskCatalog`（分组 / 类型 / Celery 任务名 / 周期 / 上次调度 / 执行次数），可按 `?group=` / `?kind=` 过滤 |
+| `/api/core/schedule-tasks/<id>/toggle/` | 切换 beat 型条目的调度开关（POST，写 `PeriodicTask.enabled`，下一轮 beat tick 生效）；链内任务（`kind≠beat`）返回 400，间隔调整不开放 |
 | `/api/core/integrations/` | 外部连接实例与健康状态（只读）：provider 自描述 + 最近一次探活（`status` / `checked_at` / `error`），未探过为 `unknown` |
 | `/api/core/sls-projects/`、`/api/core/sls-logstores/`、`/api/core/sls-query-templates/` | SLS 查询登记项（只读，维护走 admin）；Logstore 可按 `?project=` 过滤，模板可按 `?logstore=` 过滤 |
 | `/api/core/sls/query/` | 按登记 Logstore 查询 SLS 日志（POST：`logstore` / `query` / `from_time` / `to_time` / `limit` / `reverse`，时间为 epoch 秒）；登录用户均可查询 |
@@ -138,8 +140,9 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 | `/api/analysis/internet-analysis/export/` | 导出缓存结果为 xlsx（只读缓存） |
 | `/api/analysis/access-flows/` | 访问流（策略展开结果）**只读**列表，`?device=` / `?policy=` 走 GIN 包含过滤 |
 | `/api/analysis/queue-status/` | 队列积压巡检（只读）：celery 队列 / Stream lag / PEL / 消费者心跳 + 告警列表，Home 页卡片 30s 轮询 |
-| `/api/analysis/redis-status/` | Redis 服务状态（只读，INFO 口径）：内存/连接/命中率/键空间/运行时长，「任务中心 → 运行监控」页轮询 |
-| `/api/analysis/celery-status/` | Celery worker/任务（只读，inspect 口径）：worker 名单 / 执行中 / 排队 / 延迟 / 最近完成，每个任务带提交、领取开始、完成三个时间点（信号埋点，见 `analysis/monitor/task_clock.py`），同页轮询 |
+| `/api/analysis/queue-backlog/` | 队列积压**明细**（只读，`collect_backlog` 口径）：各队列头部消息 / Stream PEL 逐条（设备、空闲、重投次数）/ 未投递积压，每队列最多 20 条，「任务监控 → 运行监控」队列积压组 30s 轮询 |
+| `/api/analysis/redis-status/` | Redis 服务状态（只读，INFO 口径）：内存/连接/命中率/键空间/运行时长，「任务监控 → 运行监控」页签轮询 |
+| `/api/analysis/celery-status/` | Celery worker/任务（只读，inspect 口径）：worker 名单 / 执行中 / 排队 / 延迟 / 最近完成 + 各 worker 声明的消费队列（`active_queues`），每个任务带提交、领取开始、完成三个时间点（信号埋点，见 `analysis/monitor/task_clock.py`），同页轮询 |
 | `/api/analysis/inspection-devices/`、`/api/analysis/inspection-interfaces/` | 巡检日指标（只读）：`?date=` 缺省取最新一天，`?host=` 模糊；另有 `inspection-devices/summary/` 概览 |
 | `/api/analysis/inspection-runs/` | 巡检批次（只读）：每日一条，支持 `?date=`，含成功 / 失败与采集条数 |
 | `/api/analysis/inspection-config/` | 巡检全局配置（GET / PATCH）：巡检时间点、每天采集时段、最近投递日期 |

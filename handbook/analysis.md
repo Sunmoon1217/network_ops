@@ -289,8 +289,11 @@ SLB_Rule规则 / 服务器地址#端口 / 负责人。几个别顺手改坏的�
 本模块把三段的关键指标一次采出来，供四个出口共用：
 
 - `manage.py queue_status`：人看表格 / `--json` 机器可读，超阈值退出码 1（可接 cron 告警）；
-- `/api/analysis/queue-status/`：前端 Home 页的积压监控卡片每 30s 轮询；
+- `/api/analysis/queue-status/`：前端 Home 页的积压监控卡片、「任务监控 → 运行监控」页签的
+  队列积压组，每 30s 轮询；
 - `manage.py queue_backlog`：积压**明细**（`collect_backlog`），回答「积压了哪些」；
+- `/api/analysis/queue-backlog/`：积压明细的 HTTP 出口（同上 `collect_backlog`），供运行监控
+  页签的队列积压表格取数；
 - admin「运行监控」页（`/admin/analysis/runtimemonitor/`）：queue / redis / celery 三个采集
   模块一轮快照的服务端渲染，挂在 `RuntimeMonitor`（`CollectionRun` 的代理模型）changelist
   位置借侧栏入口，meta refresh 30s 自动刷新，只读、无自有数据表。
@@ -314,6 +317,27 @@ GET），不碰 worker、不碰数据库，30s 轮询无压力。
 `collect_backlog` 的三段：各队列 `LRANGE` 头部若干条（broker 消息是 JSON + base64 body，
 解不动按原文截断）、PEL 逐条点名、`last-delivered` 之后的未投递部分（**不含**已消费
 未 trim 的旧条目）。
+
+### 运行监控页（前端 `/monitor/tasks?tab=status`）
+
+前端「任务监控」页把任务列表 / 运行监控 / 定时任务收成三个页签，共用 `?tab=`
+（`tasks` / `status` / `schedule`），旧路径 `/monitor/status`、`/monitor/schedule` 重定向
+到这里。运行监控页签按组 30s 轮询四个接口：
+
+| 组 | 数据来源 | 看什么 |
+|----|---------|--------|
+| Redis | `/api/analysis/redis-status/` | 服务自身健康：内存 / 命中率 / 连接 / 逐出与过期 |
+| Celery | `/api/analysis/celery-status/` | 每个 worker 一行（并发 / 执行中 / 待执行 / 累计处理），展开看它声明消费的队列（含实时排队深度与头部消息抽屉）和任务明细 |
+| 队列积压 | `queue-status` + `queue-backlog` | 各队列卡、链路卡（unacked / Stream lag / PEL / 消费者心跳）、Stream PEL 与未投递两张明细表 |
+
+Celery 组走 `inspect` 广播：`ping` 必须等满超时才能收齐应答（`monitor/celery.py` 的
+`INSPECT_TIMEOUT`，2s），后续 `stats/active/reserved/scheduled` 都带 `limit=worker 数`
+提前返回。超时设太小（曾为 0.5s）会让慢半拍的 worker 整个不出现，看起来像「只剩一个
+worker」。
+
+「最近完成的 Celery 任务」（收在抽屉里）来自**信号埋点**（`monitor/task_clock.py`），是
+worker 实际执行史，与「任务列表」里的业务 `Task` 是两个体系：前者答「worker 跑过什么」，
+后者答「业务发起了什么」。两者不要互相印证。
 
 ## 大屏供数（Dashboard）
 
