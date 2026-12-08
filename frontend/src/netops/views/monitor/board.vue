@@ -17,6 +17,10 @@ const tabs = ref<GrafanaBoardTab[]>([])
 const activeTab = ref('')
 const loaded = ref(false)
 const instances = ref<GrafanaInstanceOption[]>([])
+/** 编辑模式：卡片编辑/删除、添加图表、标签页增删改名只在编辑模式可用 */
+const editMode = ref(false)
+
+const CHART_SIZES: GrafanaBoardChart['size'][] = ['full', 'half', 'third']
 
 /** 旧格式（标签页本身即单图表）归一为 charts 数组 */
 const normalizeTabs = (raw: unknown): GrafanaBoardTab[] => {
@@ -25,7 +29,13 @@ const normalizeTabs = (raw: unknown): GrafanaBoardTab[] => {
     .filter((t) => t && t.id && t.title)
     .map((t) => {
       if (Array.isArray(t.charts)) {
-        return { id: t.id, title: t.title, charts: t.charts.filter((c) => c && c.instance && c.dashboardUid && c.panelId) }
+        return {
+          id: t.id,
+          title: t.title,
+          charts: t.charts
+            .filter((c) => c && c.instance && c.dashboardUid && c.panelId)
+            .map((c) => ({ ...c, size: CHART_SIZES.includes(c.size) ? c.size : 'half' })),
+        }
       }
       const legacy = t as GrafanaBoardTab & Partial<GrafanaBoardChart>
       const chart: GrafanaBoardChart | null =
@@ -134,7 +144,7 @@ const removeTab = async (name: string | number) => {
 // ---------- 图表编辑器：实例 → dashboard → panel 三级联动，选项经后端实时拉取 ----------
 const editorVisible = ref(false)
 const editingId = ref<string | null>(null)
-const form = reactive({ title: '', instance: '', dashboardUid: '', panelId: '', height: 300 })
+const form = reactive({ title: '', instance: '', dashboardUid: '', panelId: '', size: 'half' as GrafanaBoardChart['size'], height: 300 })
 const dashboards = ref<GrafanaDashboardOption[]>([])
 const panels = ref<GrafanaPanelOption[]>([])
 const dashLoading = ref(false)
@@ -188,6 +198,7 @@ const openChartEditor = async (chart?: GrafanaBoardChart | null) => {
   form.instance = chart?.instance ?? ''
   form.dashboardUid = chart?.dashboardUid ?? ''
   form.panelId = chart?.panelId ?? ''
+  form.size = chart?.size ?? 'half'
   form.height = chart?.height ?? 300
   dashboards.value = []
   panels.value = []
@@ -209,9 +220,9 @@ const saveChart = () => {
   const title = form.title.trim() || panelTitle || `面板 ${form.panelId}`
   if (editingId.value) {
     const target = tab.charts.find((c) => c.id === editingId.value)
-    if (target) Object.assign(target, { instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, title, height: form.height })
+    if (target) Object.assign(target, { instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, title, size: form.size, height: form.height })
   } else {
-    tab.charts.push({ id: crypto.randomUUID(), instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, title, height: form.height })
+    tab.charts.push({ id: crypto.randomUUID(), instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, title, size: form.size, height: form.height })
   }
   persist()
   editorVisible.value = false
@@ -246,9 +257,12 @@ const removeChart = async (chartId: string) => {
           />
         </div>
         <div class="board-actions">
-          <el-button :disabled="!activeTabObj" @click="renameTab">重命名标签页</el-button>
-          <el-button type="primary" :disabled="!activeTabObj" @click="openChartEditor()">添加图表</el-button>
           <el-button :disabled="!activeTabObj?.charts.length" @click="openDashboard">在 Grafana 中打开</el-button>
+          <el-button :type="editMode ? 'warning' : 'primary'" @click="editMode = !editMode">{{ editMode ? '完成编辑' : '编辑模式' }}</el-button>
+          <template v-if="editMode">
+            <el-button :disabled="!activeTabObj" @click="renameTab">重命名标签页</el-button>
+            <el-button type="primary" :disabled="!activeTabObj" @click="openChartEditor()">添加图表</el-button>
+          </template>
         </div>
       </div>
 
@@ -256,16 +270,16 @@ const removeChart = async (chartId: string) => {
         <el-button type="primary" @click="addTab">新建标签页</el-button>
       </el-empty>
 
-      <el-tabs v-else v-model="activeTab" type="card" editable @tab-add="addTab" @tab-remove="removeTab">
+      <el-tabs v-else v-model="activeTab" type="card" :editable="editMode" @tab-add="addTab" @tab-remove="removeTab">
         <el-tab-pane v-for="tab in tabs" :key="tab.id" :name="tab.id" :label="tab.title">
           <el-empty v-if="!tab.charts.length" description="本标签页还没有图表">
-            <el-button type="primary" @click="openChartEditor()">添加图表</el-button>
+            <el-button v-if="editMode" type="primary" @click="openChartEditor()">添加图表</el-button>
           </el-empty>
-          <div v-else class="chart-grid">
-            <div v-for="chart in tab.charts" :key="chart.id" class="chart-card">
+          <div v-else class="chart-grid" :class="{ editing: editMode }">
+            <div v-for="chart in tab.charts" :key="chart.id" class="chart-card" :class="`size-${chart.size ?? 'half'}`">
               <div class="chart-head">
                 <span class="chart-title" :title="chart.title">{{ chart.title }}</span>
-                <span class="chart-tools">
+                <span v-if="editMode" class="chart-tools">
                   <el-button link type="primary" @click="openChartEditor(chart)">编辑</el-button>
                   <el-button link type="danger" @click="removeChart(chart.id)">删除</el-button>
                 </span>
@@ -305,6 +319,13 @@ const removeChart = async (chartId: string) => {
             <el-option v-for="p in panels" :key="p.id" :value="String(p.id)" :label="`${p.title}（${p.type}）`" />
           </el-select>
         </el-form-item>
+        <el-form-item label="尺寸">
+          <el-radio-group v-model="form.size">
+            <el-radio-button value="full">整行 1/1</el-radio-button>
+            <el-radio-button value="half">半行 1/2</el-radio-button>
+            <el-radio-button value="third">三分之一 1/3</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
         <el-form-item label="高度（px）">
           <el-input-number v-model="form.height" :min="150" :max="1000" :step="50" />
         </el-form-item>
@@ -324,7 +345,7 @@ const removeChart = async (chartId: string) => {
 .head-label { font-size: 12px; color: var(--el-text-color-secondary); }
 .time-select { width: 120px; }
 
-.chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.chart-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; }
 .chart-card {
   background: var(--el-bg-color);
   border: 1px solid var(--el-border-color-lighter);
@@ -335,6 +356,10 @@ const removeChart = async (chartId: string) => {
   gap: 8px;
   min-width: 0;
 }
+.chart-grid.editing .chart-card { border-style: dashed; border-color: var(--el-color-primary-light-5); }
+.size-full { grid-column: span 6; }
+.size-half { grid-column: span 3; }
+.size-third { grid-column: span 2; }
 .chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .chart-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chart-tools { flex-shrink: 0; }
@@ -342,6 +367,6 @@ const removeChart = async (chartId: string) => {
 .chart-missing { padding: 24px 0; text-align: center; font-size: 13px; color: var(--el-text-color-secondary); }
 
 @media (max-width: 960px) {
-  .chart-grid { grid-template-columns: 1fr; }
+  .chart-card { grid-column: 1 / -1; }
 }
 </style>

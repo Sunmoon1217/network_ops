@@ -181,6 +181,8 @@ export interface GrafanaBoardChart {
   panelId: string
   /** 图表标题，缺省用 Grafana 面板名 */
   title?: string
+  /** 卡片宽度档位：full=整行 1/1，half=半行 1/2，third=三分之一行 1/3；缺省 half */
+  size?: 'full' | 'half' | 'third'
   /** iframe 高度像素，缺省 300 */
   height?: number
 }
