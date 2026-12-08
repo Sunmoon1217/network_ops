@@ -171,12 +171,18 @@ const queueCards = computed(() => {
   const danger = 'var(--el-color-danger)'
   const mark = (v: number, limit?: number) => (limit !== undefined && v > limit ? danger : undefined)
   const lag = s.stream?.lag ?? s.stream?.xlen ?? 0
+  // 消费者心跳：缺失（键不存在）是 consumer 未启动/死亡超 TTL；超阈值是消费循环卡住的信号
+  const stale = t.heartbeat_stale
+  const hb = s.heartbeat_age
+  const hbColor = hb == null ? danger : stale !== undefined && hb > stale ? 'var(--el-color-warning)' : undefined
+  const hbValue = hb == null ? '缺失' : hb > 90 ? `${Math.round(hb / 60)}分钟前` : `${Math.round(hb)}s 前`
   return [
     { label: 'celery 队列', value: s.queues['celery'] ?? 0, color: mark(s.queues['celery'] ?? 0, t.max_queue) },
     { label: 'access_flow 队列', value: s.queues['access_flow'] ?? 0, color: mark(s.queues['access_flow'] ?? 0, t.max_queue) },
     { label: '执行中未确认', value: s.unacked, color: mark(s.unacked, t.max_unacked) },
     { label: 'Stream 积压', value: lag, color: mark(lag, t.max_stream_lag) },
     { label: '待确认(PEL)', value: s.stream?.pending ?? 0, color: mark(s.stream?.pending ?? 0, t.max_pending) },
+    { label: '消费者心跳', value: hbValue, color: hbColor },
   ]
 })
 
