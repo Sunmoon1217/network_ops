@@ -42,15 +42,4 @@ const switchTab = (name: string | number) => {
 /* 内容整体流式：面板内部不固定高，超出由 tab 容器统一滚动 */
 .merged-tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .merged-tabs :deep(.el-tabs__content) { flex: 1; min-height: 0; overflow: auto; }
-
-/* 滚轮穿透：el-card__body(auto)/el-card/el-table/el-scrollbar/.cell(hidden) 会把滚轮
-   消费在自己的 overflow 层上——即使毫无滚动量也不放行（Playwright 实测）。
-   clip 同样裁剪圆角/省略文本，但不构成滚动容器，wheel 直达 el-tabs__content。 */
-.merged-tabs :deep(.el-card),
-.merged-tabs :deep(.el-card__body),
-.merged-tabs :deep(.el-table),
-.merged-tabs :deep(.el-table .el-scrollbar),
-.merged-tabs :deep(.el-table .el-scrollbar__wrap),
-.merged-tabs :deep(.el-table .el-table__body-wrapper),
-.merged-tabs :deep(.el-table .cell) { overflow: clip; }
 </style>
