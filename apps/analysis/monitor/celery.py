@@ -22,6 +22,10 @@ logger = getLogger(__name__)
 #: 是 10s——0.5s 既在预算内（局域网 RTT 是毫秒级），又不至于把慢应答误判成没应答。
 INSPECT_TIMEOUT = 0.5
 
+#: ping 是唯一等满超时的调用（后续段带 limit 收满即返），放宽到 2s：worker 刚重启
+#: 或 GIL 忙时的慢应答不该被误判成「不在线」——在线名单以 ping 应答为准，漏列比多等更糟。
+PING_TIMEOUT = 2.0
+
 #: active 任务的 args/kwargs 展示上限（字符），防整份配置原文进响应
 _ARG_CLIP = 200
 
@@ -91,7 +95,7 @@ def collect(inspector=None, clock=None) -> dict:
     """
     clock = clock if clock is not None else task_clock
     injected = inspector is not None
-    inspector = inspector or _make_inspector(INSPECT_TIMEOUT)
+    inspector = inspector or _make_inspector(PING_TIMEOUT)
     stats: dict = {
         "checked_at": time.time(),
         "ok": True,
