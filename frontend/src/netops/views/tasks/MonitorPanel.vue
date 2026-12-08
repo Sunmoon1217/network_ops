@@ -186,11 +186,8 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
 </script>
 
 <template>
-  <div class="monitor-page">
-    <div class="page-header">
-      <span class="page-title">运行监控</span>
-      <span class="page-refresh">刷新于 {{ checkedAt }} · 30s 自动刷新</span>
-    </div>
+  <div class="monitor-panel">
+    <div class="panel-refresh">刷新于 {{ checkedAt }} · 30s 自动刷新</div>
 
     <el-tabs v-model="activeTab" class="monitor-tabs">
       <!-- ───────────────────────── Celery ───────────────────────── -->
@@ -344,10 +341,8 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
 </template>
 
 <style scoped>
-.monitor-page { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-.page-header { display: flex; align-items: center; gap: 10px; }
-.page-title { font-size: 18px; font-weight: 600; color: var(--el-text-color-primary); }
-.page-refresh { margin-left: auto; font-size: 12px; color: var(--el-text-color-secondary); }
+.monitor-panel { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; }
+.panel-refresh { align-self: flex-end; font-size: 12px; color: var(--el-text-color-secondary); }
 .stat-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
 .section-title { margin: 14px 0 8px; font-size: 14px; color: var(--el-text-color-primary); }
 .alert-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }

@@ -127,7 +127,8 @@ const router = createRouter({
       children: [
         { path: '', redirect: '/monitor/tasks' },
         { path: 'tasks', name: 'monitor-tasks', component: () => import('@netops/views/tasks/index.vue') },
-        { path: 'status', name: 'monitor-status', component: () => import('@netops/views/tasks/monitor.vue') },
+        // 运行监控已并入任务监控页（?tab=status 直达），旧路径重定向
+        { path: 'status', redirect: { path: '/monitor/tasks', query: { tab: 'status' } } },
         { path: 'inspection', name: 'monitor-inspection-overview', component: () => import('@netops/views/tools/inspection/InspectionOverview.vue') },
         { path: 'inspection/history', name: 'monitor-inspection-history', component: () => import('@netops/views/tools/inspection/InspectionHistory.vue') },
         { path: 'inspection/config', name: 'monitor-inspection-config', component: () => import('@netops/views/tools/inspection/InspectionConfig.vue') },
@@ -200,7 +201,7 @@ const router = createRouter({
     { path: '/ipam/tags/:id/edit', redirect: legacyRedirect((to) => `/asset/tags/${to.params.id}/edit`) },
     { path: '/ipam/usage-trend', redirect: '/asset/usage-trend' },
     { path: '/tasks', redirect: '/monitor/tasks' },
-    { path: '/tasks/monitor', redirect: '/monitor/status' },
+    { path: '/tasks/monitor', redirect: { path: '/monitor/tasks', query: { tab: 'status' } } },
     // 旧 /tools 下巡检、SLS 日志查询路径兼容（已移入「监控」菜单）
     { path: '/tools/inspection', redirect: '/monitor/inspection' },
     { path: '/tools/inspection/history', redirect: '/monitor/inspection/history' },
