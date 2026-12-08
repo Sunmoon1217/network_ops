@@ -14,7 +14,6 @@ import type { CeleryStatus, QueueStatus, RedisStatus } from '@/types'
 // ---------------------------------------------------------------------------
 
 const POLL_MS = 30_000
-const activeTab = ref('celery')
 const redisStatus = ref<RedisStatus | null>(null)
 const celeryStatus = ref<CeleryStatus | null>(null)
 const queueStatus = ref<QueueStatus | null>(null)
@@ -189,160 +188,162 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
   <div class="monitor-panel">
     <div class="panel-refresh">刷新于 {{ checkedAt }} · 30s 自动刷新</div>
 
-    <el-tabs v-model="activeTab" class="monitor-tabs">
-      <!-- ───────────────────────── Celery ───────────────────────── -->
-      <el-tab-pane label="Celery" name="celery">
-        <el-alert v-if="celeryError" :title="celeryError" type="warning" :closable="false" show-icon />
-        <el-alert
-          v-else-if="celeryStatus && !celeryStatus.ok"
-          :title="celeryStatus.error ?? 'worker 无应答'"
-          type="error"
-          :closable="false"
-          show-icon
-        />
-        <template v-else-if="celeryStatus">
-          <div class="stat-row">
-            <StatCard v-for="c in celeryCards" :key="c.label" :label="c.label" :value="c.value" :color="c.color" style="flex: 1; min-width: 140px;" />
-          </div>
+    <!-- ───────────────────────── Celery ───────────────────────── -->
+    <section class="monitor-section">
+      <h3 class="group-title">Celery</h3>
+      <el-alert v-if="celeryError" :title="celeryError" type="warning" :closable="false" show-icon />
+      <el-alert
+        v-else-if="celeryStatus && !celeryStatus.ok"
+        :title="celeryStatus.error ?? 'worker 无应答'"
+        type="error"
+        :closable="false"
+        show-icon
+      />
+      <template v-else-if="celeryStatus">
+        <div class="stat-row">
+          <StatCard v-for="c in celeryCards" :key="c.label" :label="c.label" :value="c.value" :color="c.color" style="flex: 1; min-width: 140px;" />
+        </div>
 
-          <h4 class="section-title">Worker</h4>
-          <DataTable :table-key="TABLE_KEYS.monitorWorkers" :data="workerRows">
-            <DataColumn prop="name" label="Worker" :min-width="220" />
-            <DataColumn prop="status" label="状态" :width="90" anchor>
-              <template #default="{ row }">
-                <el-tag type="success" size="small">{{ row.status }}</el-tag>
-              </template>
-            </DataColumn>
-            <DataColumn prop="concurrency" label="并发" :width="90" />
-            <DataColumn prop="processed" label="累计处理" :min-width="110" />
-          </DataTable>
+        <h4 class="section-title">Worker</h4>
+        <DataTable :table-key="TABLE_KEYS.monitorWorkers" :data="workerRows">
+          <DataColumn prop="name" label="Worker" :min-width="220" />
+          <DataColumn prop="status" label="状态" :width="90" anchor>
+            <template #default="{ row }">
+              <el-tag type="success" size="small">{{ row.status }}</el-tag>
+            </template>
+          </DataColumn>
+          <DataColumn prop="concurrency" label="并发" :width="90" />
+          <DataColumn prop="processed" label="累计处理" :min-width="110" />
+        </DataTable>
 
-          <h4 class="section-title">执行中任务</h4>
-          <DataTable :table-key="TABLE_KEYS.monitorActive" :data="activeRows">
-            <DataColumn prop="name" label="任务" :min-width="220" />
-            <DataColumn prop="worker" label="Worker" :min-width="160" />
-            <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
-              <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
-            </DataColumn>
-            <DataColumn prop="started" label="领取时间" :width="150" anchor>
-              <template #default="{ row }">{{ formatStamp(row.started) }}</template>
-            </DataColumn>
-            <DataColumn prop="finished" label="完成时间" :width="150" anchor>
-              <template #default="{ row }">{{ formatStamp(row.finished) }}</template>
-            </DataColumn>
-            <DataColumn prop="runtime" label="已跑" :width="90">
-              <template #default="{ row }">{{ row.runtime != null ? `${row.runtime}s` : '--' }}</template>
-            </DataColumn>
-            <DataColumn prop="args" label="参数" :min-width="200" />
-          </DataTable>
+        <h4 class="section-title">执行中任务</h4>
+        <DataTable :table-key="TABLE_KEYS.monitorActive" :data="activeRows">
+          <DataColumn prop="name" label="任务" :min-width="220" />
+          <DataColumn prop="worker" label="Worker" :min-width="160" />
+          <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
+            <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
+          </DataColumn>
+          <DataColumn prop="started" label="领取时间" :width="150" anchor>
+            <template #default="{ row }">{{ formatStamp(row.started) }}</template>
+          </DataColumn>
+          <DataColumn prop="finished" label="完成时间" :width="150" anchor>
+            <template #default="{ row }">{{ formatStamp(row.finished) }}</template>
+          </DataColumn>
+          <DataColumn prop="runtime" label="已跑" :width="90">
+            <template #default="{ row }">{{ row.runtime != null ? `${row.runtime}s` : '--' }}</template>
+          </DataColumn>
+          <DataColumn prop="args" label="参数" :min-width="200" />
+        </DataTable>
 
-          <h4 class="section-title">待执行任务</h4>
-          <DataTable :table-key="TABLE_KEYS.monitorPending" :data="pendingRows">
-            <DataColumn prop="segment" label="来源" :width="130" anchor>
-              <template #default="{ row }">
-                <el-tag :type="row.segment === '延迟(eta)' ? 'info' : 'warning'" size="small">{{ row.segment }}</el-tag>
-              </template>
-            </DataColumn>
-            <DataColumn prop="name" label="任务" :min-width="220" />
-            <DataColumn prop="worker" label="Worker" :min-width="160" />
-            <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
-              <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
-            </DataColumn>
-            <DataColumn prop="eta" label="计划执行" :width="150" anchor>
-              <template #default="{ row }">{{ row.eta ? formatIso(row.eta) : '待领取' }}</template>
-            </DataColumn>
-            <DataColumn prop="args" label="参数" :min-width="200" />
-          </DataTable>
+        <h4 class="section-title">待执行任务</h4>
+        <DataTable :table-key="TABLE_KEYS.monitorPending" :data="pendingRows">
+          <DataColumn prop="segment" label="来源" :width="130" anchor>
+            <template #default="{ row }">
+              <el-tag :type="row.segment === '延迟(eta)' ? 'info' : 'warning'" size="small">{{ row.segment }}</el-tag>
+            </template>
+          </DataColumn>
+          <DataColumn prop="name" label="任务" :min-width="220" />
+          <DataColumn prop="worker" label="Worker" :min-width="160" />
+          <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
+            <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
+          </DataColumn>
+          <DataColumn prop="eta" label="计划执行" :width="150" anchor>
+            <template #default="{ row }">{{ row.eta ? formatIso(row.eta) : '待领取' }}</template>
+          </DataColumn>
+          <DataColumn prop="args" label="参数" :min-width="200" />
+        </DataTable>
 
-          <h4 class="section-title">最近完成任务</h4>
-          <DataTable :table-key="TABLE_KEYS.monitorCompleted" :data="completedRows">
-            <DataColumn prop="name" label="任务" :min-width="220" />
-            <DataColumn prop="worker" label="Worker" :min-width="160" />
-            <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
-              <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
-            </DataColumn>
-            <DataColumn prop="started" label="领取时间" :width="150" anchor>
-              <template #default="{ row }">{{ formatStamp(row.started) }}</template>
-            </DataColumn>
-            <DataColumn prop="finished" label="完成时间" :width="150" anchor>
-              <template #default="{ row }">{{ formatStamp(row.finished) }}</template>
-            </DataColumn>
-            <DataColumn prop="state" label="状态" :width="100" anchor>
-              <template #default="{ row }">
-                <el-tag :type="stateTag(row.state) as any" size="small">{{ row.state || '--' }}</el-tag>
-              </template>
-            </DataColumn>
-            <DataColumn prop="duration" label="耗时" :width="120">
-              <template #default="{ row }">{{ formatSpan(row.started, row.finished) }}</template>
+        <h4 class="section-title">最近完成任务</h4>
+        <DataTable :table-key="TABLE_KEYS.monitorCompleted" :data="completedRows">
+          <DataColumn prop="name" label="任务" :min-width="220" />
+          <DataColumn prop="worker" label="Worker" :min-width="160" />
+          <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
+            <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
+          </DataColumn>
+          <DataColumn prop="started" label="领取时间" :width="150" anchor>
+            <template #default="{ row }">{{ formatStamp(row.started) }}</template>
+          </DataColumn>
+          <DataColumn prop="finished" label="完成时间" :width="150" anchor>
+            <template #default="{ row }">{{ formatStamp(row.finished) }}</template>
+          </DataColumn>
+          <DataColumn prop="state" label="状态" :width="100" anchor>
+            <template #default="{ row }">
+              <el-tag :type="stateTag(row.state) as any" size="small">{{ row.state || '--' }}</el-tag>
+            </template>
+          </DataColumn>
+          <DataColumn prop="duration" label="耗时" :width="120">
+            <template #default="{ row }">{{ formatSpan(row.started, row.finished) }}</template>
+          </DataColumn>
+        </DataTable>
+      </template>
+    </section>
+
+    <!-- ───────────────────────── Redis ───────────────────────── -->
+    <section class="monitor-section">
+      <h3 class="group-title">Redis</h3>
+      <el-alert v-if="redisError" :title="redisError" type="warning" :closable="false" show-icon />
+      <el-alert
+        v-else-if="redisStatus && !redisStatus.redis_ok"
+        :title="`Redis 不可达：${redisStatus.error ?? ''}`"
+        type="error"
+        :closable="false"
+        show-icon
+      />
+      <template v-else-if="redisStatus">
+        <div class="stat-row">
+          <StatCard v-for="c in redisCards" :key="c.label" :label="c.label" :value="c.value" :color="c.color" style="flex: 1; min-width: 130px;" />
+        </div>
+        <h4 class="section-title">详细信息</h4>
+        <el-descriptions :column="3" border size="small">
+          <el-descriptions-item v-for="[label, value] in redisDetails" :key="label" :label="label">{{ value }}</el-descriptions-item>
+        </el-descriptions>
+      </template>
+    </section>
+
+    <!-- ─────────────────────── 队列积压 ─────────────────────── -->
+    <section class="monitor-section">
+      <h3 class="group-title">队列积压</h3>
+      <el-alert v-if="queueError" :title="queueError" type="warning" :closable="false" show-icon />
+      <el-alert
+        v-else-if="queueStatus && !queueStatus.redis_ok"
+        :title="`Redis 不可达，队列状态未知：${queueStatus.error ?? ''}`"
+        type="error"
+        :closable="false"
+        show-icon
+      />
+      <template v-else-if="queueStatus">
+        <div class="stat-row">
+          <StatCard v-for="c in queueCards" :key="c.label" :label="c.label" :value="c.value" :color="c.color" style="flex: 1; min-width: 140px;" />
+        </div>
+        <div v-if="queueAlerts.length" class="alert-list">
+          <el-alert
+            v-for="(a, i) in queueAlerts"
+            :key="i"
+            :title="a.message"
+            :type="a.level === 'critical' ? 'error' : 'warning'"
+            :closable="false"
+            show-icon
+          />
+        </div>
+        <template v-if="topPending.length">
+          <h4 class="section-title">重投最多的消息（疑似毒消息）</h4>
+          <DataTable :table-key="TABLE_KEYS.monitorTopPending" :data="topPending">
+            <DataColumn prop="id" label="消息 ID" :min-width="220" />
+            <DataColumn prop="deliveries" label="重投次数" :width="110" anchor />
+            <DataColumn prop="idle_ms" label="空闲" :width="110">
+              <template #default="{ row }">{{ Math.round(row.idle_ms / 1000) }}s</template>
             </DataColumn>
           </DataTable>
         </template>
-      </el-tab-pane>
-
-      <!-- ───────────────────────── Redis ───────────────────────── -->
-      <el-tab-pane label="Redis" name="redis">
-        <el-alert v-if="redisError" :title="redisError" type="warning" :closable="false" show-icon />
-        <el-alert
-          v-else-if="redisStatus && !redisStatus.redis_ok"
-          :title="`Redis 不可达：${redisStatus.error ?? ''}`"
-          type="error"
-          :closable="false"
-          show-icon
-        />
-        <template v-else-if="redisStatus">
-          <div class="stat-row">
-            <StatCard v-for="c in redisCards" :key="c.label" :label="c.label" :value="c.value" :color="c.color" style="flex: 1; min-width: 130px;" />
-          </div>
-          <h4 class="section-title">详细信息</h4>
-          <el-descriptions :column="3" border size="small">
-            <el-descriptions-item v-for="[label, value] in redisDetails" :key="label" :label="label">{{ value }}</el-descriptions-item>
-          </el-descriptions>
-        </template>
-      </el-tab-pane>
-
-      <!-- ─────────────────────── 队列积压 ─────────────────────── -->
-      <el-tab-pane label="队列积压" name="queue">
-        <el-alert v-if="queueError" :title="queueError" type="warning" :closable="false" show-icon />
-        <el-alert
-          v-else-if="queueStatus && !queueStatus.redis_ok"
-          :title="`Redis 不可达，队列状态未知：${queueStatus.error ?? ''}`"
-          type="error"
-          :closable="false"
-          show-icon
-        />
-        <template v-else-if="queueStatus">
-          <div class="stat-row">
-            <StatCard v-for="c in queueCards" :key="c.label" :label="c.label" :value="c.value" :color="c.color" style="flex: 1; min-width: 140px;" />
-          </div>
-          <div v-if="queueAlerts.length" class="alert-list">
-            <el-alert
-              v-for="(a, i) in queueAlerts"
-              :key="i"
-              :title="a.message"
-              :type="a.level === 'critical' ? 'error' : 'warning'"
-              :closable="false"
-              show-icon
-            />
-          </div>
-          <template v-if="topPending.length">
-            <h4 class="section-title">重投最多的消息（疑似毒消息）</h4>
-            <DataTable :table-key="TABLE_KEYS.monitorTopPending" :data="topPending">
-              <DataColumn prop="id" label="消息 ID" :min-width="220" />
-              <DataColumn prop="deliveries" label="重投次数" :width="110" anchor />
-              <DataColumn prop="idle_ms" label="空闲" :width="110">
-                <template #default="{ row }">{{ Math.round(row.idle_ms / 1000) }}s</template>
-              </DataColumn>
-            </DataTable>
-          </template>
-        </template>
-      </el-tab-pane>
-    </el-tabs>
+      </template>
+    </section>
   </div>
 </template>
 
 <style scoped>
 .monitor-panel { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; }
 .panel-refresh { align-self: flex-end; font-size: 12px; color: var(--el-text-color-secondary); }
+.group-title { margin: 6px 0 2px; font-size: 16px; font-weight: 600; color: var(--el-text-color-primary); }
 .stat-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
 .section-title { margin: 14px 0 8px; font-size: 14px; color: var(--el-text-color-primary); }
 .alert-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
