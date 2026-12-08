@@ -161,6 +161,9 @@ const workerRows = computed(() =>
 /** 每个 worker 声明消费的队列（active_queues），展开面板展示 */
 const workerQueues = computed(() => new Map(Object.entries(celeryStatus.value?.worker_queues ?? {})))
 
+/** 各队列当前排队深度（与队列积压组同源，30s 轮询），供 worker 展开面板展示 */
+const queueDepths = computed(() => new Map(Object.entries(queueStatus.value?.queues ?? {})))
+
 /** 每个 worker 的待处理明细（执行中 + 已取走待执行 + 延迟），分组标题已示 worker 名 */
 const perWorkerTasks = computed(() => {
   const rows: Array<CeleryTaskInfo & { segment: string }> = [
@@ -291,11 +294,18 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
               <div class="worker-expand">
                 <template v-if="workerQueues.get(row.name)?.length">
                   <h5 class="expand-title">消费的队列</h5>
-                  <el-descriptions :column="2" border size="small">
-                    <el-descriptions-item v-for="q in workerQueues.get(row.name)" :key="q.name" :label="q.name">
-                      {{ q.exchange ? `exchange=${q.exchange} · ` : '' }}routing_key={{ q.routing_key || '(空)' }}
-                    </el-descriptions-item>
-                  </el-descriptions>
+                  <DataTable height="auto" :data="workerQueues.get(row.name) ?? []" :compact="true">
+                    <DataColumn prop="name" label="队列" :min-width="140" />
+                    <DataColumn prop="exchange" label="exchange" :min-width="140">
+                      <template #default="{ row: q }">{{ q.exchange || '(默认)' }}</template>
+                    </DataColumn>
+                    <DataColumn prop="routing_key" label="routing_key" :min-width="140">
+                      <template #default="{ row: q }">{{ q.routing_key || '(空)' }}</template>
+                    </DataColumn>
+                    <DataColumn prop="depth" label="排队中" :width="100" align="right">
+                      <template #default="{ row: q }">{{ queueDepths.get(q.name) ?? '--' }}</template>
+                    </DataColumn>
+                  </DataTable>
                 </template>
                 <p v-else class="empty-hint">未声明消费队列</p>
 
