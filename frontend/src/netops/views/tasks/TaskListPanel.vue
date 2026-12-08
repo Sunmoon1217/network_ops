@@ -268,7 +268,7 @@ onMounted(() => {
     <el-collapse v-if="failureRows.length" class="failure-collapse">
       <el-collapse-item :title="`周期任务错误聚合（${failureRows.length} 类，近 7 天）`" name="failures">
         <div class="table-wrapper failure-wrapper">
-          <DataTable :table-key="TABLE_KEYS.taskFailures" :data="failureRows" :loading="failureLoading">
+          <DataTable height="auto" :table-key="TABLE_KEYS.taskFailures" :data="failureRows" :loading="failureLoading">
             <DataColumn prop="task_type_display" label="类型" width="130" />
             <DataColumn prop="target_label" label="目标" min-width="110" show-overflow-tooltip />
             <DataColumn prop="error_message" label="错误信息" min-width="240" show-overflow-tooltip />
@@ -288,7 +288,7 @@ onMounted(() => {
     </el-collapse>
 
     <div class="table-wrapper">
-      <DataTable :table-key="TABLE_KEYS.taskList" :data="tasks" :loading="loading">
+      <DataTable height="auto" :table-key="TABLE_KEYS.taskList" :data="tasks" :loading="loading">
         <DataColumn label="类型" width="130">
           <template #default="{ row }">{{ taskTypeLabel(row) }}</template>
         </DataColumn>
@@ -407,7 +407,8 @@ onMounted(() => {
 .failure-collapse { border-radius: 8px; }
 .failure-collapse :deep(.el-collapse-item__header) { font-weight: 600; padding: 0 12px; }
 .failure-collapse :deep(.el-collapse-item__content) { padding: 0 0 12px; }
-.failure-wrapper { height: 280px; }
+/* 合并页滚动统一交给 el-tabs__content：表格自然高度（height="auto"），不再内部滚动 */
+.failure-wrapper { max-height: 320px; overflow: auto; }
 .table-wrapper { background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
 .detail { min-height: 120px; }
 .section-title { margin: 16px 0 8px; font-size: 0.95rem; font-weight: 600; }
