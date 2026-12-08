@@ -409,7 +409,7 @@ onMounted(() => {
 .failure-collapse :deep(.el-collapse-item__content) { padding: 0 0 12px; }
 /* 合并页滚动统一交给 el-tabs__content：表格自然高度（height="auto"），不再内部滚动 */
 .failure-wrapper { max-height: 320px; overflow: auto; }
-.table-wrapper { background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
+.table-wrapper { background: var(--el-bg-color); border-radius: 8px; overflow: clip; }
 .detail { min-height: 120px; }
 .section-title { margin: 16px 0 8px; font-size: 0.95rem; font-weight: 600; }
 .stage-wrapper { height: 320px; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
