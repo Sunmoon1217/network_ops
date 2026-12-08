@@ -318,7 +318,6 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
                     <DataColumn prop="args" label="参数" :min-width="200" />
                   </DataTable>
                 </template>
-                <p v-else class="empty-hint">暂无执行中 / 待执行任务</p>
               </div>
             </template>
           </DataColumn>
