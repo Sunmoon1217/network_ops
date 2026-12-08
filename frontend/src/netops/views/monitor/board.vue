@@ -6,7 +6,7 @@ import { useThemeStore } from '@netops/stores/theme'
 import { buildGrafanaDashboardUrl, buildGrafanaPanelUrl } from '@/utils/grafana'
 
 import type { GrafanaTimeRange } from '@/utils/grafana'
-import type { GrafanaBoardTab, GrafanaDashboardOption, GrafanaInstanceOption, GrafanaPanelOption } from '@/types'
+import type { GrafanaBoardChart, GrafanaBoardTab, GrafanaDashboardOption, GrafanaInstanceOption, GrafanaPanelOption } from '@/types'
 
 /** 标签页配置的偏好键（按用户存 /api/me/preferences/） */
 const PREF_KEY = 'grafana_board_tabs'
@@ -17,6 +17,24 @@ const tabs = ref<GrafanaBoardTab[]>([])
 const activeTab = ref('')
 const loaded = ref(false)
 const instances = ref<GrafanaInstanceOption[]>([])
+
+/** 旧格式（标签页本身即单图表）归一为 charts 数组 */
+const normalizeTabs = (raw: unknown): GrafanaBoardTab[] => {
+  if (!Array.isArray(raw)) return []
+  return (raw as (GrafanaBoardTab & Partial<GrafanaBoardChart>)[])
+    .filter((t) => t && t.id && t.title)
+    .map((t) => {
+      if (Array.isArray(t.charts)) {
+        return { id: t.id, title: t.title, charts: t.charts.filter((c) => c && c.instance && c.dashboardUid && c.panelId) }
+      }
+      const legacy = t as GrafanaBoardTab & Partial<GrafanaBoardChart>
+      const chart: GrafanaBoardChart | null =
+        legacy.instance && legacy.dashboardUid && legacy.panelId
+          ? { id: crypto.randomUUID(), instance: legacy.instance, dashboardUid: legacy.dashboardUid, panelId: legacy.panelId }
+          : null
+      return { id: t.id, title: t.title, charts: chart ? [chart] : [] }
+    })
+}
 
 // ---------- 时间范围：Grafana 相对时间预设 + 自定义绝对范围（epoch 毫秒） ----------
 const TIME_PRESETS = [
@@ -39,30 +57,23 @@ const timeRange = computed<GrafanaTimeRange | null>(() => {
   return { from: timeMode.value, to: 'now' }
 })
 
-// ---------- 面板渲染：实例地址缺失时保留结构只给提示 ----------
+// ---------- 图表渲染：实例地址缺失时保留卡片只给提示 ----------
 const baseByInstance = computed(() => new Map(instances.value.map((i) => [i.instance, i.base_url])))
-const panelViews = computed(() =>
-  tabs.value.map((tab) => {
-    const baseUrl = baseByInstance.value.get(tab.instance)
-    return {
-      tab,
-      missing: !baseUrl,
-      url: baseUrl
-        ? buildGrafanaPanelUrl({ baseUrl, dashboardUid: tab.dashboardUid, panelId: tab.panelId, isDark: themeStore.isDark, time: timeRange.value })
-        : '',
-    }
-  })
-)
-const activeView = computed(() => panelViews.value.find((v) => v.tab.id === activeTab.value) ?? null)
+
+const buildChartUrl = (chart: GrafanaBoardChart) => {
+  const baseUrl = baseByInstance.value.get(chart.instance)
+  if (!baseUrl) return ''
+  return buildGrafanaPanelUrl({ baseUrl, dashboardUid: chart.dashboardUid, panelId: chart.panelId, isDark: themeStore.isDark, time: timeRange.value })
+}
+
+const activeTabObj = computed(() => tabs.value.find((t) => t.id === activeTab.value) ?? null)
 
 const openDashboard = () => {
-  const view = activeView.value
-  if (!view || view.missing) return
-  window.open(
-    buildGrafanaDashboardUrl({ baseUrl: baseByInstance.value.get(view.tab.instance)!, dashboardUid: view.tab.dashboardUid, isDark: themeStore.isDark }),
-    '_blank',
-    'noopener'
-  )
+  const first = activeTabObj.value?.charts[0]
+  if (!first) return
+  const baseUrl = baseByInstance.value.get(first.instance)
+  if (!baseUrl) return
+  window.open(buildGrafanaDashboardUrl({ baseUrl, dashboardUid: first.dashboardUid, isDark: themeStore.isDark }), '_blank', 'noopener')
 }
 
 // ---------- 偏好读写 ----------
@@ -71,25 +82,56 @@ const persist = () => {
 }
 
 const loadAll = async () => {
-  const [prefs] = await Promise.all([getPreferences().catch(() => ({}) as Record<string, unknown>), getGrafanaInstances().then((r) => (instances.value = r)).catch(() => ElMessage.error('Grafana 实例列表拉取失败'))])
-  const raw = (prefs as Record<string, unknown>)[PREF_KEY]
-  if (Array.isArray(raw)) {
-    tabs.value = (raw as GrafanaBoardTab[]).filter((t) => t && t.id && t.instance && t.dashboardUid && t.panelId)
-  }
+  const [prefs] = await Promise.all([
+    getPreferences().catch(() => ({}) as Record<string, unknown>),
+    getGrafanaInstances()
+      .then((r) => (instances.value = r))
+      .catch(() => ElMessage.error('Grafana 实例列表拉取失败')),
+  ])
+  tabs.value = normalizeTabs((prefs as Record<string, unknown>)[PREF_KEY])
   loaded.value = true
   activeTab.value = tabs.value[0]?.id ?? ''
 }
 
 onMounted(loadAll)
 
-// ---------- 标签页管理 ----------
-const removeTab = (name: string | number) => {
+// ---------- 标签页管理：新建 / 重命名 / 关闭 ----------
+const addTab = async () => {
+  const { value } = await ElMessageBox.prompt('标签页名称', '新建标签页', {
+    inputPattern: /\S/,
+    inputErrorMessage: '名称不能为空',
+  }).catch(() => ({ value: '' }))
+  if (!value) return
+  const tab: GrafanaBoardTab = { id: crypto.randomUUID(), title: value.trim(), charts: [] }
+  tabs.value.push(tab)
+  activeTab.value = tab.id
+  persist()
+}
+
+const renameTab = async () => {
+  const tab = activeTabObj.value
+  if (!tab) return
+  const { value } = await ElMessageBox.prompt('标签页名称', '重命名标签页', {
+    inputValue: tab.title,
+    inputPattern: /\S/,
+    inputErrorMessage: '名称不能为空',
+  }).catch(() => ({ value: '' }))
+  if (!value) return
+  tab.title = value.trim()
+  persist()
+}
+
+const removeTab = async (name: string | number) => {
+  const tab = tabs.value.find((t) => t.id === name)
+  if (!tab) return
+  const confirmed = await ElMessageBox.confirm(`确定删除标签页「${tab.title}」及其下 ${tab.charts.length} 个图表？`, '删除标签页', { type: 'warning' }).then(() => true).catch(() => false)
+  if (!confirmed) return
   tabs.value = tabs.value.filter((t) => t.id !== name)
   if (activeTab.value === name) activeTab.value = tabs.value[tabs.value.length - 1]?.id ?? ''
   persist()
 }
 
-// ---------- 编辑器：实例 → dashboard → panel 三级联动，选项经后端实时拉取 ----------
+// ---------- 图表编辑器：实例 → dashboard → panel 三级联动，选项经后端实时拉取 ----------
 const editorVisible = ref(false)
 const editingId = ref<string | null>(null)
 const form = reactive({ title: '', instance: '', dashboardUid: '', panelId: '', height: 300 })
@@ -136,13 +178,17 @@ const onDashboardChange = () => {
   if (form.dashboardUid) void loadPanels()
 }
 
-const openEditor = async (tab?: GrafanaBoardTab | null) => {
-  editingId.value = tab?.id ?? null
-  form.title = tab?.title ?? ''
-  form.instance = tab?.instance ?? ''
-  form.dashboardUid = tab?.dashboardUid ?? ''
-  form.panelId = tab?.panelId ?? ''
-  form.height = tab?.height ?? 300
+const openChartEditor = async (chart?: GrafanaBoardChart | null) => {
+  if (!activeTabObj.value) {
+    ElMessage.warning('请先新建标签页')
+    return
+  }
+  editingId.value = chart?.id ?? null
+  form.title = chart?.title ?? ''
+  form.instance = chart?.instance ?? ''
+  form.dashboardUid = chart?.dashboardUid ?? ''
+  form.panelId = chart?.panelId ?? ''
+  form.height = chart?.height ?? 300
   dashboards.value = []
   panels.value = []
   editorVisible.value = true
@@ -152,21 +198,32 @@ const openEditor = async (tab?: GrafanaBoardTab | null) => {
   }
 }
 
-const saveTab = () => {
-  if (!form.title.trim() || !form.instance || !form.dashboardUid || !form.panelId) {
-    ElMessage.warning('请填写标题并依次选择实例 / Dashboard / 面板')
+const saveChart = () => {
+  const tab = activeTabObj.value
+  if (!tab) return
+  if (!form.instance || !form.dashboardUid || !form.panelId) {
+    ElMessage.warning('请依次选择实例 / Dashboard / 面板')
     return
   }
+  const panelTitle = panels.value.find((p) => String(p.id) === form.panelId)?.title
+  const title = form.title.trim() || panelTitle || `面板 ${form.panelId}`
   if (editingId.value) {
-    const target = tabs.value.find((t) => t.id === editingId.value)
-    if (target) Object.assign(target, { ...form, title: form.title.trim() })
+    const target = tab.charts.find((c) => c.id === editingId.value)
+    if (target) Object.assign(target, { instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, title, height: form.height })
   } else {
-    const tab: GrafanaBoardTab = { id: crypto.randomUUID(), ...form, title: form.title.trim() }
-    tabs.value.push(tab)
-    activeTab.value = tab.id
+    tab.charts.push({ id: crypto.randomUUID(), instance: form.instance, dashboardUid: form.dashboardUid, panelId: form.panelId, title, height: form.height })
   }
   persist()
   editorVisible.value = false
+}
+
+const removeChart = async (chartId: string) => {
+  const tab = activeTabObj.value
+  if (!tab) return
+  const confirmed = await ElMessageBox.confirm('确定删除该图表？', '删除图表', { type: 'warning' }).then(() => true).catch(() => false)
+  if (!confirmed) return
+  tab.charts = tab.charts.filter((c) => c.id !== chartId)
+  persist()
 }
 </script>
 
@@ -189,36 +246,49 @@ const saveTab = () => {
           />
         </div>
         <div class="board-actions">
-          <el-button :disabled="!activeView || activeView.missing" @click="openDashboard">在 Grafana 中打开</el-button>
-          <el-button type="primary" :disabled="!activeView" @click="openEditor(activeView?.tab)">编辑标签页</el-button>
+          <el-button :disabled="!activeTabObj" @click="renameTab">重命名标签页</el-button>
+          <el-button type="primary" :disabled="!activeTabObj" @click="openChartEditor()">添加图表</el-button>
+          <el-button :disabled="!activeTabObj?.charts.length" @click="openDashboard">在 Grafana 中打开</el-button>
         </div>
       </div>
 
-      <el-empty v-if="loaded && !tabs.length" description="还没有标签页，添加一个 Grafana 面板开始使用">
-        <el-button type="primary" @click="openEditor()">新建标签页</el-button>
+      <el-empty v-if="loaded && !tabs.length" description="还没有标签页，新建一个开始组织你的 Grafana 图表">
+        <el-button type="primary" @click="addTab">新建标签页</el-button>
       </el-empty>
 
-      <el-tabs v-else v-model="activeTab" type="card" editable @tab-add="openEditor()" @tab-remove="removeTab">
-        <el-tab-pane v-for="view in panelViews" :key="view.tab.id" :name="view.tab.id" :label="view.tab.title">
-          <div class="panel-card">
-            <div v-if="view.missing" class="panel-missing">实例 {{ view.tab.instance }} 不存在或未启用，请在「外部连接配置」里检查</div>
-            <iframe
-              v-else
-              :src="view.url"
-              :title="view.tab.title"
-              class="panel-frame"
-              :style="{ height: `${view.tab.height ?? 300}px` }"
-              loading="lazy"
-            />
+      <el-tabs v-else v-model="activeTab" type="card" editable @tab-add="addTab" @tab-remove="removeTab">
+        <el-tab-pane v-for="tab in tabs" :key="tab.id" :name="tab.id" :label="tab.title">
+          <el-empty v-if="!tab.charts.length" description="本标签页还没有图表">
+            <el-button type="primary" @click="openChartEditor()">添加图表</el-button>
+          </el-empty>
+          <div v-else class="chart-grid">
+            <div v-for="chart in tab.charts" :key="chart.id" class="chart-card">
+              <div class="chart-head">
+                <span class="chart-title" :title="chart.title">{{ chart.title }}</span>
+                <span class="chart-tools">
+                  <el-button link type="primary" @click="openChartEditor(chart)">编辑</el-button>
+                  <el-button link type="danger" @click="removeChart(chart.id)">删除</el-button>
+                </span>
+              </div>
+              <div v-if="!baseByInstance.get(chart.instance)" class="chart-missing">实例 {{ chart.instance }} 不存在或未启用，请在「外部连接配置」里检查</div>
+              <iframe
+                v-else
+                :src="buildChartUrl(chart)"
+                :title="chart.title"
+                class="chart-frame"
+                :style="{ height: `${chart.height ?? 300}px` }"
+                loading="lazy"
+              />
+            </div>
           </div>
         </el-tab-pane>
       </el-tabs>
     </div>
 
-    <el-dialog v-model="editorVisible" :title="editingId ? '编辑标签页' : '新建标签页'" width="520px">
+    <el-dialog v-model="editorVisible" :title="editingId ? '编辑图表' : '添加图表'" width="520px">
       <el-form label-width="100px">
-        <el-form-item label="标题" required>
-          <el-input v-model="form.title" placeholder="标签页显示名" maxlength="32" />
+        <el-form-item label="图表标题">
+          <el-input v-model="form.title" placeholder="留空则用 Grafana 面板名" maxlength="32" />
         </el-form-item>
         <el-form-item label="Grafana 实例" required>
           <el-select v-model="form.instance" placeholder="选择实例" @change="onInstanceChange">
@@ -241,7 +311,7 @@ const saveTab = () => {
       </el-form>
       <template #footer>
         <el-button @click="editorVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveTab">保存</el-button>
+        <el-button type="primary" @click="saveChart">保存</el-button>
       </template>
     </el-dialog>
   </PageLayout>
@@ -254,15 +324,24 @@ const saveTab = () => {
 .head-label { font-size: 12px; color: var(--el-text-color-secondary); }
 .time-select { width: 120px; }
 
-.panel-card {
+.chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.chart-card {
   background: var(--el-bg-color);
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 12px;
-  padding: 14px 16px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
-.panel-frame { width: 100%; border: 0; }
-.panel-missing { padding: 24px 0; text-align: center; font-size: 13px; color: var(--el-text-color-secondary); }
+.chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chart-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-tools { flex-shrink: 0; }
+.chart-frame { width: 100%; border: 0; }
+.chart-missing { padding: 24px 0; text-align: center; font-size: 13px; color: var(--el-text-color-secondary); }
+
+@media (max-width: 960px) {
+  .chart-grid { grid-template-columns: 1fr; }
+}
 </style>

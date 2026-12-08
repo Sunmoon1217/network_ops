@@ -172,14 +172,22 @@ export interface GrafanaPanelOption {
   type: string
 }
 
-/** 数据可视化页的单个标签页配置（按用户存 /api/me/preferences/） */
-export interface GrafanaBoardTab {
+/** 数据可视化页标签页内的单个 Grafana 图表 */
+export interface GrafanaBoardChart {
   id: string
-  title: string
   /** Grafana 实例名（core.IntegrationConfig.instance） */
   instance: string
   dashboardUid: string
   panelId: string
+  /** 图表标题，缺省用 Grafana 面板名 */
+  title?: string
   /** iframe 高度像素，缺省 300 */
   height?: number
+}
+
+/** 数据可视化页的单个标签页配置（按用户存 /api/me/preferences/） */
+export interface GrafanaBoardTab {
+  id: string
+  title: string
+  charts: GrafanaBoardChart[]
 }

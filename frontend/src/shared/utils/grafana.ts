@@ -12,7 +12,7 @@ export interface GrafanaTimeRange {
 }
 
 /** 公共参数：org / 时区 / 主题，可附时间范围 */
-function baseParams(isDark: boolean, time?: GrafanaTimeRange | null): URLSearchParams {
+const baseParams = (isDark: boolean, time?: GrafanaTimeRange | null): URLSearchParams => {
   const search = new URLSearchParams({
     orgId: String(ORG_ID),
     timezone: TIMEZONE,
@@ -26,13 +26,13 @@ function baseParams(isDark: boolean, time?: GrafanaTimeRange | null): URLSearchP
 }
 
 /** 单面板嵌入地址（d-solo + hideLogo），base 用实例配置的浏览器可达地址 */
-export function buildGrafanaPanelUrl(opts: {
+export const buildGrafanaPanelUrl = (opts: {
   baseUrl: string
   dashboardUid: string
   panelId: string
   isDark: boolean
   time?: GrafanaTimeRange | null
-}): string {
+}): string => {
   const search = baseParams(opts.isDark, opts.time)
   search.append('panelId', opts.panelId)
   search.append('hideLogo', 'true')
@@ -41,7 +41,7 @@ export function buildGrafanaPanelUrl(opts: {
 }
 
 /** 整版 dashboard 地址（kiosk 模式，用于新窗口打开） */
-export function buildGrafanaDashboardUrl(opts: { baseUrl: string; dashboardUid: string; isDark: boolean }): string {
+export const buildGrafanaDashboardUrl = (opts: { baseUrl: string; dashboardUid: string; isDark: boolean }): string => {
   const search = baseParams(opts.isDark)
   search.append('kiosk', '')
   const base = opts.baseUrl.replace(/\/+$/, '')
@@ -49,11 +49,10 @@ export function buildGrafanaDashboardUrl(opts: { baseUrl: string; dashboardUid: 
 }
 
 /** 巡检页的固定面板地址（默认 Grafana 实例 + 内置 dashboard） */
-export function buildGrafanaUrl(panelId: string, isDark: boolean): string {
-  return buildGrafanaPanelUrl({
+export const buildGrafanaUrl = (panelId: string, isDark: boolean): string =>
+  buildGrafanaPanelUrl({
     baseUrl: DEFAULT_GRAFANA_BASE,
     dashboardUid: `${LEGACY_DASHBOARD_UID}/${LEGACY_DASHBOARD_SLUG}`,
     panelId,
     isDark,
   })
-}
