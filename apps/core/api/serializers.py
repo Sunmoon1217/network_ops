@@ -225,3 +225,53 @@ class IntegrationHealthSerializer(serializers.Serializer):
     status = serializers.CharField()
     checked_at = serializers.DateTimeField(allow_null=True)
     error = serializers.CharField()
+
+
+class ScheduleTaskSerializer(serializers.ModelSerializer):
+    """周期任务目录行（只读台账 + 开关）：调度细节实时反查 ``PeriodicTask``。
+
+    ``enabled`` 仅 beat 型有值（链内任务恒 null）；``last_run_at`` / ``total_run_count``
+    来自 django_celery_beat 的执行台账，DB 缺条目为 null。
+    """
+
+    group_display = serializers.CharField(source="get_group_display", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+    enabled = serializers.SerializerMethodField()
+    schedule_display = serializers.CharField(read_only=True)
+    last_run_at = serializers.SerializerMethodField()
+    total_run_count = serializers.SerializerMethodField()
+
+    class Meta:
+        from core.models import PeriodicTaskCatalog
+
+        model = PeriodicTaskCatalog
+        fields = (
+            "id",
+            "name",
+            "display_name",
+            "description",
+            "group",
+            "group_display",
+            "kind",
+            "kind_display",
+            "task",
+            "schedule_display",
+            "enabled",
+            "last_run_at",
+            "total_run_count",
+            "updated_at",
+        )
+
+    def _periodic_task(self, obj):
+        return obj.periodic_task
+
+    def get_enabled(self, obj):
+        return obj.enabled
+
+    def get_last_run_at(self, obj):
+        pt = self._periodic_task(obj)
+        return pt.last_run_at if pt else None
+
+    def get_total_run_count(self, obj):
+        pt = self._periodic_task(obj)
+        return pt.total_run_count if pt else None

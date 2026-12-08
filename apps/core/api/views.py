@@ -14,7 +14,7 @@ from rest_framework.views import APIView
 from core import tasktypes
 from core.models import Stage, Task
 
-from .serializers import IntegrationHealthSerializer, StageSerializer, TaskSerializer
+from .serializers import IntegrationHealthSerializer, ScheduleTaskSerializer, StageSerializer, TaskSerializer
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +52,15 @@ class TaskViewSet(
         task_type = self.request.query_params.get("task_type")
         if task_type:
             qs = qs.filter(task_type=task_type)
+        # 时间范围（前端时间选择器传 ISO 字符串；非法值忽略而不是 500）
+        from django.utils.dateparse import parse_datetime
+
+        created_after = parse_datetime(self.request.query_params.get("created_after") or "")
+        if created_after:
+            qs = qs.filter(created_at__gte=created_after)
+        created_before = parse_datetime(self.request.query_params.get("created_before") or "")
+        if created_before:
+            qs = qs.filter(created_at__lte=created_before)
         return qs
 
     def create(self, request, *args, **kwargs):
@@ -141,6 +150,46 @@ class StageViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.Ge
         if stage_status:
             qs = qs.filter(status=stage_status)
         return qs
+
+
+class ScheduleTaskViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """周期任务目录：只读列表 + 开关（写 ``PeriodicTask.enabled``，下一轮 beat 生效）。
+
+    开关动作与 admin「周期任务目录」一致用 ``update()``——不触发 change 信号，
+    beat 下一轮 tick 才读到新状态；间隔调整仍走 admin / 播种命令，接口不开放。
+    """
+
+    serializer_class = ScheduleTaskSerializer
+    ordering_fields = ("group", "name")
+
+    def get_queryset(self):
+        from core.models import PeriodicTaskCatalog
+
+        qs = PeriodicTaskCatalog.objects.all()
+        group = self.request.query_params.get("group")
+        if group:
+            qs = qs.filter(group=group)
+        kind = self.request.query_params.get("kind")
+        if kind:
+            qs = qs.filter(kind=kind)
+        return qs
+
+    @action(detail=True, methods=["post"])
+    def toggle(self, request, pk=None):
+        """切换 beat 型条目的调度开关；链内任务没有开关，返回 400。"""
+        from django_celery_beat.models import PeriodicTask
+
+        entry = self.get_object()
+        if entry.kind != "beat" or not entry.periodic_task:
+            return Response(
+                {"error": "链内触发的条目没有调度开关"},
+                status=http_status.HTTP_400_BAD_REQUEST,
+            )
+        value = not entry.periodic_task.enabled
+        updated = PeriodicTask.objects.filter(pk=entry.periodic_task.pk).update(enabled=value)
+        if not updated:
+            return Response({"error": "调度条目不存在"}, status=http_status.HTTP_404_NOT_FOUND)
+        return Response(self.get_serializer(entry).data)
 
 
 class IntegrationHealthView(APIView):
