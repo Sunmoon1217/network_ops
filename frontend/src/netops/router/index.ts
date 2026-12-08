@@ -129,6 +129,7 @@ const router = createRouter({
         { path: 'tasks', name: 'monitor-tasks', component: () => import('@netops/views/tasks/index.vue') },
         // 运行监控已并入任务监控页（?tab=status 直达），旧路径重定向
         { path: 'status', redirect: { path: '/monitor/tasks', query: { tab: 'status' } } },
+        { path: 'schedule', name: 'monitor-schedule', component: () => import('@netops/views/tasks/schedule.vue') },
         { path: 'inspection', name: 'monitor-inspection-overview', component: () => import('@netops/views/tools/inspection/InspectionOverview.vue') },
         { path: 'inspection/history', name: 'monitor-inspection-history', component: () => import('@netops/views/tools/inspection/InspectionHistory.vue') },
         { path: 'inspection/config', name: 'monitor-inspection-config', component: () => import('@netops/views/tools/inspection/InspectionConfig.vue') },

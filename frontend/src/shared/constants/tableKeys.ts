@@ -68,8 +68,10 @@ export const TABLE_KEYS = {
   monitorWorkers: 'tasks.monitor.workers', // 运行监控·Celery worker 表
   monitorActive: 'tasks.monitor.active', // 运行监控·执行中任务表
   monitorPending: 'tasks.monitor.pending', // 运行监控·待执行任务表
+  monitorWorkerTasks: 'tasks.monitor.worker-tasks', // 运行监控·按 worker 分组的待处理任务表（多表共享同结构偏好）
   monitorCompleted: 'tasks.monitor.completed', // 运行监控·最近完成任务表
   monitorTopPending: 'tasks.monitor.top-pending', // 运行监控·毒消息表
+  scheduleTasks: 'tasks.schedule', // 定时任务目录（/monitor/schedule）
 
   // ── overview ─────────────────────────────────────────────
   overviewAlarms: 'overview.alarms', // 告警记录（/overview/alarms）
