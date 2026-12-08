@@ -59,6 +59,8 @@ urlpatterns = [
                 path("firewall-groups/facets/", firewall.firewall_group_facets, name="firewall-groups-facets"),
                 # 队列积压巡检（celery 队列 / 访问流 Stream / 消费者心跳）：只读，Home 页卡片轮询
                 path("queue-status/", runtime.queue_status, name="queue-status"),
+                # 积压明细（各队列排队消息 + PEL/未投递点名）：只读，运行监控页「队列积压」组
+                path("queue-backlog/", runtime.queue_backlog, name="queue-backlog"),
                 # 巡检全局配置（单例）：调度时间点 + 每天采集的时间范围
                 path("inspection-config/", inspection.inspection_config, name="inspection-config"),
                 # 运行监控（只读）：Redis 服务状态（INFO）/ Celery worker 与任务（inspect），运行监控页轮询

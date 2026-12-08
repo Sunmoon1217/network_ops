@@ -1,22 +1,23 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { getCeleryStatus, getQueueStatus, getRedisStatus } from '@/api/monitor'
+import { getCeleryStatus, getQueueBacklog, getQueueStatus, getRedisStatus } from '@/api/monitor'
 import StatCard from '@/components/StatCard.vue'
 import DataTable from '@/components/DataTable.vue'
 import DataColumn from '@/components/DataColumn.vue'
 import { TABLE_KEYS } from '@/constants/tableKeys'
-import type { CeleryStatus, CeleryTaskInfo, QueueStatus, RedisStatus } from '@/types'
+import type { BacklogStatus, CeleryStatus, CeleryTaskInfo, QueueStatus, RedisStatus } from '@/types'
 
 // ---------------------------------------------------------------------------
-// 运行监控：Celery worker/任务（inspect）+ Redis 服务状态（INFO）+ 队列积压
-// （queue_status），30s 轮询。全部只读——取消任务在「任务列表」、背压是生产者
-// 自己的事，本页绝不干预。
+// 运行监控：Redis 服务状态（INFO）+ Celery worker/任务（inspect）+ 队列积压
+// （queue_status / queue_backlog），30s 轮询。全部只读——取消任务在「任务列表」、
+// 背压是生产者自己的事，本页绝不干预。
 // ---------------------------------------------------------------------------
 
 const POLL_MS = 30_000
 const redisStatus = ref<RedisStatus | null>(null)
 const celeryStatus = ref<CeleryStatus | null>(null)
 const queueStatus = ref<QueueStatus | null>(null)
+const backlogStatus = ref<BacklogStatus | null>(null)
 const redisError = ref('')
 const celeryError = ref('')
 const queueError = ref('')
@@ -41,7 +42,9 @@ const describeError = (reason: unknown, label: string): string => {
 const fetchAll = async () => {
   if (polling) return
   polling = true
-  const [redis, celery, queue] = await Promise.allSettled([getRedisStatus(), getCeleryStatus(), getQueueStatus()])
+  const [redis, celery, queue, backlog] = await Promise.allSettled([
+    getRedisStatus(), getCeleryStatus(), getQueueStatus(), getQueueBacklog(),
+  ])
   if (redis.status === 'fulfilled') {
     redisStatus.value = redis.value.data
     redisError.value = ''
@@ -60,6 +63,9 @@ const fetchAll = async () => {
   } else {
     queueError.value = describeError(queue.reason, '队列积压')
   }
+  if (backlog.status === 'fulfilled') {
+    backlogStatus.value = backlog.value.data
+  }
   polling = false
 }
 
@@ -76,44 +82,60 @@ const checkedAt = computed(() => {
   return stamp ? new Date(stamp * 1000).toLocaleTimeString() : '--'
 })
 
-// --------------------------------- Redis ----------------------------------
-const redisCards = computed(() => {
-  const s = redisStatus.value
-  if (!s?.redis_ok) return []
-  const ratio = s.memory.used_ratio
-  return [
-    { label: '内存使用', value: s.memory.used_human ?? '--', color: ratio !== null && ratio > 0.8 ? 'var(--el-color-danger)' : undefined },
-    { label: '内存使用率', value: ratio !== null ? `${(ratio * 100).toFixed(1)}%` : '不限制', color: ratio !== null && ratio > 0.8 ? 'var(--el-color-danger)' : undefined },
-    { label: '连接客户端', value: s.clients.connected, color: s.clients.blocked ? 'var(--el-color-warning)' : undefined },
-    { label: '每秒命令', value: s.stats.ops_per_sec },
-    { label: '命中率', value: s.stats.hit_rate !== null ? `${(s.stats.hit_rate * 100).toFixed(1)}%` : '--' },
-    { label: '键总数', value: s.keyspace.total_keys },
-    { label: '运行时长', value: formatUptime(s.server.uptime_seconds) },
-  ]
-})
-
-const redisDetails = computed(() => {
-  const s = redisStatus.value
-  if (!s?.redis_ok) return []
-  return [
-    ['版本', s.server.version ?? '--'],
-    ['运行模式', s.server.mode ?? '--'],
-    ['内存峰值', s.memory.peak_human ?? '--'],
-    ['常驻内存(RSS)', s.memory.rss_human ?? '--'],
-    ['碎片率', s.memory.fragmentation.toFixed(2)],
-    ['阻塞客户端', String(s.clients.blocked)],
-    ['累计命令', String(s.stats.total_commands)],
-    ['逐出键', String(s.stats.evicted_keys)],
-    ['过期键', String(s.stats.expired_keys)],
-  ]
-})
-
 const formatUptime = (seconds: number) => {
   if (seconds < 60) return `${seconds}s`
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m`
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`
   return `${Math.floor(seconds / 86400)}d`
 }
+
+// --------------------------------- Redis ----------------------------------
+const FRAG_WARN = 1.5 // 碎片率警戒线：超过说明 RSS 远大于逻辑占用
+const memRatio = computed(() => redisStatus.value?.memory.used_ratio ?? null)
+const memDanger = computed(() => memRatio.value !== null && memRatio.value > 0.8)
+
+/** 第一行：内存画像（用量 / 峰值 / 驻留 / 碎片） */
+const redisMemoryCards = computed(() => {
+  const s = redisStatus.value
+  if (!s?.redis_ok) return []
+  const ratio = s.memory.used_ratio
+  const danger = memDanger.value ? 'var(--el-color-danger)' : undefined
+  const fragWarn = s.memory.fragmentation > FRAG_WARN ? 'var(--el-color-warning)' : undefined
+  return [
+    { label: '内存使用', value: s.memory.used_human ?? '--', color: danger },
+    { label: '内存使用率', value: ratio !== null ? `${(ratio * 100).toFixed(1)}%` : '不限制', color: danger },
+    { label: '内存峰值', value: s.memory.peak_human ?? '--' },
+    { label: '常驻内存(RSS)', value: s.memory.rss_human ?? '--' },
+    { label: '碎片率', value: s.memory.fragmentation.toFixed(2), color: fragWarn },
+  ]
+})
+
+/** 第二行：吞吐与键空间 */
+const redisThroughputCards = computed(() => {
+  const s = redisStatus.value
+  if (!s?.redis_ok) return []
+  return [
+    { label: '连接客户端', value: s.clients.connected, color: s.clients.blocked ? 'var(--el-color-warning)' : undefined },
+    { label: '阻塞客户端', value: s.clients.blocked, color: s.clients.blocked ? 'var(--el-color-warning)' : undefined },
+    { label: '每秒命令', value: s.stats.ops_per_sec },
+    { label: '命中率', value: s.stats.hit_rate !== null ? `${(s.stats.hit_rate * 100).toFixed(1)}%` : '--' },
+    { label: '键总数', value: s.keyspace.total_keys },
+    { label: '逐出键', value: s.stats.evicted_keys, color: s.stats.evicted_keys ? 'var(--el-color-warning)' : undefined },
+    { label: '过期键', value: s.stats.expired_keys },
+  ]
+})
+
+/** 背景信息（版本 / 模式 / 运行时长 / 累计命令）不值得占卡片位，收进一行 descriptions */
+const redisDetails = computed(() => {
+  const s = redisStatus.value
+  if (!s?.redis_ok) return []
+  return [
+    ['版本', s.server.version ?? '--'],
+    ['运行模式', s.server.mode ?? '--'],
+    ['运行时长', formatUptime(s.server.uptime_seconds)],
+    ['累计命令', String(s.stats.total_commands)],
+  ]
+})
 
 // --------------------------------- Celery ---------------------------------
 const activeRows = computed(() => celeryStatus.value?.active ?? [])
@@ -154,12 +176,14 @@ const perWorkerTasks = computed(() => {
 const celeryCards = computed(() => {
   const s = celeryStatus.value
   if (!s) return []
-  // 不放「在线 worker」卡：ping 应答数 ≠ 部署进程数，容易误读；在册名单直接看下面 Worker 表
   return [
     { label: '执行中', value: s.active.length, color: undefined },
     { label: '待执行', value: s.reserved.length + s.scheduled.length, color: undefined },
   ]
 })
+
+// 最近完成的 Celery 任务收进抽屉：完整执行史有 100 条，不值得常驻主页面
+const completedVisible = ref(false)
 
 // 任务时间点带日期：排队可能跨越午夜，只看时分秒会误判
 const formatStamp = (stamp?: number | null) =>
@@ -177,6 +201,7 @@ const formatSeconds = (seconds?: number | null) => {
 }
 const formatSpan = (start?: number | null, end?: number | null) =>
   (start && end ? formatSeconds(end - start) : '--')
+const formatIdle = (ms?: number) => (ms == null ? '--' : `${Math.round(ms / 1000)}s`)
 
 const STATE_TAGS: Record<string, string> = {
   SUCCESS: 'success',
@@ -210,12 +235,44 @@ const queueCards = computed(() => {
 })
 
 const queueAlerts = computed(() => queueStatus.value?.alerts ?? [])
-const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
+
+/** celery 队列排队消息展平（带队列名列），每队列最多 limit 条 */
+const queueMessageRows = computed(() => {
+  const queues = backlogStatus.value?.queues ?? {}
+  return Object.entries(queues).flatMap(([queue, msgs]) => msgs.map((m) => ({ queue, ...m })))
+})
+const streamPendingRows = computed(() => backlogStatus.value?.stream?.pending ?? [])
+const streamUndeliveredRows = computed(() => backlogStatus.value?.stream?.undelivered ?? [])
+const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deliveries ?? 0) >= 10).length)
 </script>
 
 <template>
   <div class="monitor-panel">
     <div class="panel-refresh">刷新于 {{ checkedAt }} · 30s 自动刷新</div>
+
+    <!-- ───────────────────────── Redis ───────────────────────── -->
+    <section class="monitor-section">
+      <h3 class="group-title">Redis</h3>
+      <el-alert v-if="redisError" :title="redisError" type="warning" :closable="false" show-icon />
+      <el-alert
+        v-else-if="redisStatus && !redisStatus.redis_ok"
+        :title="`Redis 不可达：${redisStatus.error ?? ''}`"
+        type="error"
+        :closable="false"
+        show-icon
+      />
+      <template v-else-if="redisStatus">
+        <div class="stat-row">
+          <StatCard v-for="c in redisMemoryCards" :key="c.label" :label="c.label" :value="c.value" :color="c.color" style="flex: 1; min-width: 130px;" />
+        </div>
+        <div class="stat-row">
+          <StatCard v-for="c in redisThroughputCards" :key="c.label" :label="c.label" :value="c.value" :color="c.color" style="flex: 1; min-width: 130px;" />
+        </div>
+        <el-descriptions :column="4" border size="small">
+          <el-descriptions-item v-for="[label, value] in redisDetails" :key="label" :label="label">{{ value }}</el-descriptions-item>
+        </el-descriptions>
+      </template>
+    </section>
 
     <!-- ───────────────────────── Celery ───────────────────────── -->
     <section class="monitor-section">
@@ -281,51 +338,13 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
           <p v-else class="empty-hint">暂无执行中 / 待执行任务</p>
         </template>
 
-        <h4 class="section-title">最近完成的 Celery 任务</h4>
-        <p class="section-hint">来自 Celery 信号埋点（提交 / 领取 / 完成时刻），是 worker 实际执行记录，与「任务列表」里的业务任务不是一回事。</p>
-        <DataTable height="420" :table-key="TABLE_KEYS.monitorCompleted" :data="completedRows">
-          <DataColumn prop="name" label="任务" :min-width="220" />
-          <DataColumn prop="worker" label="Worker" :min-width="160" />
-          <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
-            <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
-          </DataColumn>
-          <DataColumn prop="started" label="领取时间" :width="150" anchor>
-            <template #default="{ row }">{{ formatStamp(row.started) }}</template>
-          </DataColumn>
-          <DataColumn prop="finished" label="完成时间" :width="150" anchor>
-            <template #default="{ row }">{{ formatStamp(row.finished) }}</template>
-          </DataColumn>
-          <DataColumn prop="state" label="状态" :width="100" anchor>
-            <template #default="{ row }">
-              <el-tag :type="stateTag(row.state) as any" size="small">{{ row.state || '--' }}</el-tag>
-            </template>
-          </DataColumn>
-          <DataColumn prop="duration" label="耗时" :width="120">
-            <template #default="{ row }">{{ formatSpan(row.started, row.finished) }}</template>
-          </DataColumn>
-        </DataTable>
-      </template>
-    </section>
-
-    <!-- ───────────────────────── Redis ───────────────────────── -->
-    <section class="monitor-section">
-      <h3 class="group-title">Redis</h3>
-      <el-alert v-if="redisError" :title="redisError" type="warning" :closable="false" show-icon />
-      <el-alert
-        v-else-if="redisStatus && !redisStatus.redis_ok"
-        :title="`Redis 不可达：${redisStatus.error ?? ''}`"
-        type="error"
-        :closable="false"
-        show-icon
-      />
-      <template v-else-if="redisStatus">
-        <div class="stat-row">
-          <StatCard v-for="c in redisCards" :key="c.label" :label="c.label" :value="c.value" :color="c.color" style="flex: 1; min-width: 130px;" />
+        <div class="section-head">
+          <h4 class="section-title">最近完成的 Celery 任务</h4>
+          <el-button size="small" link type="primary" @click="completedVisible = true">
+            查看记录（{{ completedRows.length }}）
+          </el-button>
         </div>
-        <h4 class="section-title">详细信息</h4>
-        <el-descriptions :column="3" border size="small">
-          <el-descriptions-item v-for="[label, value] in redisDetails" :key="label" :label="label">{{ value }}</el-descriptions-item>
-        </el-descriptions>
+        <p class="section-hint">worker 实际执行史（Celery 信号埋点），与「任务列表」里的业务任务不是一回事。</p>
       </template>
     </section>
 
@@ -354,18 +373,71 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
             show-icon
           />
         </div>
-        <template v-if="topPending.length">
-          <h4 class="section-title">重投最多的消息（疑似毒消息）</h4>
-          <DataTable height="auto" :table-key="TABLE_KEYS.monitorTopPending" :data="topPending">
-            <DataColumn prop="id" label="消息 ID" :min-width="220" />
-            <DataColumn prop="deliveries" label="重投次数" :width="110" anchor />
-            <DataColumn prop="idle_ms" label="空闲" :width="110">
-              <template #default="{ row }">{{ Math.round(row.idle_ms / 1000) }}s</template>
-            </DataColumn>
-          </DataTable>
-        </template>
+
+        <h4 class="section-title">celery 队列排队消息</h4>
+        <DataTable height="auto" :table-key="TABLE_KEYS.monitorQueueMsgs" :data="queueMessageRows">
+          <DataColumn prop="queue" label="队列" :width="130" anchor />
+          <DataColumn prop="task" label="任务" :min-width="220">
+            <template #default="{ row }">{{ row.task ?? '--' }}</template>
+          </DataColumn>
+          <DataColumn prop="id" label="消息 ID" :min-width="220" show-overflow-tooltip />
+          <DataColumn prop="args" label="参数预览" :min-width="240" show-overflow-tooltip />
+        </DataTable>
+
+        <h4 class="section-title">Stream 待确认（PEL，已投递未确认）</h4>
+        <p v-if="poisonCount" class="section-hint">其中 {{ poisonCount }} 条重投已达 10 次，疑似毒消息，处理前先查 consumer 日志。</p>
+        <DataTable height="auto" :table-key="TABLE_KEYS.monitorStreamPending" :data="streamPendingRows">
+          <DataColumn prop="id" label="消息 ID" :min-width="220" show-overflow-tooltip />
+          <DataColumn prop="hostname" label="设备" :min-width="150">
+            <template #default="{ row }">{{ row.hostname ?? row.device_id ?? '--' }}</template>
+          </DataColumn>
+          <DataColumn prop="idle_ms" label="空闲" :width="110" anchor>
+            <template #default="{ row }">{{ formatIdle(row.idle_ms) }}</template>
+          </DataColumn>
+          <DataColumn prop="deliveries" label="重投次数" :width="110">
+            <template #default="{ row }">{{ row.deliveries ?? 0 }}</template>
+          </DataColumn>
+        </DataTable>
+
+        <h4 class="section-title">Stream 未投递积压</h4>
+        <DataTable height="auto" :table-key="TABLE_KEYS.monitorStreamUndelivered" :data="streamUndeliveredRows">
+          <DataColumn prop="id" label="消息 ID" :min-width="220" show-overflow-tooltip />
+          <DataColumn prop="hostname" label="设备" :min-width="150">
+            <template #default="{ row }">{{ row.hostname ?? row.device_id ?? '--' }}</template>
+          </DataColumn>
+        </DataTable>
       </template>
     </section>
+
+    <!-- 最近完成的 Celery 任务：完整执行史收进抽屉 -->
+    <el-drawer v-model="completedVisible" title="最近完成的 Celery 任务" size="65%">
+      <div class="completed-drawer">
+        <p class="section-hint">来自 Celery 信号埋点（提交 / 领取 / 完成时刻），是 worker 实际执行记录，与「任务列表」里的业务任务不是一回事。</p>
+        <div class="completed-table">
+          <DataTable height="100%" :table-key="TABLE_KEYS.monitorCompleted" :data="completedRows">
+            <DataColumn prop="name" label="任务" :min-width="220" />
+            <DataColumn prop="worker" label="Worker" :min-width="160" />
+            <DataColumn prop="submitted" label="提交时间" :width="150" anchor>
+              <template #default="{ row }">{{ formatStamp(row.submitted) }}</template>
+            </DataColumn>
+            <DataColumn prop="started" label="领取时间" :width="150" anchor>
+              <template #default="{ row }">{{ formatStamp(row.started) }}</template>
+            </DataColumn>
+            <DataColumn prop="finished" label="完成时间" :width="150" anchor>
+              <template #default="{ row }">{{ formatStamp(row.finished) }}</template>
+            </DataColumn>
+            <DataColumn prop="state" label="状态" :width="100" anchor>
+              <template #default="{ row }">
+                <el-tag :type="stateTag(row.state) as any" size="small">{{ row.state || '--' }}</el-tag>
+              </template>
+            </DataColumn>
+            <DataColumn prop="duration" label="耗时" :width="120">
+              <template #default="{ row }">{{ formatSpan(row.started, row.finished) }}</template>
+            </DataColumn>
+          </DataTable>
+        </div>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -375,6 +447,11 @@ const topPending = computed(() => queueStatus.value?.stream?.top_pending ?? [])
 .group-title { margin: 6px 0 2px; font-size: 16px; font-weight: 600; color: var(--el-text-color-primary); }
 .stat-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
 .section-title { margin: 14px 0 8px; font-size: 14px; color: var(--el-text-color-primary); }
+.section-head { display: flex; align-items: baseline; gap: 10px; }
+.section-head .section-title { flex: none; }
+.section-hint { margin: 0 0 8px; font-size: 12px; color: var(--el-text-color-secondary); }
 .empty-hint { margin: 0; font-size: 12px; color: var(--el-text-color-secondary); }
 .alert-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.completed-drawer { display: flex; flex-direction: column; gap: 8px; height: 100%; }
+.completed-table { flex: 1; min-height: 0; }
 </style>

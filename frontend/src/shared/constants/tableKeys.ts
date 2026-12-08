@@ -70,7 +70,9 @@ export const TABLE_KEYS = {
   monitorPending: 'tasks.monitor.pending', // 运行监控·待执行任务表
   monitorWorkerTasks: 'tasks.monitor.worker-tasks', // 运行监控·按 worker 分组的待处理任务表（多表共享同结构偏好）
   monitorCompleted: 'tasks.monitor.completed', // 运行监控·最近完成任务表
-  monitorTopPending: 'tasks.monitor.top-pending', // 运行监控·毒消息表
+  monitorQueueMsgs: 'tasks.monitor.queue-msgs', // 运行监控·celery 队列排队消息表
+  monitorStreamPending: 'tasks.monitor.stream-pending', // 运行监控·Stream PEL 待确认明细表
+  monitorStreamUndelivered: 'tasks.monitor.stream-undelivered', // 运行监控·Stream 未投递积压表
   scheduleTasks: 'tasks.schedule', // 定时任务目录（/monitor/schedule）
 
   // ── overview ─────────────────────────────────────────────
@@ -101,4 +103,6 @@ export const TABLE_KEY_RENAMES: Record<string, (typeof TABLE_KEYS)[keyof typeof 
   // 表格编辑器移入「文档」菜单（/tools/spreadsheet → /docs/spreadsheet），key 随路由改名
   'tools.spreadsheet': TABLE_KEYS.spreadsheetList,
   'tools.spreadsheet.grid': TABLE_KEYS.spreadsheetGrid,
+  // 毒消息表并入更详细的 Stream PEL 明细（含设备名），key 随之改名
+  'tasks.monitor.top-pending': TABLE_KEYS.monitorStreamPending,
 }

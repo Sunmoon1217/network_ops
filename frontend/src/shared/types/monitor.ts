@@ -49,6 +49,46 @@ export interface QueueStatus {
 }
 
 // ---------------------------------------------------------------------------
+// 队列积压明细（/api/analysis/queue-backlog/，后端 analysis.monitor.queue.collect_backlog）
+// ---------------------------------------------------------------------------
+
+/** celery 队列一条排队消息的摘要（broker 消息 JSON + base64 body 解出的预览） */
+export interface BacklogMessageBrief {
+  task: string | null
+  id: string | null
+  /** args 预览（截断）；解不动时是原文截断 */
+  args: string | null
+  decode_error: boolean
+}
+
+/** Stream 条目点名（PEL 附空闲/重投次数） */
+export interface BacklogStreamEntry {
+  id: string
+  device_id: number | null
+  hostname: string | null
+  /** 距上次投递的空闲毫秒数（仅 PEL 明细有） */
+  idle_ms?: number
+  /** 已投递次数（仅 PEL 明细有，高 = 毒消息） */
+  deliveries?: number
+}
+
+/** 一轮积压明细的全貌（每个清单最多 limit 条，是抽样不是全量导出） */
+export interface BacklogStatus {
+  checked_at: number
+  redis_ok: boolean
+  error: string | null
+  limit: number
+  /** 各 celery 队列头部的排队消息 */
+  queues: Record<string, BacklogMessageBrief[]>
+  stream: {
+    /** 已投递未确认（毒消息在这里） */
+    pending: BacklogStreamEntry[]
+    /** 从未投递给消费者的积压 */
+    undelivered: BacklogStreamEntry[]
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 运行监控（/api/analysis/redis-status/ 与 /api/analysis/celery-status/，
 // 后端 analysis.monitor.redis / analysis.monitor.celery 采集）
 // ---------------------------------------------------------------------------
