@@ -287,10 +287,11 @@ class IntegrationConfig(models.Model):
         ("autotask", "Autotask"),
         ("dify", "Dify"),
         ("alarm_push", "告警推送"),
+        ("grafana", "Grafana"),
     )
 
     system = models.CharField(max_length=32, choices=SYSTEM_CHOICES, verbose_name="外部系统")
-    instance = models.CharField(max_length=32, default="default", verbose_name="实例", help_text="Zabbix / Autotask / Dify / 告警推送 固定 default；阿里云用 prod / test")
+    instance = models.CharField(max_length=32, default="default", verbose_name="实例", help_text="Zabbix / Autotask / Dify / 告警推送 / Grafana 固定 default；阿里云用 prod / test")
     base_url = models.URLField(max_length=255, blank=True, default="", verbose_name="基础地址")
     region = models.CharField(max_length=64, blank=True, default="", verbose_name="Region")
     endpoints = models.JSONField(default=dict, blank=True, verbose_name="产品 Endpoint", help_text='如 {"Ecs": "...", "Vpc": "...", "Slb": "...", "Sls": "...", "Asapi": "..."}')

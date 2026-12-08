@@ -147,3 +147,47 @@ export interface CeleryStatus {
   /** 最近完成任务（新的在前，最多 100 条） */
   completed: CeleryTaskInfo[]
 }
+
+// ---------------------------------------------------------------------------
+// 数据可视化（Grafana 面板嵌入；实例配置在 core.IntegrationConfig，标签页存用户偏好 KV）
+// ---------------------------------------------------------------------------
+
+/** Grafana 实例选项（/api/core/grafana/instances/，只含启用实例） */
+export interface GrafanaInstanceOption {
+  instance: string
+  /** 浏览器可达的基础地址（iframe 嵌入用它拼 d-solo 地址） */
+  base_url: string
+}
+
+/** Grafana dashboard 选项（/api/core/grafana/dashboards/） */
+export interface GrafanaDashboardOption {
+  uid: string
+  title: string
+}
+
+/** Grafana 面板选项（/api/core/grafana/panels/） */
+export interface GrafanaPanelOption {
+  id: number
+  title: string
+  type: string
+}
+
+/** 数据可视化页标签页内的单个 Grafana 图表 */
+export interface GrafanaBoardChart {
+  id: string
+  /** Grafana 实例名（core.IntegrationConfig.instance） */
+  instance: string
+  dashboardUid: string
+  panelId: string
+  /** 卡片宽度档位：full=整行 1/1，half=半行 1/2，third=三分之一行 1/3；缺省 half */
+  size?: 'full' | 'half' | 'third'
+  /** iframe 高度像素，缺省 300 */
+  height?: number
+}
+
+/** 数据可视化页的单个标签页配置（按用户存 /api/me/preferences/） */
+export interface GrafanaBoardTab {
+  id: string
+  title: string
+  charts: GrafanaBoardChart[]
+}
