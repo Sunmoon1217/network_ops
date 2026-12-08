@@ -224,9 +224,14 @@ const queueCards = computed(() => {
   const hb = s.heartbeat_age
   const hbColor = hb == null ? danger : stale !== undefined && hb > stale ? 'var(--el-color-warning)' : undefined
   const hbValue = hb == null ? '缺失' : hb > 90 ? `${Math.round(hb / 60)}分钟前` : `${Math.round(hb)}s 前`
+  // 每个声明的队列一张卡（后端按 CELERY_TASK_ROUTES 动态收集：celery / access_flow / fast…）
+  const queueCardsList = Object.entries(s.queues).map(([name, length]) => ({
+    label: `${name} 队列`,
+    value: length,
+    color: mark(length, t.max_queue),
+  }))
   return [
-    { label: 'celery 队列', value: s.queues['celery'] ?? 0, color: mark(s.queues['celery'] ?? 0, t.max_queue) },
-    { label: 'access_flow 队列', value: s.queues['access_flow'] ?? 0, color: mark(s.queues['access_flow'] ?? 0, t.max_queue) },
+    ...queueCardsList,
     { label: '执行中未确认', value: s.unacked, color: mark(s.unacked, t.max_unacked) },
     { label: 'Stream 积压', value: lag, color: mark(lag, t.max_stream_lag) },
     { label: '待确认(PEL)', value: s.stream?.pending ?? 0, color: mark(s.stream?.pending ?? 0, t.max_pending) },
