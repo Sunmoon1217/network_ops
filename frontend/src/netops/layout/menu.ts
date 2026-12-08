@@ -1,7 +1,7 @@
 import { h } from 'vue'
 import type { Component } from 'vue'
 import { ElIcon } from 'element-plus'
-import { DataAnalysis, Connection, Timer, Grid } from '@element-plus/icons-vue'
+import { DataAnalysis, Connection, Timer, Grid, TrendCharts } from '@element-plus/icons-vue'
 import type { MenuItem } from '@/types'
 import {
   IconOverview, IconDevices, IconDeviceList, IconBaseline, IconInterfaces,
@@ -114,6 +114,7 @@ export const menuOptions: MenuItem[] = [
     children: [
       { index: '/monitor/tasks', label: '任务列表', icon: renderIcon(Timer) },
       { index: '/monitor/status', label: '运行监控', icon: renderIcon(DataAnalysis) },
+      { index: '/monitor/board', label: '监控大盘', icon: renderIcon(TrendCharts) },
       { index: '/monitor/inspection', label: '巡检', icon: renderIcon(Timer) },
       { index: '/monitor/sls-query', label: 'SLS 日志查询' },
     ],

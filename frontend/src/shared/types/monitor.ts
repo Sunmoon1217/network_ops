@@ -147,3 +147,17 @@ export interface CeleryStatus {
   /** 最近完成任务（新的在前，最多 100 条） */
   completed: CeleryTaskInfo[]
 }
+
+// ---------------------------------------------------------------------------
+// 监控大盘（Grafana 面板嵌入，清单配置见 netops/views/monitor/boardPanels.ts）
+// ---------------------------------------------------------------------------
+
+/** 监控大盘的单个 Grafana 面板 */
+export interface GrafanaPanelConfig {
+  /** Grafana 面板 ID（dashboard JSON 里的 panel id） */
+  panelId: string
+  /** 面板卡片标题 */
+  title: string
+  /** iframe 高度像素，缺省 300 */
+  height?: number
+}

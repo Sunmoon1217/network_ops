@@ -128,6 +128,7 @@ const router = createRouter({
         { path: '', redirect: '/monitor/tasks' },
         { path: 'tasks', name: 'monitor-tasks', component: () => import('@netops/views/tasks/index.vue') },
         { path: 'status', name: 'monitor-status', component: () => import('@netops/views/tasks/monitor.vue') },
+        { path: 'board', name: 'monitor-board', component: () => import('@netops/views/monitor/board.vue'), meta: { title: '监控大盘' } },
         { path: 'inspection', name: 'monitor-inspection-overview', component: () => import('@netops/views/tools/inspection/InspectionOverview.vue') },
         { path: 'inspection/history', name: 'monitor-inspection-history', component: () => import('@netops/views/tools/inspection/InspectionHistory.vue') },
         { path: 'inspection/config', name: 'monitor-inspection-config', component: () => import('@netops/views/tools/inspection/InspectionConfig.vue') },
