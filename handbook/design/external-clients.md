@@ -67,13 +67,13 @@ grep 结果：只在 `apps/ingest/collectors/zabbix/__init__.py` 里 re-export�
 
 ### 设备侧连接是另一回事
 
-`apps/assets/models/network.py:193` 的 `DeviceConnection` 存的是**网络设备**的
-SSH / napalm / netmiko 连接（address / port / username / password / enable_password），
+`apps/assets/models/access.py` 的 `AssetAccess` 存的是**网络设备**的
+SSH / SNMP / IPMI 等接入（address / port / username / password / enable_password），
 它属于**被管设备**，不是**外部平台**。
 
 `layering.md` 里 egest 的待定项「是否复用 ingest 的采集通道（napalm / netmiko 连接管理）」
 问的正是这一块。**本方案管的是「平台 ↔ 外部系统」，不覆盖「平台 ↔ 被管设备」**——
-两者不要混。`DeviceConnection` 存明文密码的问题另议（见 §「待定项」）。
+两者不要混。`AssetAccess` 存明文密码的问题另议（见 §「待定项」）。
 
 ## 三条不可破的边界
 
@@ -81,7 +81,7 @@ SSH / napalm / netmiko 连接（address / port / username / password / enable_pa
 |---|---|---|
 | **依赖单向** | 域 → core。core **不 import 任何域模块**；注册由域在 `AppConfig.ready()` 里完成 | `core → ingest` 反向 = 循环导入 |
 | **循环亲和归 provider** | Zabbix 的 `_zapi_loop is loop` 检查留在 provider 里，core 不懂事件循环 | 每个 Celery 任务 `asyncio.run` 都是新 loop，实例绑死旧 loop 而炸 |
-| **密钥存储** | Dify 的 `credential_ref` 仍指向 env / `*_FILE`；Zabbix / 阿里云 / autotask 按 2026-11-30 需求改存 DB（`core.IntegrationConfig`） | 不要把设备侧 `DeviceConnection` 的明文密码一起混进来 |
+| **密钥存储** | Dify 的 `credential_ref` 仍指向 env / `*_FILE`；Zabbix / 阿里云 / autotask 按 2026-11-30 需求改存 DB（`core.IntegrationConfig`） | 不要把设备侧 `AssetAccess` 的明文密码一起混进来 |
 
 ### 边界一：注册范式
 
@@ -337,7 +337,7 @@ def register_providers():
 （`core.integrations`），不需要 import 任何上游域。`layering.md` 已定 **egest 不 import ingest**
 （2026-11-25）：两者方向相反，复用 napalm / netmiko 的连接管理必须上提到 core，而不是让
 下发路径反向依赖采集域。**外部平台连接归 core 的 integrations，被管设备连接仍归 assets 的
-`DeviceConnection`**。
+`AssetAccess`**。
 
 ## 待定项
 
@@ -345,7 +345,7 @@ def register_providers():
 |---|---|---|
 | 1 | `instance` 命名：固定枚举（`prod`/`test`/`default`）还是允许自定义名（如 `zabbix-生产机房`） | 后者对 T16 的「实例职责边界」更友好，但要求可读且唯一 |
 | 2 | 健康状态落 DB 还是 Redis | 本文倾向 DB（要记「上次成功时间」供对账） |
-| 3 | `DeviceConnection` 的明文密码要不要一并治 | 与本方案**边界不同**（被管设备 vs 外部平台），但同属「凭据存储」问题，可一起排期 |
+| 3 | `AssetAccess` 的明文密码要不要一并治 | 与本方案**边界不同**（被管设备 vs 外部平台），但同属「凭据存储」问题，可一起排期 |
 | 4 | MCP 工具能否直接用 core 的 client 实例 | `llmtools/registry.py` 现有硬规矩是「不 import core 业务模块」；`core.integrations` 是否算「业务模块」需明确，否则 MCP 工具只能走各域自带的 `zabbix_*` / `aliyun_*` 工具 |
 
 ## 附带发现（不在本方案范围）

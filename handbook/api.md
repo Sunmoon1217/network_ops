@@ -70,7 +70,7 @@ DRF `SimpleRouter`（`trailing_slash=True`）。资源列表：
 
 ```
 security-zones, datacenters, rooms, cabinets,
-vendors, device-models, devices, device-connections,
+vendors, device-models, devices,
 device-groups, device-group-members,
 topologies, subnet-usage-logs,
 tags, subnets, ip-addresses,

@@ -54,7 +54,8 @@ Ltm* 7 个、Gtm* 5 个、AddressBook、Service、Policy、NatRule、Route）**�
 | 组 | 模型 |
 |---|---|
 | DCIM | SecurityZone、DataCenter、Room、Cabinet |
-| 设备台账 | Vendor、DeviceModel、Device、DeviceConnection、DeviceGroup、DeviceGroupMember |
+| 设备台账 | Vendor、DeviceModel、Device、DeviceGroup、DeviceGroupMember |
+| 接入 | AssetAccess（管理地址 + 连接凭据，挂 ConfigurationItem） |
 | IPAM | Tag、Subnet、IPAddress、SubnetUsageLog |
 | CI 统一台账 | ConfigurationItem、PhysicalServer、VirtualMachine、DatabaseInstance、ApplicationService |
 | CI 关系与注册 | CIObjectLink、CIRelationship、CIType、CIRelationType、CIObjectType |

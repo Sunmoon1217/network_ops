@@ -173,6 +173,6 @@ def ready(self):
 
 ## 与「被管设备连接」的边界
 
-`assets.DeviceConnection` 存的是**网络设备**的 SSH / napalm / netmiko 连接（地址、账号、
+`assets.AssetAccess` 存的是**网络设备**的接入信息（SSH / SNMP / IPMI 等，地址、账号、
 enable 密码），属于「平台 ↔ 被管设备」；本模块管的是「平台 ↔ 外部平台」。两者不要混，
-`DeviceConnection` 的明文密码问题另议（见设计稿待定项 3）。
+`AssetAccess` 的明文密码问题另议（见设计稿待定项 3）。
