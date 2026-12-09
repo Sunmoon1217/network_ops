@@ -7,15 +7,6 @@ x-secrets: &db-secrets
   - db_user
   - db_password
 
-# app / worker 需要数据库凭据 + 阿里云 API 凭据
-x-app-secrets: &app-secrets
-  - db_user
-  - db_password
-  - prod_ak
-  - prod_sk
-  - test_ak
-  - test_sk
-
 # 四个应用进程共用 venv 镜像，代码由 code-init 铺进 code 卷（跨沙箱只传镜像）。
 x-app-base: &app-base
   image: ${VENV_IMAGE:-network-ops-venv:latest}
@@ -72,7 +63,7 @@ services:
       - envs/gunicorn.env
       - envs/db.env
       - envs/container.env
-    secrets: *app-secrets
+    secrets: *db-secrets
     volumes:
       - code:/app:ro
       - repo:/configs
@@ -98,7 +89,7 @@ services:
       - envs/common.env
       - envs/db.env
       - envs/container.env
-    secrets: *app-secrets
+    secrets: *db-secrets
     volumes_from:
       - app:ro
     depends_on:
@@ -122,7 +113,7 @@ services:
       - envs/common.env
       - envs/db.env
       - envs/container.env
-    secrets: *app-secrets
+    secrets: *db-secrets
     volumes_from:
       - app:ro
     depends_on:
@@ -161,7 +152,7 @@ services:
       - envs/common.env
       - envs/db.env
       - envs/container.env
-    secrets: *app-secrets
+    secrets: *db-secrets
     volumes_from:
       - app:ro
     depends_on:
@@ -238,11 +229,3 @@ secrets:
     file: ${DB_USER_SECRET_FILE:-./envs/secrets/db_user}
   db_password:
     file: ${DB_PASSWORD_SECRET_FILE:-./envs/secrets/db_password}
-  prod_ak:
-    file: ${ALIYUN_PROD_ACCESS_KEY_ID_SECRET_FILE:-./envs/secrets/prod_ak}
-  prod_sk:
-    file: ${ALIYUN_PROD_ACCESS_KEY_SECRET_SECRET_FILE:-./envs/secrets/prod_sk}
-  test_ak:
-    file: ${ALIYUN_TEST_ACCESS_KEY_ID_SECRET_FILE:-./envs/secrets/test_ak}
-  test_sk:
-    file: ${ALIYUN_TEST_ACCESS_KEY_SECRET_SECRET_FILE:-./envs/secrets/test_sk}

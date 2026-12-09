@@ -201,18 +201,18 @@ def test_db_credentials_come_from_secrets_not_plaintext_env():
     assert "DB_USER_FILE=" not in container_env
     assert "DB_PASSWORD_FILE=" not in container_env
 
-    # compose 声明了这两个 secret，并挂给全部需要数据库的服务：
-    # consumer 只拿数据库凭据（*db-secrets），app / worker / worker-fast / beat 拿 *app-secrets
-    # （数据库凭据 + 阿里云 API 凭据的超集）——新增服务时跟着加；
+    # compose 只声明数据库 secret，挂给全部需要数据库的服务（新增服务时跟着加）；
     # db 本身由 extends 引入，凭据在 compose.db.yml 的模板里显式列出（锚点不能跨文件）
     assert "file: ${DB_USER_SECRET_FILE:-./envs/secrets/db_user}" in compose
     assert "file: ${DB_PASSWORD_SECRET_FILE:-./envs/secrets/db_password}" in compose
-    assert compose.count("secrets: *db-secrets") == 1
-    assert compose.count("secrets: *app-secrets") == 4
-    # 两个锚点都必须包含数据库凭据（app-secrets 是超集，漏掉就是凭据缺失）
-    for anchor in ("x-secrets: &db-secrets", "x-app-secrets: &app-secrets"):
-        block = compose.split(anchor)[1].split("\n\n")[0]
-        assert "- db_user" in block and "- db_password" in block, anchor
+    assert compose.count("secrets: *db-secrets") == 5
+    anchor_block = compose.split("x-secrets: &db-secrets")[1].split("\n\n")[0]
+    assert "- db_user" in anchor_block and "- db_password" in anchor_block
+    # 阿里云 AK/SK 已改由数据库维护：compose 与 env 文件里都不再有相关变量
+    for name in ("prod_ak", "prod_sk", "test_ak", "test_sk"):
+        assert name not in compose
+    assert "ALIYUN_" not in _env_file("container.env")
+    assert "ALIYUN_" not in _env_file("host.env")
 
     # 两个数据库模板都要拿到凭据：PG 用 user+password，MySQL 的用户名走环境变量、只挂 password
     db_templates = COMPOSE_DB_FILE.read_text(encoding="utf-8")

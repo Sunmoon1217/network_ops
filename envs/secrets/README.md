@@ -12,22 +12,9 @@
 
 **两个数据库后端共用这两个文件**（PG 与 MySQL 的凭据是同一个人工轮换的两项，不按后端分叉）。
 
-阿里云 API 凭据（生产/测试两套）：
+阿里云 AK/SK 已改由数据库维护（后台「外部连接配置」的凭证子表），不再走 secrets 或环境变量。
 
-| 文件 | 容器内路径 | 谁读 |
-|------|-----------|------|
-| `prod_ak` | `/run/secrets/prod_ak` | app / worker（`settings/base.py` 的 `_env_or_file()`） |
-| `prod_sk` | `/run/secrets/prod_sk` | 同上 |
-| `test_ak` | `/run/secrets/test_ak` | 同上 |
-| `test_sk` | `/run/secrets/test_sk` | 同上 |
-
-> 阿里云 AK/Secret **不是随机生成的**：`generate.sh` 从**环境变量或根 `.env`** 读取
-> `ALIYUN_{PROD,TEST}_ACCESS_KEY_{ID,SECRET}` 后写入这四个文件；读不到就建空文件（compose 要求
-> 文件存在），填好凭据后 `generate.sh --force` 重写即可。
-> 宿主机直跑 Django 时默认走同名环境变量（export 即可）；也可取消 `envs/host.env` 里对应
-> `*_FILE` 注释行，与容器共用同一份密钥文件。
-
-这两个文件**不入库**（`.gitignore` 排除）、不进构建上下文（`.dockerignore` 排除）。
+这些文件**不入库**（`.gitignore` 排除）、不进构建上下文（`.dockerignore` 排除）。
 
 ## 生成
 
