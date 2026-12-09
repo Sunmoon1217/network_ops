@@ -96,7 +96,6 @@ services:
     entrypoint: ["/app/entrypoint/worker.sh"]
     env_file:
       - envs/common.env
-      - envs/celery.env
       - envs/db.env
       - envs/container.env
     secrets: *app-secrets
@@ -121,7 +120,6 @@ services:
       CELERY_NODENAME: worker-fast
     env_file:
       - envs/common.env
-      - envs/celery.env
       - envs/db.env
       - envs/container.env
     secrets: *app-secrets
@@ -161,7 +159,6 @@ services:
     entrypoint: ["/app/entrypoint/beat.sh"]
     env_file:
       - envs/common.env
-      - envs/celery.env
       - envs/db.env
       - envs/container.env
     secrets: *app-secrets

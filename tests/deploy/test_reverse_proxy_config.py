@@ -134,19 +134,20 @@ def test_app_and_worker_share_the_django_runtime_env_file():
 
 
 def test_each_service_only_gets_its_own_env_file():
-    """按层拆分的 env_file 不许串味：gunicorn 的旋钮不该进 worker，celery 的不该进 app。"""
+    """gunicorn 的旋钮只进 app；celery 旋钮在共享层 common.env，不再有独立文件。"""
     compose = COMPOSE_FILE.read_text(encoding="utf-8")
 
     assert _env_file("gunicorn.env").count("GUNICORN_WORKERS=") == 1
-    assert _env_file("celery.env").count("CELERY_LOGLEVEL=") == 1
+    assert _env_file("common.env").count("CELERY_LOGLEVEL=") == 1
+    # celery.env 已并入 common.env：模板删除、compose 也不再引用（本地残留实例会被忽略）
+    assert not (settings.BASE_DIR / "envs" / "example" / "celery.env").exists()
+    assert "- envs/celery.env" not in compose
 
     app_block = compose.split("  worker:")[0]
     # worker 块切到下一个服务为止：后面还有 consumer（访问流单写者消费者），
     # 跨着切会让「串味」断言被别的服务满足（假绿）
     worker_block = compose.split("  worker:")[1].split("  consumer:")[0]
     assert "- envs/gunicorn.env" in app_block
-    assert "- envs/celery.env" not in app_block
-    assert "- envs/celery.env" in worker_block
     assert "- envs/gunicorn.env" not in worker_block
     # 两个服务共用 common.env（Django 运行时）与 container.env（容器差异层，排最后）
     assert "- envs/common.env" in app_block
@@ -156,7 +157,7 @@ def test_each_service_only_gets_its_own_env_file():
     # 四个应用进程都加载 db.env（数据库连接只在那一份里维护）
     assert "- envs/db.env" in app_block
     assert "- envs/db.env" in worker_block
-    # db 由 extends 引入，只读 db.env；gunicorn / celery 的服务级旋钮不许串进去
+    # db 由 extends 引入，只读 db.env；gunicorn 的服务级旋钮不许串进去
     db_templates = COMPOSE_DB_FILE.read_text(encoding="utf-8")
     assert db_templates.count("- envs/db.env") == 2
     for service_key in ("  postgresql:", "  mysql:"):
@@ -164,7 +165,6 @@ def test_each_service_only_gets_its_own_env_file():
         assert "- envs/common.env" in db_block, service_key
         assert "- envs/db.env" in db_block, service_key
         assert "- envs/gunicorn.env" not in db_block, service_key
-        assert "- envs/celery.env" not in db_block, service_key
 
 
 def test_db_deployment_independent_vars_live_once_in_common_env():

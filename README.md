@@ -133,7 +133,7 @@ uv run pytest tests/mcp/                          # 工具测试：mcp.Client �
 
 ```bash
 cp .env.example .env            # 按需改宿主端口 / 镜像
-cp envs/example/*.env envs/     # 配置实例（common / container / host / db / gunicorn / celery）
+cp envs/example/*.env envs/     # 配置实例（common / container / host / db / gunicorn）
 bash envs/secrets/generate.sh   # 生成数据库凭据（默认沿用旧值）
 mkdir -p data                   # data 是唯一的 bind 挂载点
 docker compose up -d --build    # 构建顺序见 entrypoint/README.md
