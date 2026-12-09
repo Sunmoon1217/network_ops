@@ -61,7 +61,7 @@ def test_start_task_dispatches_collection_stage(eager_celery):
 
     首个阶段由 ``core.tasktypes`` 按 task_type 反查得到，core 不认识 ``collection``。
     """
-    device = _switch("_t_wf_fail")  # 没有可用连接 → 采集阶段必然失败
+    device = _switch("_t_wf_fail")  # 没有可用接入信息 → 采集阶段必然失败
 
     from core.tasks import create_task
 
@@ -71,7 +71,7 @@ def test_start_task_dispatches_collection_stage(eager_celery):
     assert task.started_at is not None
     assert task.celery_task_id, "投递后要记下 celery 任务 id，方便排错与取消"
     assert task.status == "failed"
-    assert "无可用连接" in task.error_message
+    assert "无可用接入信息" in task.error_message
     assert task.completed_at is not None
     assert task.stages.count() == 1, "失败之后不该继续推进阶段"
 

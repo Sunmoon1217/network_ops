@@ -11,7 +11,8 @@ import pytest
 from mcp import Client
 
 import llmtools  # noqa: F401 — 包初始化即接线：工具挂到 llmtools.mcpserver 上
-from assets.models import Device, DeviceModel, Vendor
+from assets.models import AssetAccess, Device, DeviceModel, Vendor
+from assets.services.access import ensure_ci_for_device
 from llmtools import mcpserver as netops_mcp
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -39,13 +40,18 @@ def _make_device(hostname: str, device_type: str = "switch", **kwargs) -> Device
     return Device.objects.create(hostname=hostname, device_type=device_type, **kwargs)
 
 
+def _set_mgmt(device: Device, address: str) -> Device:
+    AssetAccess.objects.create(ci=ensure_ci_for_device(device), access_type="ssh", purpose="default", address=address)
+    return device
+
+
 def test_query_and_filters_order_projection_and_offset():
     """多跳过滤 + AND + 倒序 + 投影 + offset 一起生效。"""
     vendor = Vendor.objects.create(name="Huawei")
     model = DeviceModel.objects.create(name="CE6865", vendor=vendor)
-    _make_device("NET-HW01", "switch", device_model=model, ip_address="10.0.0.11")
-    _make_device("NET-HW02", "switch", device_model=model, ip_address="10.0.0.12")
-    _make_device("NET-FW01", "firewall", ip_address="10.0.0.21")
+    _set_mgmt(_make_device("NET-HW01", "switch", device_model=model), "10.0.0.11")
+    _set_mgmt(_make_device("NET-HW02", "switch", device_model=model), "10.0.0.12")
+    _set_mgmt(_make_device("NET-FW01", "firewall"), "10.0.0.21")
 
     data = _data(
         _call_tool(
@@ -58,7 +64,7 @@ def test_query_and_filters_order_projection_and_offset():
                         {"field": "device_model__vendor__name", "op": "iexact", "value": "huawei"},
                     ],
                     "order_by": [{"field": "hostname", "direction": "desc"}],
-                    "fields": ["hostname", "ip_address"],
+                    "fields": ["hostname", "management_address"],
                     "limit": 1,
                     "offset": 1,
                 }
@@ -70,7 +76,7 @@ def test_query_and_filters_order_projection_and_offset():
     assert data["returned"] == 1
     # offset=1 + 1 条刚好取完，不算截断
     assert data["truncated"] is False
-    assert data["rows"] == [{"hostname": "NET-HW01", "ip_address": "10.0.0.11"}]
+    assert data["rows"] == [{"hostname": "NET-HW01", "management_address": "10.0.0.11"}]
     assert data["plan"]["logic"] == "and"
 
 

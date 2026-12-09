@@ -19,7 +19,8 @@ import pytest
 from mcp import Client
 
 import llmtools  # noqa: F401 — 包初始化即接线：工具挂到 llmtools.mcpserver 上
-from assets.models import Device, DeviceGroup, DeviceGroupMember, DeviceModel, IPAddress, Vendor
+from assets.models import AssetAccess, Device, DeviceGroup, DeviceGroupMember, DeviceModel, IPAddress, Vendor
+from assets.services.access import ensure_ci_for_device
 from configs.models import ArpMac, Interface, Vlan
 from llmtools import mcpserver as netops_mcp
 
@@ -49,12 +50,17 @@ def _make_device(hostname: str, device_type: str = "switch", **kwargs) -> Device
     return Device.objects.create(hostname=hostname, device_type=device_type, **kwargs)
 
 
+def _set_mgmt(device: Device, address: str) -> Device:
+    AssetAccess.objects.create(ci=ensure_ci_for_device(device), access_type="ssh", purpose="default", address=address)
+    return device
+
+
 # find
 
 
 def test_find_returns_candidates_across_types():
     """同一个串命中两类实体时，两类都要返回——判断权交给调用方。"""
-    _make_device("NET-FW01", "firewall", ip_address="10.0.1.5")
+    _set_mgmt(_make_device("NET-FW01", "firewall"), "10.0.1.5")
     IPAddress.objects.create(ip_address="10.0.1.5", status="used", description="防火墙管理口")
 
     data = _data(_call_tool("find", {"q": "10.0.1.5"}))
@@ -69,7 +75,7 @@ def test_find_returns_candidates_across_types():
 
 def test_find_normalizes_mac_separators():
     """ARP 表存原始串，三种分隔符写法都要能命中。"""
-    device = _make_device("NET-SW01", "switch", ip_address="10.0.0.2")
+    device = _set_mgmt(_make_device("NET-SW01", "switch"), "10.0.0.2")
     ArpMac.objects.create(device=device, ip_address="10.0.0.99", mac_address="aa:bb:cc:dd:ee:ff")
 
     for text in ("AA-BB-CC-DD-EE-FF", "aabbccddeeff", "aabb.ccdd.eeff"):
@@ -195,7 +201,7 @@ def test_get_record_missing_and_bad_include():
 
 
 def test_bundle_returns_profile_and_default_sections():
-    device = _make_device("NET-FW01", "firewall", ip_address="10.0.1.5")
+    device = _set_mgmt(_make_device("NET-FW01", "firewall"), "10.0.1.5")
     Interface.objects.create(device=device, interface="Gi1/0/1", mode="access")
     ArpMac.objects.create(device=device, ip_address="10.0.1.9", mac_address="aa:bb:cc:dd:ee:01")
     IPAddress.objects.create(ip_address="10.0.1.5", status="used", device=device)

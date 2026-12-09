@@ -7,7 +7,8 @@
 import pytest
 from rest_framework.test import APIClient
 
-from assets.models import Device, DeviceConnection, DeviceModel, Vendor
+from assets.models import AssetAccess, Device, DeviceModel, Vendor
+from assets.services.access import ensure_ci_for_device
 from core.models import Stage, Task, User
 
 TASKS_URL = "/api/core/tasks/"
@@ -63,7 +64,7 @@ def test_create_task_dispatches_collection_stage(client, device, eager_celery):
     由阶段 handler 推进到 ``running`` 并写开始时间（真实链路的最终状态要看详情接口）。
     投递是否真的发生，用数据库里的阶段数验证。
     """
-    DeviceConnection.objects.create(device=device, enabled=True, address="10.0.0.1")
+    AssetAccess.objects.create(ci=ensure_ci_for_device(device), access_type="ssh", purpose="default", address="10.0.0.1")
 
     resp = client.post(TASKS_URL, {"device": device.pk, "task_type": "collect_config"}, format="json")
 
