@@ -122,7 +122,7 @@ docker compose exec app python scripts/purge_configs.py --all --purge-repo --yes
 
 **gunicorn 可调参数在 `envs/gunicorn.env`**（app 用
 `env_file: [envs/common.env, envs/gunicorn.env, envs/db.env, envs/container.env]`；worker 只有
-`common.env` + `celery.env` + `container.env`，**拿不到**这些旋钮）：`GUNICORN_WORKERS` /
+`common.env` + `db.env` + `container.env`，**拿不到**这些旋钮）：`GUNICORN_WORKERS` /
 `GUNICORN_TIMEOUT` / `GUNICORN_GRACEFUL_TIMEOUT` / `GUNICORN_KEEP_ALIVE` /
 `GUNICORN_MAX_REQUESTS` / `GUNICORN_MAX_REQUESTS_JITTER` / `GUNICORN_LOG_LEVEL`（空值/未设置
 取默认，写 `0` 就是 0）；**默认值只在 entrypoint 写一份**。改 env 文件后
@@ -132,8 +132,9 @@ venv / code 镜像并重跑 `code-init`**（技能 `docker-compose-behavior` 第
 `--bind` 与 `--worker-class` **写死、不做成变量**：`--bind` 与 nginx 的 upstream 耦合
 （改地址必须同步 nginx），gunicorn 默认 `127.0.0.1:8000` 一旦漏掉就是 502，且它是 **append**
 语义（追加只会多一个监听）。给变量等于给一个必然配错的旋钮。
-celery 侧暴露 `CELERY_LOGLEVEL` 与 `CELERY_MAX_TASKS_PER_CHILD`（子进程处理 N 个任务后
-重建，默认 50，用于回收不归还的 RSS）；`--concurrency` 刻意不暴露（同设备并发会写坏数据，
+celery 侧暴露 `CELERY_LOGLEVEL` 与 `CELERY_MAX_TASKS_PER_CHILD`（写在共享层
+`envs/common.env`，worker / worker-fast / beat 与宿主直跑共用；子进程处理 N 个任务后重建，
+默认 50，用于回收不归还的 RSS）；`--concurrency` 刻意不暴露（同设备并发会写坏数据，
 见 [`ingest.md`](ingest.md)「并发」）。
 
 ### 队列与 worker 拆分（celery / access_flow / fast）

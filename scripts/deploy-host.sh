@@ -12,9 +12,20 @@ RUN_DIR="$PROJECT_DIR/data/run"
 LOG_DIR="$PROJECT_DIR/data/logs"
 mkdir -p "$RUN_DIR" "$LOG_DIR"
 
-# 运行时旋钮：与容器共用 envs/gunicorn.env、envs/celery.env，缺省用内置默认值
+# 运行时旋钮：gunicorn 在 envs/gunicorn.env，celery 在共享层 envs/common.env。
+# 只取 CELERY_*，且不覆盖已导出的同名变量（进程环境优先，与 load_dotenv(override=False) 一致）。
 [ -f envs/gunicorn.env ] && source envs/gunicorn.env
-[ -f envs/celery.env ] && source envs/celery.env
+if [ -f envs/common.env ]; then
+    while IFS='=' read -r key value; do
+        case "$key" in
+            CELERY_*)
+                if [ -z "${!key+x}" ]; then
+                    export "$key=$value"
+                fi
+                ;;
+        esac
+    done < envs/common.env
+fi
 
 GUNICORN_BIND="${GUNICORN_BIND:-0.0.0.0:8000}"
 GUNICORN_WORKERS="${GUNICORN_WORKERS:-1}"

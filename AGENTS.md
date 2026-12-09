@@ -46,7 +46,7 @@ network_ops/
 ├── frontend/        # Vue 3 + TS + Vite 双入口；src/{shared,netops,dashboard} 三层，dist/ 由 nginx 直出
 ├── nginx/           # 反向代理（静态直出 + API/MCP 代理 + 启动时 resolver 推导）
 ├── entrypoint/      # 容器入口脚本（code_init / app / worker / consumer / beat）+ README（容器化构建手册）
-├── envs/            # common.env 共享 + container/host 差异 + gunicorn/celery.env + secrets/（凭据，不入库）
+├── envs/            # common.env 共享 + container/host 差异 + gunicorn.env + secrets/（凭据，不入库）
 ├── conf/            # 平台自身结构化配置（links.json），入库；运行时只读挂 /etc/netops/conf（与 data/configs 设备配置区分）
 ├── handbook/        # 设计说明（索引 handbook/README.md）；不入镜像
 ├── scripts/         # deploy-host.sh + switch-branch / setup-git-hooks
@@ -114,7 +114,7 @@ cd frontend && pnpm install
 
 数据库 **PostgreSQL**，配置走环境变量（全表见 [`handbook/settings.md`](handbook/settings.md)）。
 配置三处：根 `.env` 只给 compose 插值；`envs/*.env` 是容器与宿主**共用的一套**（`common` 共享 +
-`container`/`host` 差异 + `gunicorn`/`celery` 旋钮）；`envs/secrets/*` 凭据只读挂载（见 `envs/README.md`）。
+`container`/`host` 差异 + `gunicorn` 旋钮，celery 旋钮在 `common`）；`envs/secrets/*` 凭据只读挂载（见 `envs/README.md`）。
 宿主直跑时 `base.py` 自己 `load_dotenv(envs/common.env)`，非 container 再叠 `envs/host.env`
 （`override=False`，真实进程环境变量永远优先；`NETOPS_SKIP_DOTENV=1` 全跳过）。
 凭据链 `*_FILE > 同名环境变量 > 默认值`，容器里 `*_FILE` 指向 `/run/secrets/*`。
