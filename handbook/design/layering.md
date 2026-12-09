@@ -195,7 +195,7 @@ Git 配置仓库（`repo.py`：写侧在 ingest、读侧在 ingest/api、`script
 
 外部连接实例（Zabbix / 阿里云 / Dify 等 client）的归属见
 [`external-clients.md`](external-clients.md)。它与被管设备的连接
-（`assets.DeviceConnection`，SSH / napalm / netmiko）**是两回事**：
+（`assets.AssetAccess`，SSH / SNMP / IPMI 等）**是两回事**：
 前者是「平台 ↔ 外部平台」，后者是「平台 ↔ 被管设备」，不要混。
 
 **阿里云通道**（`core/integrations/aliyun/`，2026-11-25 自 `apps/cloud` 迁入）是这条规则的
@@ -206,7 +206,7 @@ Git 配置仓库（`repo.py`：写侧在 ingest、读侧在 ingest/api、`script
 ### assets —— 基础资产信息与 CI 统一台账
 
 **装什么**：DCIM（SecurityZone / DataCenter / Room / Cabinet）、设备台账
-（Vendor / DeviceModel / Device / DeviceConnection / DeviceGroup*）、IPAM
+（Vendor / DeviceModel / Device / AssetAccess / DeviceGroup*）、IPAM
 （Tag / Subnet / IPAddress / SubnetUsageLog）、CI 统一台账（`ConfigurationItem` +
 4 类 `_CIExtension` + `CIObjectLink` + `CIRelationship`）、软资产扩展表
 （`DomainAsset` / `LoadBalancerService`）、云资源缓存（`AliyunVPC` / `AliyunVSwitch` /

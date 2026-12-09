@@ -7,7 +7,8 @@
 import re
 from pathlib import Path
 
-from assets.models import Cabinet, DataCenter, Device, DeviceConnection, DeviceGroup, DeviceGroupMember, DeviceModel, Room, SecurityZone, Vendor
+from assets.models import AssetAccess, Cabinet, DataCenter, Device, DeviceGroup, DeviceGroupMember, DeviceModel, Room, SecurityZone, Vendor
+from assets.services.access import ensure_ci_for_device
 from configs.models import DeviceConfig
 from core.repo import save_config
 
@@ -162,7 +163,6 @@ def _import_devices(ws):
 
         device_defaults = {
             "device_type": device_type,
-            "ip_address": ip_address,
             "device_model": device_model,
             "idc": dc,
             "cabinet": cabinet,
@@ -183,22 +183,38 @@ def _import_devices(ws):
         account_type = str(row[12] or "").strip()
         username = str(row[13] or "").strip()
         password = str(row[14] or "").strip()
-        if username and password:
-            conn_config = _get_connection_config(vendor_name, device_type)
-            conn_defaults = {
-                "connection_type": conn_config["connection_type"],
-                "driver": conn_config["driver"],
-                "account_type": account_type or "admin",
-                "username": username,
-                "password": password,
-                "enable_password": str(row[15] or "").strip(),
-                "port": int(row[16] or 22) if row[16] else 22,
-                "timeout": int(row[17] or 30) if row[17] else 30,
-            }
-            try:
-                DeviceConnection.objects.update_or_create(device=device, account_type=account_type or "admin", defaults=conn_defaults)
-            except Exception as e:
-                errors.append(f"行 {row_idx} 连接: {e}")
+        try:
+            ci = ensure_ci_for_device(device)
+            if ip_address:
+                # 管理地址统一落在 SSH/默认 接入行；账号另建一行（admin / operator / readonly）
+                AssetAccess.objects.update_or_create(
+                    ci=ci,
+                    access_type="ssh",
+                    purpose="default",
+                    defaults={"address": ip_address, "auth_type": "none", "port": 22, "enabled": True},
+                )
+            if username and password:
+                conn_config = _get_connection_config(vendor_name, device_type)
+                AssetAccess.objects.update_or_create(
+                    ci=ci,
+                    access_type="ssh",
+                    purpose=account_type or "admin",
+                    defaults={
+                        "address": ip_address or None,
+                        "driver": conn_config["driver"],
+                        "auth_type": "password",
+                        "username": username,
+                        "password": password,
+                        "enable_password": str(row[15] or "").strip(),
+                        "port": int(row[16] or 22) if row[16] else 22,
+                        "timeout": int(row[17] or 30) if row[17] else 30,
+                        # 连接库（netmiko / napalm）不是敏感参数，留在 options 里不丢
+                        "options": {"connection_type": conn_config["connection_type"]},
+                        "enabled": True,
+                    },
+                )
+        except Exception as e:
+            errors.append(f"行 {row_idx} 接入信息: {e}")
 
     return {"created": created, "updated": updated, "errors": errors}
 

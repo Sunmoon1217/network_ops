@@ -6,6 +6,7 @@
 from rest_framework import serializers
 
 from assets import models
+from assets.services.access import primary_address
 
 from .base import DeviceRelatedSerializer, ParentClass, model
 
@@ -85,13 +86,17 @@ class DeviceSerializer(ParentClass):
 
     device_type_display = serializers.SerializerMethodField()
 
+    #: 管理地址来自 ``AssetAccess``，不落 Device 表；列表查询用标注避免 N+1
+    management_address = serializers.SerializerMethodField()
+
     def get_device_type_display(self, obj):
         return obj.get_device_type_display() or ""
 
-
-@model(model=models.DeviceConnection)
-class DeviceConnectionSerializer(ParentClass):
-    device_name = serializers.CharField(source="device.hostname", read_only=True, default="")
+    def get_management_address(self, obj) -> str:
+        annotated = getattr(obj, "management_address", None)
+        if annotated is not None:
+            return annotated
+        return primary_address(obj)
 
 
 @model(model=models.Tag)

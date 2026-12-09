@@ -13,7 +13,6 @@ router.register(r"cabinets", views.CabinetViewSet, basename="cabinet")
 router.register(r"vendors", views.VendorViewSet, basename="vendor")
 router.register(r"device-models", views.DeviceModelViewSet, basename="device-model")
 router.register(r"devices", views.DeviceViewSet, basename="device")
-router.register(r"device-connections", views.DeviceConnectionViewSet, basename="device-connection")
 router.register(r"device-groups", views.DeviceGroupViewSet, basename="device-group")
 router.register(r"device-group-members", views.DeviceGroupMemberViewSet, basename="device-group-member")
 

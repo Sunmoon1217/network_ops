@@ -319,8 +319,8 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   资产表，两者与 `DeviceConfig` 无外键，手工清必漏；`--purge-repo` 只删当前环境的仓库。
 - **导入服务器负责人**：`manage.py import_server_owners --file x.xlsx`（sheet `servers`，**按列名
   取**、缺列直接报错；`ip` 是唯一键；只覆盖 hostname / owner，不动 `status`；有非法行整批不导入）。
-- `Topology` 是单模型（图数据存 `graph_data` JSON）；`Device` 没有 `address` 字段（在
-  `DeviceConnection`）。
+- `Topology` 是单模型（图数据存 `graph_data` JSON）；`Device` 不再存地址，管理地址与连接凭据
+  统一在 `AssetAccess`（一台 CI 一种接入方式一条，堆叠备机共用主设备的管理地址）。
 - **大屏供数读写分离**：采集在 `ingest`（`collect_dashboard`）、写库只在 `analysis.write_dashboard`
   一个事务里 upsert；**链路带宽不走库**（`conf/links.json` → Redis），`GET /api/dashboard/?group=linechart`
   直读缓存。这是全项目**唯一**用 `{status, message, result}` 包装的接口（旧大屏拦截器只取

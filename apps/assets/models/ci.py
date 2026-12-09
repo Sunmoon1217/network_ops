@@ -115,7 +115,6 @@ class PhysicalServer(_CIExtension):
     EXPECTED_CI_TYPE = CIType.PHYSICAL_SERVER
 
     hostname = models.CharField(max_length=255, blank=True, default="", verbose_name="主机名")
-    mgmt_ip = models.GenericIPAddressField(blank=True, null=True, verbose_name="管理 IP")
     cpu_cores = models.PositiveIntegerField(null=True, blank=True, verbose_name="CPU 核数")
     memory_gb = models.PositiveIntegerField(null=True, blank=True, verbose_name="内存(GB)")
     os = models.CharField(max_length=100, blank=True, default="", verbose_name="操作系统")
@@ -132,7 +131,6 @@ class VirtualMachine(_CIExtension):
     EXPECTED_CI_TYPE = CIType.VIRTUAL_MACHINE
 
     hostname = models.CharField(max_length=255, blank=True, default="", verbose_name="主机名")
-    mgmt_ip = models.GenericIPAddressField(blank=True, null=True, verbose_name="管理 IP")
     vcpu = models.PositiveIntegerField(null=True, blank=True, verbose_name="vCPU")
     memory_gb = models.PositiveIntegerField(null=True, blank=True, verbose_name="内存(GB)")
     os = models.CharField(max_length=100, blank=True, default="", verbose_name="操作系统")

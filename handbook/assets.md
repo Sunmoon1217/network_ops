@@ -3,9 +3,9 @@
 ## 模型
 
 模型用 `apps/assets/models/` 包，`__init__.py` **只做 re-export、不写模型定义**，并用
-`__all__` 显式列出 51 个公开名字（与 `analysis/models/` 同一套做法，不用 `noqa: F401`）：
+`__all__` 显式列出全部公开名字（与 `analysis/models/` 同一套做法，不用 `noqa: F401`）：
 历史网络域模型集中在 `network.py`（原单文件 `models.py` 的内容一字未改，35 处跨类直接引用
-都还在同一模块，无循环 import），统一配置项体系（T1）在 `ci.py`。`from assets.models import X`
+都还在同一模块，无循环 import），统一配置项体系（T1）在 `ci.py`，接入信息在 `access.py`。`from assets.models import X`
 与 `app_label` 不变，历史迁移照样对得上。
 **不能同时留 `models.py` 与 `models/`**（包优先，单文件被静默忽略）。配置解析产物都继承
 `ConfigBase`，`purge_configs` 用 `ConfigBase.__subclasses__()` 运行时枚举它们（当前 24 个子类，
@@ -20,7 +20,8 @@
 | 领域 | 模型 |
 |------|------|
 | DCIM | SecurityZone, DataCenter, Room, Cabinet |
-| 设备 | Vendor, DeviceModel, Device, DeviceConnection, DeviceConfig, DeviceAccount, DeviceGroup, DeviceGroupMember |
+| 设备 | Vendor, DeviceModel, Device, DeviceConfig, DeviceAccount, DeviceGroup, DeviceGroupMember |
+| 接入 | AssetAccess（管理地址 + 连接凭据，挂 `ConfigurationItem`） |
 | 配置基类 | `ConfigBase`（已迁 `configs`；被 Vrf / Interface / LTM / GTM / 防火墙等模型继承） |
 | 网络 | Vlan（已迁 `configs`）, Vrf, Interface, SnmpConfig, NtpConfig, SyslogConfig |
 | 负载均衡 LTM | LtmVirtualServer, LtmPool, LtmPoolMember, LtmProfile, LtmIRule, LtmSNAT, LtmPersist |
@@ -31,7 +32,25 @@
 | 人工维护 | ServerOwner（服务器 IP ↔ 负责人；不从设备配置提取，故不进 `ConfigBase`） |
 
 两条容易踩的：`Topology` 是单模型，图数据存 `graph_data` JSON，没有独立的节点/边表；
-`Device` 没有 `address` 字段，地址在 `DeviceConnection` 里。
+`Device` 不再存地址，管理地址与凭据统一在 `AssetAccess`（见下文「资产接入信息」）。
+
+### 资产接入信息（AssetAccess）
+
+一条 `(ci, access_type, purpose)` 唯一，挂 `ConfigurationItem`，只允许
+`device` / `physical_server` / `virtual_machine` 三类（`save()` 校验）。接入方式
+`ssh/snmp/ipmi/netconf/http/telnet/winrm`，用途 `default/admin/operator/readonly`；
+端口填 0 时按方式取默认值（ssh 22 / snmp 161 / ipmi 623 / netconf 830 / http 443 /
+telnet 23 / winrm 5985）。
+
+- **管理地址优先带外**是录入规则，不是字段：虚拟机没有带外，自然用带内地址；
+  当前没有消费方，所以不落 `network_plane`。
+- **堆叠组只有主设备（配置属主）持有接入信息**，备机共用主设备的管理地址；
+  采集侧先 `resolve_config_owner` 再取属主的 SSH 行。
+- **凭据只从 `assets.services.access` 读**：`get_access` / `get_enabled_access` /
+  `primary_address` / `bulk_primary_addresses` / `with_management_address` /
+  `to_connector_kwargs`。HTTP 不提供任何凭据接口（只有 admin）。
+- 纯文本存储与 `core.IntegrationCredential` 一致，本轮不做加密；`options` 只放非敏感协议参数。
+- Console 不是接入方式：反向串口 Console 交换机是独立的一对多关系，后续单独建表。
 
 `ConfigBase` 化的代价与 `LtmPoolMember` 的 `pool_name` 取舍见 [`ingest.md`](ingest.md)。
 

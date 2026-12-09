@@ -117,7 +117,7 @@ onMounted(() => {
         <h4>设备信息</h4>
         <template v-if="hoverDevice">
           <p>名称：{{ hoverDevice.hostname }}</p>
-          <p>IP：{{ hoverDevice.ip_address || '未分配' }}</p>
+          <p>IP：{{ hoverDevice.management_address || '未分配' }}</p>
           <p>类型：{{ hoverDevice.device_type_display || '未设置' }}</p>
           <p>U 位：{{ hoverDevice.u_position }}（{{ hoverDevice.height || 1 }}U）</p>
         </template>

@@ -1,11 +1,11 @@
 from rest_framework import viewsets
 
-from assets.models import Cabinet, DataCenter, Device, DeviceConnection, DeviceModel, Room, SecurityZone, Vendor
+from assets.models import Cabinet, DataCenter, Device, DeviceModel, Room, SecurityZone, Vendor
+from assets.services.access import with_management_address
 
 from ..serializers.asset import (
     CabinetSerializer,
     DataCenterSerializer,
-    DeviceConnectionSerializer,
     DeviceModelSerializer,
     DeviceSerializer,
     RoomSerializer,
@@ -109,9 +109,9 @@ class DeviceGroupMemberViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class DeviceViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = Device.objects.select_related("idc", "cabinet", "security_zone", "device_model").all()
+    queryset = with_management_address(Device.objects.select_related("idc", "cabinet", "security_zone", "device_model").all())
     serializer_class = DeviceSerializer
-    search_fields = ("hostname", "ip_address")
+    search_fields = ("hostname", "management_address")
     ordering_fields = ("hostname", "created_at")
 
     def get_queryset(self):
@@ -122,20 +122,6 @@ class DeviceViewSet(viewsets.ReadOnlyModelViewSet):
         idc = self.request.query_params.get("idc")
         if idc:
             qs = qs.filter(idc_id=idc)
-        return qs
-
-
-class DeviceConnectionViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = DeviceConnection.objects.select_related("device").all()
-    serializer_class = DeviceConnectionSerializer
-    search_fields = ("username", "device__hostname")
-    ordering_fields = ("created_at",)
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
         return qs
 
 

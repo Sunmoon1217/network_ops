@@ -71,7 +71,7 @@ onActivated(() => {
         />
         <DataColumn prop="device_type_display" label="类型" :width="100" />
         <DataColumn prop="security_zone_name" label="区域" :width="140" />
-        <DataColumn prop="ip_address" label="管理IP" :width="140" />
+        <DataColumn prop="management_address" label="管理IP" :width="140" />
         <DataColumn prop="idc_name" label="数据中心" :width="140" />
         <DataColumn prop="cabinet_name" label="机柜位置" :width="260" show-overflow-tooltip />
         <DataColumn prop="u_position" label="U位" :width="60" align="center" />

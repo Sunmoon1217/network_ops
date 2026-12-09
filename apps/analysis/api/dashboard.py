@@ -11,6 +11,7 @@ from rest_framework.response import Response
 
 from analysis.models import DashboardMetric
 from assets.models import Cabinet, Device
+from assets.services.access import with_management_address
 from ingest.collectors.link_cache import empty_link_payload, read_link_cache
 
 
@@ -121,8 +122,8 @@ def dashboard_cabinets(request):
 
     type_labels = dict(Device.DEVICE_TYPE_CHOICES)
     device_rows = (
-        Device.objects.filter(cabinet__isnull=False, u_position__isnull=False)
-        .values("id", "hostname", "cabinet_id", "u_position", "height", "ip_address", "device_type")
+        with_management_address(Device.objects.filter(cabinet__isnull=False, u_position__isnull=False))
+        .values("id", "hostname", "cabinet_id", "u_position", "height", "management_address", "device_type")
         .order_by("hostname")
     )
     devices = [
@@ -132,7 +133,7 @@ def dashboard_cabinets(request):
             "cabinet": row["cabinet_id"],
             "u_position": row["u_position"],
             "height": row["height"],
-            "ip_address": row["ip_address"],
+            "management_address": row["management_address"],
             "device_type": row["device_type"],
             "device_type_display": type_labels.get(row["device_type"], row["device_type"]),
         }

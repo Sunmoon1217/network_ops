@@ -5,6 +5,7 @@ from .models import (
     AliyunVRouterTable,
     AliyunVSwitch,
     ApplicationService,
+    AssetAccess,
     Cabinet,
     CIObjectLink,
     CIRelationship,
@@ -12,7 +13,6 @@ from .models import (
     DatabaseInstance,
     DataCenter,
     Device,
-    DeviceConnection,
     DeviceGroup,
     DeviceGroupMember,
     DeviceModel,
@@ -131,7 +131,6 @@ class DeviceAdmin(admin.ModelAdmin):
         "security_zone",
         "u_position",
         "height",
-        "ip_address",
         "remark",
         "created_at",
         "updated_at",
@@ -143,32 +142,32 @@ class DeviceAdmin(admin.ModelAdmin):
         "created_at",
     )
     autocomplete_fields = ("device_model", "idc", "cabinet", "security_zone")
-    search_fields = ("hostname", "ip_address", "remark")
+    search_fields = ("hostname", "remark")
     list_select_related = ("device_model", "idc", "cabinet", "security_zone")
     date_hierarchy = "created_at"
 
 
-@admin.register(DeviceConnection)
-class DeviceConnectionAdmin(admin.ModelAdmin):
-    # 明文密码不进列表，只在详情页查看 / 编辑
+@admin.register(AssetAccess)
+class AssetAccessAdmin(admin.ModelAdmin):
+    # 明文密码 / Token / 私钥不进列表，只在详情页查看 / 编辑
     list_display = (
         "id",
-        "device",
+        "ci",
+        "access_type",
+        "purpose",
         "address",
-        "connection_type",
-        "driver",
         "port",
-        "account_type",
+        "driver",
+        "auth_type",
         "username",
         "timeout",
         "enabled",
-        "created_at",
         "updated_at",
     )
-    list_filter = ("enabled", "connection_type", DEVICE_FILTER, "created_at")
-    autocomplete_fields = ("device",)
-    search_fields = ("device__hostname", "address", "username")
-    list_select_related = ("device",)
+    list_filter = ("access_type", "purpose", "auth_type", "enabled", "created_at")
+    autocomplete_fields = ("ci",)
+    search_fields = ("ci__ci_id", "ci__name", "address", "username", "remark")
+    list_select_related = ("ci",)
     date_hierarchy = "created_at"
 
 
@@ -315,7 +314,7 @@ class ConfigurationItemAdmin(admin.ModelAdmin):
 
 @admin.register(PhysicalServer)
 class PhysicalServerAdmin(admin.ModelAdmin):
-    list_display = ("id", "ci", "hostname", "mgmt_ip", "cpu_cores", "memory_gb")
+    list_display = ("id", "ci", "hostname", "cpu_cores", "memory_gb")
     search_fields = ("hostname", "serial_number", "ci__ci_id", "ci__name")
     list_select_related = ("ci",)
     autocomplete_fields = ("ci",)
@@ -323,7 +322,7 @@ class PhysicalServerAdmin(admin.ModelAdmin):
 
 @admin.register(VirtualMachine)
 class VirtualMachineAdmin(admin.ModelAdmin):
-    list_display = ("id", "ci", "hostname", "mgmt_ip", "vcpu", "memory_gb", "host_name")
+    list_display = ("id", "ci", "hostname", "vcpu", "memory_gb", "host_name")
     search_fields = ("hostname", "host_name", "ci__ci_id", "ci__name")
     list_select_related = ("ci",)
     autocomplete_fields = ("ci",)

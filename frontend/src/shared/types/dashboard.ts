@@ -103,7 +103,7 @@ export interface DashboardCabinetDevice {
   cabinet: number
   u_position: number
   height: number
-  ip_address: string
+  management_address: string
   device_type: string
   device_type_display: string
 }

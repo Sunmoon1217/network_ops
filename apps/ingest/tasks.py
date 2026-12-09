@@ -47,11 +47,17 @@ def run_collection_stage(self, stage_id):
         if not device:
             raise ValueError("任务无关联设备")
 
-        connection = device.connections.filter(enabled=True).first()  # type: ignore[attr-defined]
-        if not connection:
-            raise ValueError(f"设备 {device.hostname} 无可用连接")
+        # 堆叠备机不持有接入信息：先解析配置属主，再取属主的 SSH 接入
+        from assets.services.access import get_enabled_access, to_connector_kwargs
+        from configs.config_owner import resolve_config_owner
+
+        access = get_enabled_access(resolve_config_owner(device), "ssh")
+        if access is None:
+            raise ValueError(f"设备 {device.hostname} 无可用接入信息")
 
         # TODO: 调用实际采集器（napalm/netmiko），目前是占位结果
+        connector = to_connector_kwargs(access)
+        logger.info("采集 %s → %s:%s", device.hostname, connector["host"], connector["port"])
         config_text = f"# placeholder config for {device.hostname}"
 
         _update_stage_status(stage_id, "success", output_data={"config": config_text})
