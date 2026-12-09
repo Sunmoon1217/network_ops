@@ -6,12 +6,13 @@
 
 from assets import models
 from assets.serializers import asset as s
+from assets.services.access import with_management_address
 from configs import models as cm
 from configs.serializers import config as cs
 from llmtools.registry import EntitySpec, Filter
 
 from ..nodes import NodeType
-from ._helpers import _arp_extra_search
+from ._helpers import _arp_extra_search, _management_address_search
 
 BUNDLE: dict[str, EntitySpec] = {
     NodeType.DEVICE: EntitySpec(
@@ -20,16 +21,18 @@ BUNDLE: dict[str, EntitySpec] = {
         model=models.Device,
         serializer=s.DeviceSerializer,
         key="hostname",
-        summary=("hostname", "device_type", "device_type_display", "ip_address", "idc_name", "security_zone_name"),
+        summary=("hostname", "device_type", "device_type_display", "management_address", "idc_name", "security_zone_name"),
         filters={
-            "keyword": Filter(("hostname", "ip_address", "remark")),
+            "keyword": Filter(("hostname", "remark")),
             "device_type": Filter(("device_type",), "exact"),
             "vendor": Filter(("device_model__vendor__name",)),
             "group": Filter(("group_memberships__group__name",)),
             "idc": Filter(("idc__name",)),
             "security_zone": Filter(("security_zone__name",)),
         },
-        search=("hostname", "ip_address", "remark"),
+        search=("hostname", "remark", "management_address"),
+        extra_search=_management_address_search,
+        queryset_provider=lambda: with_management_address(models.Device.objects.all()),
         select_related=("device_model__vendor", "idc", "cabinet__room", "security_zone"),
         order=("hostname",),
         default_sections=("groups", "interfaces", "ip_addresses", "arp"),

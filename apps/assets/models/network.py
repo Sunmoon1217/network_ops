@@ -175,7 +175,6 @@ class Device(models.Model):
     )
     u_position = models.PositiveIntegerField(blank=True, null=True, verbose_name="起始U位")
     height = models.PositiveIntegerField(default=1, verbose_name="设备高度(U)")
-    ip_address = models.CharField(max_length=50, blank=True, default="", verbose_name="管理IP")
     remark = models.TextField(blank=True, default="", verbose_name="备注")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
@@ -187,56 +186,6 @@ class Device(models.Model):
 
     def __str__(self):
         return self.hostname
-
-
-class DeviceConnection(models.Model):
-    CONNECTION_TYPE_CHOICES = (
-        ("netmiko", "Netmiko"),
-        ("napalm", "NAPALM"),
-        ("paramiko", "Paramiko"),
-        ("ssh", "SSH"),
-    )
-
-    device = models.ForeignKey(
-        Device,
-        on_delete=models.CASCADE,
-        related_name="connections",
-        verbose_name="关联设备",
-    )
-    address = models.GenericIPAddressField(blank=True, null=True, verbose_name="连接地址")
-    connection_type = models.CharField(max_length=20, choices=CONNECTION_TYPE_CHOICES, default="napalm", verbose_name="连接类型")
-    driver = models.CharField(max_length=50, blank=True, default="", verbose_name="驱动/平台")
-    port = models.PositiveIntegerField(default=22, verbose_name="端口")
-    account_type = models.CharField(
-        max_length=20,
-        choices=[("admin", "管理员"), ("operator", "操作员"), ("readonly", "只读用户")],
-        default="admin",
-        verbose_name="账号类型",
-    )
-    username = models.CharField(max_length=100, verbose_name="用户名")
-    password = models.CharField(max_length=255, verbose_name="密码")
-    enable_password = models.CharField(max_length=255, blank=True, default="", verbose_name="Enable密码")
-    timeout = models.PositiveIntegerField(default=30, verbose_name="连接超时(秒)")
-    enabled = models.BooleanField(default=True, verbose_name="启用")
-    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
-    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
-
-    class Meta:
-        verbose_name = "设备连接信息"
-        verbose_name_plural = verbose_name
-        constraints = (models.UniqueConstraint(fields=["device", "account_type"], name="uni_deviceconn_device_account"),)
-        ordering = ("-created_at", "-pk")
-
-    def __str__(self):
-        return f"{self.device.hostname} ({self.connection_type})"
-
-    def get_address(self) -> str:
-        """获取连接地址（优先级：连接地址 > 设备地址）"""
-        if self.address:
-            return self.address
-        if self.device:
-            return self.device.hostname
-        return ""
 
 
 class DeviceGroup(models.Model):

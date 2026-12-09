@@ -7,7 +7,7 @@ import { useDeviceListStore } from '@netops/stores/deviceList'
 const route = useRoute()
 const router = useRouter()
 const listStore = useDeviceListStore()
-const form = ref<any>({ hostname: '', device_type: 'switch', ip_address: '', remark: '' })
+const form = ref<any>({ hostname: '', device_type: 'switch', remark: '' })
 const loading = ref(false)
 const isNew = computed(() => !route.params.id)
 
@@ -45,7 +45,6 @@ const save = async () => {
         <el-option label="服务器" value="server" />
       </el-select>
     </el-form-item>
-    <el-form-item label="管理IP"><el-input v-model="form.ip_address" /></el-form-item>
     <el-form-item label="备注"><el-input v-model="form.remark" type="textarea" :rows="2" /></el-form-item>
   </FormPage>
 </template>

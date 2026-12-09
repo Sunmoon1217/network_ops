@@ -3,6 +3,15 @@
 不能同时留 ``models.py`` 与 ``models/``：包优先，单文件会被静默忽略。
 """
 
+from .access import (
+    ACCESS_CI_TYPES,
+    ACCESS_TYPE_CHOICES,
+    AUTH_TYPE_CHOICES,
+    DEFAULT_PORTS,
+    PURPOSE_CHOICES,
+    AccessType,
+    AssetAccess,
+)
 from .ci import (
     CI_TYPE_CHOICES,
     PHYSICAL_TYPES,
@@ -20,7 +29,6 @@ from .network import (
     Cabinet,
     DataCenter,
     Device,
-    DeviceConnection,
     DeviceGroup,
     DeviceGroupMember,
     DeviceModel,
@@ -46,6 +54,13 @@ from .soft_assets import (
 )
 
 __all__ = [
+    "ACCESS_CI_TYPES",
+    "ACCESS_TYPE_CHOICES",
+    "AUTH_TYPE_CHOICES",
+    "DEFAULT_PORTS",
+    "PURPOSE_CHOICES",
+    "AccessType",
+    "AssetAccess",
     "CI_TYPE_CHOICES",
     "PHYSICAL_TYPES",
     "SOFT_TYPES",
@@ -62,7 +77,6 @@ __all__ = [
     "Cabinet",
     "DataCenter",
     "Device",
-    "DeviceConnection",
     "DeviceGroup",
     "DeviceGroupMember",
     "DeviceModel",

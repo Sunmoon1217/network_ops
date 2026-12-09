@@ -14,6 +14,7 @@ from django.utils import timezone
 from mcp.server.mcpserver.exceptions import ToolError
 
 from assets import models
+from assets.services.access import with_management_address
 from configs import models as cm
 from llmtools.domains.network.specs._helpers import _mac_compact, _mac_variants
 from llmtools.entities import _detect, _parse_ip
@@ -38,7 +39,7 @@ def locate(target: str, limit: int = 20) -> dict[str, Any]:
 
     - 登记（``IPAddress``）：这个地址规划给谁、状态是 used 还是 available
     - 观测（``ArpMac``）：哪些设备在哪个口看到过它——每台设备一份，同一地址可能多条
-    - 台账（``Device.ip_address`` / ``Interface.ip_address``）：配置里写的是不是这个
+    - 台账（``AssetAccess.address`` / ``Interface.ip_address``）：配置里写的是不是这个
 
     三者不一致才是最有价值的信息：登记为空却在线、同一地址对应多个 MAC、
     同一地址在多个端口被看到、ARP 表自己标记 conflict。
@@ -90,10 +91,11 @@ def locate(target: str, limit: int = 20) -> dict[str, Any]:
                 "updated_at": hit.updated_at.isoformat(),
             }
         observations = cm.ArpMac.objects.filter(ip_address=ip).select_related("device").order_by("-updated_at")
-        devices = models.Device.objects.filter(ip_address=ip)
+        device_ids = models.CIObjectLink.objects.filter(source_type=models.CIType.DEVICE, ci__accesses__address=ip).values("source_id")
+        devices = with_management_address(models.Device.objects.filter(pk__in=device_ids))
         interfaces = cm.Interface.objects.filter(_ip_token_q(ip))
     else:
-        devices = models.Device.objects.filter(Q(hostname__icontains=text) | Q(remark__icontains=text))
+        devices = with_management_address(models.Device.objects.filter(Q(hostname__icontains=text) | Q(remark__icontains=text)))
 
     obs_rows = [
         {
@@ -140,7 +142,7 @@ def locate(target: str, limit: int = 20) -> dict[str, Any]:
         "registry": registry,
         "observations": obs_rows,
         "observed_total": observations.count(),
-        "devices": [{"id": item.pk, "hostname": item.hostname, "device_type": item.device_type, "ip_address": item.ip_address} for item in devices[:limit]],
+        "devices": [{"id": item.pk, "hostname": item.hostname, "device_type": item.device_type, "management_address": item.management_address} for item in devices[:limit]],
         "interfaces": [
             {
                 "device": item.device.hostname,

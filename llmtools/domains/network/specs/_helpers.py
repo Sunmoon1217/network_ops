@@ -4,6 +4,7 @@
 （``locate``）使用——**不是**对外的实体声明，别把它当接口。
 """
 
+import ipaddress
 import re
 
 from django.db.models import Q
@@ -34,4 +35,16 @@ def _arp_extra_search(text: str) -> list[Q]:
     return [Q(mac_address__iexact=variant) for variant in _mac_variants(compact)]
 
 
-__all__ = ["_arp_extra_search", "_mac_compact", "_mac_variants"]
+def _management_address_search(text: str) -> list[Q]:
+    """按接入地址搜设备（地址在 ``AssetAccess``，设备与 CI 无外键，用子查询兜）。"""
+    try:
+        ip = str(ipaddress.ip_address(text.strip()))
+    except ValueError:
+        return []
+    from assets.models import CIObjectLink, CIType
+
+    ids = CIObjectLink.objects.filter(source_type=CIType.DEVICE, ci__accesses__address=ip).values("source_id")
+    return [Q(pk__in=ids)]
+
+
+__all__ = ["_arp_extra_search", "_mac_compact", "_mac_variants", "_management_address_search"]

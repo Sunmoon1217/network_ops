@@ -110,7 +110,7 @@ onMounted(async () => {
                     </div>
                     <template #content>
                       <div><strong>{{ d.hostname }}</strong></div>
-                      <div>IP: {{ d.ip_address || '未分配' }}</div>
+                      <div>IP: {{ d.management_address || '未分配' }}</div>
                       <div>类型: {{ d.device_type_display || d.device_type }}</div>
                       <div>U位: {{ d.u_position }} ({{ d.height || 1 }}U)</div>
                     </template>
