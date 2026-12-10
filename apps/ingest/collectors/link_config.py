@@ -102,7 +102,7 @@ class LinkConfig:
 
     @classmethod
     def from_db(cls) -> "LinkConfig":
-        """从数据库加载三张链路表（唯一权威源）；空表视为未初始化，直接报错。"""
+        """从数据库加载三张链路表（唯一权威源）；空表视为未初始化，返回空配置（读接口拿到空 meta 画空图框）。"""
         from ingest.models import LinkPanel as LinkPanelRecord
         from ingest.models import LinkScope
         from ingest.models import LinkTarget as LinkTargetRecord
@@ -124,8 +124,6 @@ class LinkConfig:
             )
             for row in LinkTargetRecord.objects.all()
         )
-        if not targets:
-            raise LinkConfigError("数据库无链路配置，先执行 manage.py migrate_links_to_db 导入 conf/links.json")
         return cls(panels=panels, scopes=scopes, targets=targets)
 
 

@@ -135,7 +135,8 @@ payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s）
 - `conf/links.json` 退化为**种子数据**：`python manage.py migrate_links_to_db [--file x.json]`
   按自然键全量同步（upsert + 删多余行，幂等）；`DASHBOARD_LINKS_FILE` 只指这个种子文件。
 - `subject` 是稳定数据键，`label` 可随意改；`host` / `ifname` 只给采集侧。
-- `link_config.load_links_config()` 默认读数据库（空表报错提示先跑种子命令），显式传文件
+- `link_config.load_links_config()` 默认读数据库（空表视为未初始化，返回空配置——读接口
+  下发空 meta 画空图框，不报错；导入种子后即有数据），显式传文件
   路径时走原文件加载（测试 / 校验用）。脱敏投影 `LinkConfig.meta()` 只含 panels / scopes /
   targets（scope / subject / label / enabled），**不含 host / ifname**——免认证接口不暴露
   现场拓扑；面板引用未定义 scope 直接抛 `LinkConfigError`。

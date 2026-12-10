@@ -115,12 +115,16 @@ def test_db_config_matches_seed_file():
 
 
 @pytest.mark.django_db
-def test_db_empty_raises():
+def test_db_empty_returns_empty_config():
+    """空表 = 未初始化：返回空配置，不报错（读接口据此下发空 meta）。"""
     LinkScope.objects.all().delete()
     LinkPanel.objects.all().delete()
     LinkTargetRecord.objects.all().delete()
-    with pytest.raises(LinkConfigError, match="数据库无链路配置"):
-        load_links_config()
+    config = load_links_config()
+    assert config.targets == ()
+    assert config.panels == ()
+    assert config.scopes == {}
+    assert config.meta() == {"panels": [], "scopes": {}, "targets": []}
 
 
 @pytest.mark.django_db
