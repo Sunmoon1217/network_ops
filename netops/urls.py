@@ -5,8 +5,6 @@ from django.urls import include, path, re_path
 from django.views.generic import RedirectView
 from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerView
 
-# 导入即生效：换 AdminSite 类，把「组」「令牌」并进核心分组展示
-from . import admin as netops_admin  # noqa: F401
 from . import views
 
 urlpatterns = [
