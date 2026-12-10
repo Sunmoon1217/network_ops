@@ -1,9 +1,8 @@
-"""ingest 自有模型：链路带宽配置三张表（原 ``conf/links.json`` 的数据库化）。
+"""链路配置三张表：链路分组 / 链路面板 / 链路采集目标（原 ``conf/links.json`` 的数据库化）。
 
-迁移历史仍留在本 app 的 label ``operator``（0002/0004 建表、0005 从 state 摘除），别改写。
+迁移历史留在本 app 的 label ``operator``（0006 建表）；表名沿用 Django 按 app label
+的默认约定。采集器读配置只经 ``link_config.load_links_config``。
 """
-
-from __future__ import annotations
 
 from django.db import models
 

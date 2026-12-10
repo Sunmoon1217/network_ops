@@ -54,7 +54,7 @@ def test_list_exposes_schedule_state(client):
     assert collect["last_run_at"] is None  # 测试环境 beat 没跑过
     assert collect["total_run_count"] == 0
 
-    chain = _row(rows, "analysis.write_dashboard")
+    chain = _row(rows, "ingest.write_dashboard")
     assert chain["kind"] == "chain"
     assert chain["enabled"] is None
     assert chain["schedule_display"] == ""
@@ -77,7 +77,7 @@ def test_toggle_flips_periodic_task(client):
 def test_toggle_rejects_chain_entry(client):
     """链内触发的条目没有调度开关。"""
     rows = _rows(client.get(URL))
-    chain_id = _row(rows, "analysis.write_dashboard")["id"]
+    chain_id = _row(rows, "ingest.write_dashboard")["id"]
 
     resp = client.post(f"{URL}{chain_id}/toggle/")
     assert resp.status_code == 400

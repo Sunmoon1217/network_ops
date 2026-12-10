@@ -1,11 +1,12 @@
 """巡检模型：统一目标表（主题 + 主机/监控项参数及 ID 缓存）、历史明细表、日统计表、批次表。
 
+2026-12 从 analysis 迁入（原 ``analysis_inspection*`` 表经迁移重命名，历史数据不动）：
 任何 Zabbix 巡检/指标采集共用一套目标定义：hostid / itemids 已缓存则直接用，
 否则按 host_param / item_param 解析并由写库任务回写缓存。采集引擎在
 ``ingest.collectors.inspection``（只调 Zabbix 产纯 dict），写库在两阶段任务的
 写库阶段唯一负责；历史明细每天一行、按 ``date`` 独立保留（滚存由
-``analysis.prune_inspection`` 建任务、``analysis.run_inspection_prune_stage`` 清理）；
-同一天重跑走 upsert，不产生重复。设计链路见 handbook/analysis.md「巡检」。
+``ingest.prune_inspection`` 建任务、``ingest.run_inspection_prune_stage`` 清理）；
+同一天重跑走 upsert，不产生重复。设计链路见 handbook/ingest.md「巡检」。
 """
 
 from datetime import time
@@ -16,7 +17,7 @@ from django.db import models
 class InspectionConfig(models.Model):
     """巡检全局配置（单例）：调度时间点 + 每次采集的时间范围。
 
-    beat 每分钟触发 ``analysis.inspection_tick``，到点且 ``last_dispatch_date`` 不是今天
+    beat 每分钟触发 ``ingest.inspection_tick``，到点且 ``last_dispatch_date`` 不是今天
     才投递，避免同一分钟 / 同一天重复采集。时间范围按自然日内的 ``[开始, 结束]`` 取样本。
     保留天数由每日滚存任务读取：0 = 永久保留（清理直接跳过）。
     """
@@ -48,7 +49,6 @@ class InspectionTarget(models.Model):
 
     ``hostid`` / ``itemids`` 是解析结果的缓存：留空时采集引擎按 ``host_param`` /
     ``item_param`` 搜索 Zabbix，写库任务把解析结果回写到这两个字段，之后直接按 ID 取数。
-    调度任务读取后作为参数传给 ingest，ingest 不反向 import 本表。
     """
 
     topic = models.CharField(max_length=128, verbose_name="巡检主题")

@@ -1,9 +1,11 @@
-"""Dashboard 供数模型：当前值读模型 / 时序样本 / 工单实体 / 采集批次 / 链路目标。
+"""大屏供数模型：当前值读模型 / 时序样本 / 工单实体 / 采集批次。
 
-采集在 ingest（产 dict、不碰库），写库唯一入口是 analysis 的写库任务（按任务名投递），
-API 只读组装成旧大屏契约。``DashboardMetric`` 保留 ``value`` / ``list_value`` 双列：
-大屏各卡片按 ``name`` 过滤后分别读，合并成单 JSON 会让读接口多一层易错拆分。
-时序另立 ``MetricSample``（时间独立成列），补历史就是 upsert 同一 ``sampled_at``。
+2026-12 从 analysis 迁入（原 ``analysis_dashboard*`` 表经迁移重命名，历史数据不动）：
+采集（``collectors/dashboard.py``）、写库（``tasks.write_dashboard`` 唯一写入口）、
+读接口（``api/dashboard.py``）全部在本域。``DashboardMetric`` 保留 ``value`` /
+``list_value`` 双列：大屏各卡片按 ``name`` 过滤后分别读，合并成单 JSON 会让读接口
+多一层易错拆分。时序另立 ``MetricSample``（时间独立成列），补历史就是 upsert 同一
+``sampled_at``。
 """
 
 from django.db import models
@@ -147,7 +149,8 @@ class RuntimeMonitor(CollectionRun):
     """admin 侧栏「运行监控」的占位代理模型（非模型页面）。
 
     运行监控页没有自有数据表：借 ``CollectionRun`` 的代理把页面挂进 admin 侧栏，
-    changelist 位置由 ``RuntimeMonitorAdmin`` 直接渲染三个监控采集模块的快照。
+    changelist 位置由 ``RuntimeMonitorAdmin`` 直接渲染三个监控采集模块的快照
+    （页面实现在 analysis.admin，依赖 ``analysis.monitor``，随采集层留在 analysis）。
     代理模型不产生迁移、页面不读写本表。
     """
 

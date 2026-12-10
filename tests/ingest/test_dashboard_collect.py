@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from django.conf import settings
 
-from analysis import tasks as analysis_tasks
 from core.models import Task
 from ingest import tasks as ingest_tasks
 
@@ -33,11 +32,11 @@ def test_task_names_match_settings():
 
     统一走 ``getattr(task, "name")``：shared_task 包装后直接点 ``.name`` 过不了静态检查。
     """
-    assert settings.DASHBOARD_WRITE_TASK == "analysis.write_dashboard"
+    assert settings.DASHBOARD_WRITE_TASK == "ingest.write_dashboard"
     assert settings.DASHBOARD_COLLECT_TASK == "ingest.collect_dashboard"
     assert settings.DASHBOARD_LINK_CACHE_TASK == "ingest.refresh_link_cache"
     assert getattr(ingest_tasks.collect_dashboard, "name") == settings.DASHBOARD_COLLECT_TASK
-    assert getattr(analysis_tasks.write_dashboard, "name") == settings.DASHBOARD_WRITE_TASK
+    assert getattr(ingest_tasks.write_dashboard, "name") == settings.DASHBOARD_WRITE_TASK
 
 
 @pytest.mark.django_db

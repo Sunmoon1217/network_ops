@@ -3,13 +3,13 @@
 import pytest
 from django.utils import timezone
 
-from analysis.models import InspectionConfig, InspectionMetricDaily, InspectionRun, InspectionSample, InspectionTarget
+from ingest.models import InspectionConfig, InspectionMetricDaily, InspectionRun, InspectionSample, InspectionTarget
 
-CONFIG_URL = "/api/analysis/inspection-config/"
-TARGETS_URL = "/api/analysis/inspection-targets/"
-SAMPLES_URL = "/api/analysis/inspection-samples/"
-METRICS_URL = "/api/analysis/inspection-metrics/"
-RUNS_URL = "/api/analysis/inspection-runs/"
+CONFIG_URL = "/api/ingest/inspection-config/"
+TARGETS_URL = "/api/ingest/inspection-targets/"
+SAMPLES_URL = "/api/ingest/inspection-samples/"
+METRICS_URL = "/api/ingest/inspection-metrics/"
+RUNS_URL = "/api/ingest/inspection-runs/"
 
 
 @pytest.mark.django_db

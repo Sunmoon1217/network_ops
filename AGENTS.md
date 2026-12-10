@@ -15,7 +15,8 @@ Excel 导入 / 人工维护）与信息查询（跨类型检索 / 关系 / 详�
 边界与任务裁剪见 [`handbook/roadmap.md`](handbook/roadmap.md)「现阶段目标与范围边界」。
 
 - 后端：数据模型 + REST API；设备配置解析入库（`configs/parsers` TTP + `configs/savers`）；
-  `ingest/collectors/` 接 Zabbix / Autotask 给总览大屏供数。
+  `ingest/collectors/` 接 Zabbix / Autotask 给总览大屏供数；大屏供数域（模型 / 写库 /
+  免认证读接口）与巡检域都在 `ingest`。
 - 前端：Vite **双入口**（`index.html` 主站 / `dashboard.html` 大屏），构建产物可由 Django 直接托管（开发调试）。
 - 生产：`docker compose` 起 db / redis / code-init（一次性把代码与静态成品铺进命名卷）/ app / worker /
   worker-fast / consumer / beat / nginx；nginx 统一入口（静态直出，`/api`、`/mcp` 反代 app）。
@@ -39,8 +40,8 @@ network_ops/
 │   ├── core/        # 用户与认证、Task/Stage、外部连接实例（integrations/）、Git 配置仓库、运维命令
 │   ├── assets/      # 网络域模型（models/ 包，__init__ 只做 re-export）+ 序列化器 + API
 │   ├── configs/     # 配置行家族（ConfigBase 25 子类 + DeviceConfig + 云平台 SLB）+ TTP 解析 / Saver / 归一 / 序列化器 / API
-│   ├── ingest/      # 采集与入库编排：pipeline / workflow / device_import(Excel) / 配置仓库读接口 + collectors/（外部数据源）
-│   ├── analysis/    # 只读消费侧：路径追踪、访问流、互联网资产、监控、大屏供数；models/ 是包
+│   ├── ingest/      # 采集与入库编排：pipeline / workflow / device_import(Excel) / 配置仓库读接口 + collectors/（外部数据源）；models/ 是包（大屏供数 + 巡检）
+│   ├── analysis/    # 只读消费侧：路径追踪、访问流、互联网资产、监控；models/ 是包（大屏 / 巡检已迁 ingest）
 │   └── docs/        # 功能域：表格编辑 + 文档转换 + Dify 推送（与 handbook/ 无关）
 ├── llmtools/        # MCP 工具子系统（根目录包、非 app）：server / registry / query / entities / tools / domains
 ├── frontend/        # Vue 3 + TS + Vite 双入口；src/{shared,netops,dashboard} 三层，dist/ 由 nginx 直出
@@ -71,8 +72,8 @@ network_ops/
 | 全是 HTTP 接口 / 认证与注册约定 / 分页搜索 | [`handbook/api.md`](handbook/api.md) |
 | 部署、容器、nginx、卷、健康检查、凭据、镜像 | [`handbook/deploy.md`](handbook/deploy.md) |
 | settings 分层、环境变量全表、守卫矩阵 | [`handbook/settings.md`](handbook/settings.md) |
-| 采集/解析/入库链路、阶段推进、Saver 契约、并发与性能 | [`handbook/ingest.md`](handbook/ingest.md) |
-| 路径追踪、访问流、资产分析、队列监控 | [`handbook/analysis.md`](handbook/analysis.md) |
+| 采集/解析/入库链路、阶段推进、Saver 契约、并发与性能、巡检 | [`handbook/ingest.md`](handbook/ingest.md) |
+| 路径追踪、访问流、资产分析、队列监控（大屏 / 巡检已迁 ingest） | [`handbook/analysis.md`](handbook/analysis.md) |
 | 大屏供数三条链（采集 / 写库 / 链路缓存）、读接口与前端 | [`handbook/dashboard.md`](handbook/dashboard.md) |
 | 资产模型与导入、admin 约定 | [`handbook/assets.md`](handbook/assets.md) |
 | 文档转换规则与 Dify 推送 | [`handbook/docs-domain.md`](handbook/docs-domain.md) |
@@ -187,7 +188,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
 - **七条 Celery 链**：① 阶段式工作流（`/api/core/tasks/` 唯一入口，采集→解析→存储由 `Stage` 回写推进）；
   ② 批量导入配置（每份配置建一条 `core.Task`，按中间产物切两阶段：`config_parse` 写 `config_json` → `config_storage` 分发 Saver）；③ 访问流重建
   （配置保存后建 `core.Task` 单阶段任务 → 独立 `access_flow` 队列 → 单写者 consumer）；④ 大屏落库（beat 投
-  `ingest.collect_dashboard` → `DASHBOARD_WRITE_TASK` → `analysis.write_dashboard` 唯一写库；成功不建 Task，失败才补失败记录）；
+  `ingest.collect_dashboard` → `DASHBOARD_WRITE_TASK` → `ingest.write_dashboard` 唯一写库；成功不建 Task，失败才补失败记录）；
   ⑤ 大屏链路缓存（beat 投 `ingest.refresh_link_cache` → Zabbix `history.get` → Redis
   `dashboard:link:series`，**不落库**；成功不建 Task，失败才补失败记录）；⑥ 巡检（tick 到点建 `core.Task`：采集 → 写库两阶段，
   tick 本身不建任务；每日滚存另建一条单阶段清理任务），⑦ 文档转换 / Dify 推送（`docs.convert_document` /
@@ -290,8 +291,8 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
 | `core/` | 用户与认证、`Task` / `Stage`、外部连接实例（`integrations/`，含无状态的阿里云通道）、Git 配置仓库、运维命令（积压巡检也在这里） | [`handbook/integrations.md`](handbook/integrations.md) |
 | `assets/` | 基础资产模型（DCIM / 设备台账 / IPAM / CI 统一台账）+ 序列化器 + API | [`handbook/assets.md`](handbook/assets.md) |
 | `configs/` | 配置行家族（`ConfigBase` 25 子类）+ `DeviceConfig` 快照 + TTP 解析 + Saver 写库 + 键归一 + 软资产计算 | [`handbook/design/assets-configs.md`](handbook/design/assets-configs.md) |
-| `ingest/` | 采集与入库编排、Git 配置仓库、Excel 批量导入；三阶段工作流与访问流 / 大屏投递触点；`collectors/` 接外部数据源 | [`handbook/ingest.md`](handbook/ingest.md) |
-| `analysis/` | 路径追踪、策略展开 / 访问流、资产分析、队列与运行监控、大屏供数（只读消费） | [`handbook/analysis.md`](handbook/analysis.md) |
+| `ingest/` | 采集与入库编排、Git 配置仓库、Excel 批量导入；三阶段工作流；`collectors/` 接外部数据源；大屏供数与巡检（模型 / 写库 / 读接口） | [`handbook/ingest.md`](handbook/ingest.md) |
+| `analysis/` | 路径追踪、策略展开 / 访问流、资产分析、队列与运行监控（纯分析消费侧；大屏 / 巡检已迁 ingest） | [`handbook/analysis.md`](handbook/analysis.md) |
 | `docs/`（app） | 表格编辑 + 文档转换 + Dify 推送 | [`handbook/docs-domain.md`](handbook/docs-domain.md) |
 | `llmtools/` | MCP 工具出口（根目录包，与 `api/` 平行） | [`handbook/llmtools.md`](handbook/llmtools.md) |
 
@@ -323,8 +324,8 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   取**、缺列直接报错；`ip` 是唯一键；只覆盖 hostname / owner，不动 `status`；有非法行整批不导入）。
 - `Topology` 是单模型（图数据存 `graph_data` JSON）；`Device` 不再存地址，管理地址与连接凭据
   统一在 `AssetAccess`（一台 CI 一种接入方式一条，堆叠备机共用主设备的管理地址）。
-- **大屏供数读写分离**：采集在 `ingest`（`collect_dashboard`）、写库只在 `analysis.write_dashboard`
-  一个事务里 upsert；**链路带宽不走库**（采集清单在 `ingest` 三张链路表，`conf/links.json` 是
+- **大屏供数读写分离**：供数域（采集 / 写库 / 读接口 / 模型）整体在 `ingest`，写库只在
+  `ingest.write_dashboard` 一个事务里 upsert（采集与写库仍分任务、只靠任务名字符串衔接）；**链路带宽不走库**（采集清单在 `ingest` 三张链路表，`conf/links.json` 是
   种子数据，`manage.py migrate_links_to_db` 同步 → Redis），`GET /api/dashboard/?group=linechart`
   直读缓存。这是全项目**唯一**用 `{status, message, result}` 包装的接口（旧大屏拦截器只取
   `res.result`）；任务名由 tests/ingest/test_dashboard_collect.py 等三个测试文件对账。

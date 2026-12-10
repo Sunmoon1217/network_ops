@@ -49,8 +49,11 @@ class OperatorConfig(AppConfig):
             run_config_parse_stage,
             run_config_storage_stage,
             run_inspection_collect_stage,
+            run_inspection_prune_stage,
+            run_inspection_write_stage,
             run_parsing_stage,
             run_storage_stage,
+            write_dashboard,
         )
 
         # 五个任务类型当前都从采集阶段起跑
@@ -73,6 +76,19 @@ class OperatorConfig(AppConfig):
         register_stage("config_storage", "配置入库", run_config_storage_stage)
         # 巡检采集阶段：任务类型由 analysis 注册（inspection_run），这里只登记 ingest 的实现
         register_stage("inspection_collect", "巡检采集", run_inspection_collect_stage)
+
+        # 巡检：每日 tick 到点建一条 Task（采集 → 写库两阶段），tick 本身不建任务。
+        # 采集阶段在本域注册（inspection_collect），这里登记任务类型与写库阶段。
+        register_task_type(settings.INSPECTION_RUN_TASK_TYPE, "巡检", first_stage="inspection_collect", creatable=False)
+        register_stage("inspection_write", "巡检写库", run_inspection_write_stage)
+
+        # 巡检滚存：beat 每日建一条 Task，单阶段清理。
+        register_task_type(settings.INSPECTION_PRUNE_TASK_TYPE, "巡检滚存", first_stage=settings.INSPECTION_PRUNE_TASK_TYPE, creatable=False)
+        register_stage(settings.INSPECTION_PRUNE_TASK_TYPE, "巡检滚存", run_inspection_prune_stage)
+
+        # 大屏写库：高频心跳，成功不入表，失败时由 record_failed_task 补记录
+        register_task_type(settings.DASHBOARD_WRITE_TASK_TYPE, "大屏写库", first_stage=settings.DASHBOARD_WRITE_TASK_TYPE, creatable=False)
+        register_stage(settings.DASHBOARD_WRITE_TASK_TYPE, "大屏写库", write_dashboard)
 
         # 大屏是高频心跳：成功不建 Task，失败由 core.tasks.record_failed_task 补一条记录。
         # 这些类型/阶段只用于失败记录展示，链路本体不通过 core 投递。

@@ -1,4 +1,4 @@
-/** 巡检全局配置（/api/analysis/inspection-config/）：时间点 + 每天采集时段 + 保留天数 */
+/** 巡检全局配置（/api/ingest/inspection-config/）：时间点 + 每天采集时段 + 保留天数 */
 export interface InspectionConfig {
   schedule_hour: number
   schedule_minute: number
@@ -20,7 +20,7 @@ export interface InspectionConfigPayload {
   retention_days: number
 }
 
-/** 统一巡检目标（/api/analysis/inspection-targets/）：一行 = 主题 + 主机 + 一组监控项 */
+/** 统一巡检目标（/api/ingest/inspection-targets/）：一行 = 主题 + 主机 + 一组监控项 */
 export interface InspectionTarget {
   id: number
   topic: string
@@ -45,7 +45,7 @@ export interface InspectionTargetPayload {
   enabled: boolean
 }
 
-/** 巡检批次（/api/analysis/inspection-runs/）：每日一条，数据新鲜度来源 */
+/** 巡检批次（/api/ingest/inspection-runs/）：每日一条，数据新鲜度来源 */
 export interface InspectionRun {
   id: number
   date: string
@@ -57,7 +57,7 @@ export interface InspectionRun {
   finished_at: string | null
 }
 
-/** 巡检日统计（/api/analysis/inspection-metrics/）：目标一天一行 */
+/** 巡检日统计（/api/ingest/inspection-metrics/）：目标一天一行 */
 export interface InspectionMetric {
   id: number
   target: number
@@ -71,7 +71,7 @@ export interface InspectionMetric {
   samples: number
 }
 
-/** 巡检历史明细（/api/analysis/inspection-samples/）：目标监控项的原始样本 */
+/** 巡检历史明细（/api/ingest/inspection-samples/）：目标监控项的原始样本 */
 export interface InspectionSample {
   id: number
   target: number

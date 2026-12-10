@@ -143,11 +143,10 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 | `/api/analysis/queue-backlog/` | 队列积压**明细**（只读，`collect_backlog` 口径）：各队列头部消息 / Stream PEL 逐条（设备、空闲、重投次数）/ 未投递积压，每队列最多 20 条，「任务监控 → 运行监控」队列积压组 30s 轮询 |
 | `/api/analysis/redis-status/` | Redis 服务状态（只读，INFO 口径）：内存/连接/命中率/键空间/运行时长，「任务监控 → 运行监控」页签轮询 |
 | `/api/analysis/celery-status/` | Celery worker/任务（只读，inspect 口径）：worker 名单 / 执行中 / 排队 / 延迟 / 最近完成 + 各 worker 声明的消费队列（`active_queues`），每个任务带提交、领取开始、完成三个时间点（信号埋点，见 `analysis/monitor/task_clock.py`），同页轮询 |
-| `/api/analysis/inspection-devices/`、`/api/analysis/inspection-interfaces/` | 巡检日指标（只读）：`?date=` 缺省取最新一天，`?host=` 模糊；另有 `inspection-devices/summary/` 概览 |
-| `/api/analysis/inspection-runs/` | 巡检批次（只读）：每日一条，支持 `?date=`，含成功 / 失败与采集条数 |
-| `/api/analysis/inspection-config/` | 巡检全局配置（GET / PATCH）：巡检时间点、每天采集时段、最近投递日期 |
-| `/api/analysis/inspection-device-targets/` | 设备巡检对象（CPU / 内存主机清单）：登录用户可读，operator / 超管可写 |
-| `/api/analysis/inspection-targets/` | 专线巡检对象（host + ifname）：登录用户可读，operator / 超管可增删改 |
+| `/api/ingest/inspection-samples/`、`/api/ingest/inspection-metrics/` | 巡检历史明细 / 日统计（只读）：`?date=` 缺省取最新有数据的一天，`?topic=` / `?host=` 模糊；另有 `inspection-metrics/summary/` 当天概览 |
+| `/api/ingest/inspection-runs/` | 巡检批次（只读）：每日一条，支持 `?date=`，含成功 / 失败与采集条数 |
+| `/api/ingest/inspection-config/` | 巡检全局配置（GET / PATCH）：巡检时间点、每天采集时段、保留天数、最近投递日期 |
+| `/api/ingest/inspection-targets/` | 统一巡检目标（主题 + 主机 + 监控项参数，hostid / itemids 由写库任务回写缓存）：登录用户可读，operator / 超管可增删改 |
 | `/api/analysis/lb-chain/slb/`、`/api/analysis/lb-chain/gslb/` 等 | SLB/GSLB 链路查询与导出（含 `facets/`、`export/`） |
 | `/api/analysis/gslb-clusters/`、`/api/analysis/ltm-groups/`、`/api/analysis/firewall-groups/` | 分组聚合查询（列表 / `facets/` / `export/`；防火墙分 `policies/` 与 `nat-rules/`） |
 | `/api/analysis/alarms/`、`/api/analysis/alarms/<id>/` | 告警记录只读查询（登录用户可读）：列表不随行带 `payload`，详情带原始报文；`?source=` / `?severity=` 精确过滤，`?start=` / `?end=` 是接收时间闭区间（ISO 8601），`?search=` 搜标题 / 对象 / 级别，`?ordering=` 支持 `occurred_at` / `received_at` / `severity` / `source`，缺省按接收时间倒序 |
@@ -189,7 +188,7 @@ Dify 推送配置在后台「外部连接配置」（`core.IntegrationConfig`，
 （默认放开，`SERVE_PERMISSIONS` 同时作用于四条路由）。四条路由按 `/api/` 前缀天然不会被 SPA
 兜底吃掉，`tests/deploy/test_api_docs.py` 守。
 
-## 大屏供数（`analysis/api/dashboard.py`）
+## 大屏供数（`ingest/api/dashboard.py`）
 
 | 路径 | 说明 |
 |------|------|
@@ -197,4 +196,5 @@ Dify 推送配置在后台「外部连接配置」（`core.IntegrationConfig`，
 
 这是全项目**唯一**用 `{status, message, result}` 包装的响应（旧大屏前端的 axios 拦截器只取
 `res.result`），别按 `{count, next, previous, results}` 的口径去改。写入口只有
-`analysis.write_dashboard` 这个 celery 任务，没有写接口。
+`ingest.write_dashboard` 这个 celery 任务，没有写接口。路由由 `apps/ingest/api/urls.py`
+接管（2026-12 随域从 analysis 迁入，路径不变）。

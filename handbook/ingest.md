@@ -237,9 +237,7 @@ A10 与 F5 共享同一套 `Ltm*` 模型，但配置语义不同。两个 Saver 
 hillstone 模板用动态组名 `addresses.{{ address_name }}`，产出形如：
 
 ```python
-{"addresses": {"office": {"ip": ["10.0.0.0/24"]},
-               "web": {"host": ["1.1.1.1"],
-                       "range": [["3.3.3.1", "3.3.3.10"]]}}}
+{"addresses": {"office": {"ip": ["10.0.0.0/24"]}, "web": {"host": ["1.1.1.1"], "range": [["3.3.3.1", "3.3.3.10"]]}}}
 ```
 
 **地址簿名在字典的键上、不在记录体里**，所以父记录按字典键建
@@ -444,7 +442,7 @@ ingest/tasks.py: collect_dashboard(source)
        ├── zabbix/   查询编排层（client 单例与 DTO 已迁 core/integrations/providers/zabbix/）
        └── autotask/ 工单 / SLB / 巡检 HTTP 客户端 + pydantic DTO
   → 返回纯 dict payload（metrics / samples / cases / run，采样时刻 3 分钟对齐）
-  → 按 settings.DASHBOARD_WRITE_TASK send_task → analysis.write_dashboard（唯一写库入口）
+  → 按 settings.DASHBOARD_WRITE_TASK send_task → ingest.write_dashboard（唯一写库入口）
      成功心跳不建 Task；采集 / 投递 / 写库异常才由 core.tasks.record_failed_task 补失败记录
 
 链路带宽是独立链，不落库：
@@ -459,16 +457,15 @@ ingest 三张链路表（LinkScope / LinkPanel / LinkTarget） → collectors/li
 
 边界（都是刻意的）：
 
-- **只采集、不落库**：`collectors/` 不 import 任何 ORM 写操作，也不 import `analysis`
-  （依赖方向单向）。写库全在 `analysis.tasks.write_dashboard` 的一个事务里；链路缓存的
-  读取由 analysis 侧直接 `GET` 同一个 Redis key。
+- **只采集、不写业务库**：`collectors/` 只产纯 dict，写库全部走 `ingest.tasks.write_dashboard`
+  一个事务（采集 / 写库分任务、只靠任务名字符串衔接）；链路缓存的读取由读接口直查 Redis。
 - **失败隔离**：单组设备 / 单接口 / 单条链路失败只 warning 并跳过，不影响其余数据；
   设备组整批异常仍投一条 `run.status=failed` 让大屏可见，链路全部失败才抛，再向上抛让
   Celery 记 FAILURE。
 - **外部 DTO 用 pydantic + `netops.schema.ExtraModel`**（`extra="allow"`，透传原字段，工单的
   `zhixing` / `shijian` / `status` 这类现场字段不会被丢弃）。
-- **链路清单只认数据库三张表**（`ingest.LinkScope` / `LinkPanel` / `LinkTarget`；采集器不能
-  反向读 `analysis` 的表，旧 `analysis.LinkTarget` 已删）。`conf/links.json` 是种子数据，
+- **链路清单只认数据库三张表**（`ingest.LinkScope` / `LinkPanel` / `LinkTarget`）。
+  `conf/links.json` 是种子数据，
   `manage.py migrate_links_to_db` 导入；`subject` 是稳定数据键，`host` / `ifname` 只在本侧
   使用，不下发免认证接口。
 
@@ -484,6 +481,25 @@ python manage.py collect_dashboard zabbix --sync    # 本进程同步采集（�
 python manage.py migrate_links_to_db [--file x.json] # 链路种子配置同步进数据库（幂等，upsert + 删多余行）
 python manage.py refresh_link_cache [--check]       # 链路缓存（--check 只校验数据库链路配置）
 ```
+
+## 大屏供数模型与巡检（2026-12 迁入）
+
+大屏供数四张表（`DashboardMetric` / `MetricSample` / `ItsmCase` / `CollectionRun`，代理
+`RuntimeMonitor` 只给 admin「运行监控」页挂侧栏）与巡检五张表（`InspectionConfig` /
+`InspectionTarget` / `InspectionSample` / `InspectionMetricDaily` / `InspectionRun`）
+从 `analysis` 迁入 `ingest/models/` 包（`dashboard.py` / `inspection.py` 子模块，原
+`analysis_*` 表经迁移重命名为 `operator_*`，历史数据不动）。
+
+巡检链：beat 每分钟 `ingest.inspection_tick`（空跑不建 Task）→ 到点
+`ingest.dispatch_inspection` 读启用目标建一条 `inspection_run` 两阶段 `core.Task`
+→ `ingest.run_inspection_collect_stage`（统一引擎 `collectors/inspection.py`：解析 ID →
+批量取 history → 按天分桶，payload 落 `Stage.output_data`）→
+`ingest.run_inspection_write_stage`（唯一写库入口：回写目标缓存 → 明细 / 日统计 upsert →
+批次，并把当天统计物化成大屏 `DashboardMetric(inspection/device/list)`）；
+`ingest.prune_inspection` 每日建滚存 Task、`ingest.run_inspection_prune_stage` 按保留期清理。
+接口在 `apps/ingest/api/inspection.py`（`/api/ingest/inspection-*`）；大屏巡检面板由
+物化行驱动，两条链的完整口径见 [`dashboard.md`](dashboard.md) 与本节任务名（唯一定义处
+`netops/settings/base.py`）。
 
 ## Excel 批量导入（`device_import.py`）
 

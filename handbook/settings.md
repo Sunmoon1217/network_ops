@@ -122,7 +122,7 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `DASHBOARD_WRITE_TASK` | `analysis.write_dashboard` | 任务名的**唯一定义处**：`ingest.tasks.collect_dashboard` 按它 `send_task`（不 import analysis）。`tests/ingest/test_dashboard_collect.py` + `tests/analysis/test_dashboard_write.py` 对账 |
+| `DASHBOARD_WRITE_TASK` | `ingest.write_dashboard` | 任务名的**唯一定义处**：`ingest.tasks.collect_dashboard` 按它 `send_task`（采集 / 写库分任务、只靠任务名衔接）。`tests/ingest/test_dashboard_collect.py` + `tests/ingest/test_dashboard_write.py` 对账 |
 | `DASHBOARD_COLLECT_TASK_TYPE` | `dashboard_collect` | 大屏采集**失败记录**的 core 类型键（成功心跳不建 Task，`creatable=False`） |
 | `DASHBOARD_WRITE_TASK_TYPE` | `dashboard_write` | 大屏写库**失败记录**的 core 类型键（成功心跳不建 Task，`creatable=False`） |
 | `DASHBOARD_LINK_CACHE_TASK_TYPE` | `dashboard_link_cache` | 大屏链路缓存**失败记录**的 core 类型键（成功心跳不建 Task，`creatable=False`） |
@@ -131,7 +131,7 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 | `DASHBOARD_COLLECT_SECONDS` | `180` | 设备组采集周期（秒）：内置 beat 投递 `ingest.collect_dashboard("zabbix")`，**必须 > 0** |
 | `DASHBOARD_AUTOTASK_SECONDS` | `600` | 工单 / SLB / 巡检采集周期（秒）：投递 `ingest.collect_dashboard("autotask")`，外部系统较慢故默认更长 |
 | `DASHBOARD_LINKS_FILE` | `conf/links.json` | 链路种子文件路径（`manage.py migrate_links_to_db` 与文件加载用；采集清单权威在数据库三张链路表）。容器 `/etc/netops/conf/links.json`、宿主相对 `BASE_DIR` 解析 |
-| `DASHBOARD_LINK_CACHE_KEY` | `dashboard:link:series` | 链路缓存 key（常量，不支持 env 覆盖）；ingest 写、analysis 只读 |
+| `DASHBOARD_LINK_CACHE_KEY` | `dashboard:link:series` | 链路缓存 key（常量，不支持 env 覆盖）；ingest 写、读接口直读 |
 | `DASHBOARD_LINK_REFRESH_SECONDS` | `180` | beat 刷新周期（秒）；管理命令 `refresh_link_cache` 可立即刷新 |
 
 链路折线窗口（`DASHBOARD_LINK_WINDOW_HOURS`，默认 3）与缓存 TTL（`DASHBOARD_LINK_CACHE_TTL`，
