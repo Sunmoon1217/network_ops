@@ -73,6 +73,7 @@ network_ops/
 | settings 分层、环境变量全表、守卫矩阵 | [`handbook/settings.md`](handbook/settings.md) |
 | 采集/解析/入库链路、阶段推进、Saver 契约、并发与性能 | [`handbook/ingest.md`](handbook/ingest.md) |
 | 路径追踪、访问流、资产分析、队列监控 | [`handbook/analysis.md`](handbook/analysis.md) |
+| 大屏供数三条链（采集 / 写库 / 链路缓存）、读接口与前端 | [`handbook/dashboard.md`](handbook/dashboard.md) |
 | 资产模型与导入、admin 约定 | [`handbook/assets.md`](handbook/assets.md) |
 | 文档转换规则与 Dify 推送 | [`handbook/docs-domain.md`](handbook/docs-domain.md) |
 | MCP 工具子系统 | [`handbook/llmtools.md`](handbook/llmtools.md) |
@@ -327,6 +328,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   种子数据，`manage.py migrate_links_to_db` 同步 → Redis），`GET /api/dashboard/?group=linechart`
   直读缓存。这是全项目**唯一**用 `{status, message, result}` 包装的接口（旧大屏拦截器只取
   `res.result`）；任务名由 tests/ingest/test_dashboard_collect.py 等三个测试文件对账。
+  完整链路见 [`handbook/dashboard.md`](handbook/dashboard.md)。
 - **`asgi.py` 三层**：`django_application` → `_dispatch`（`/mcp*` 交 MCP，其余交 Django）→
   `LifespanApp`（握手 + `LIFESPAN_HOOKS`）。钩子清单只在 `asgi.py` 组合，基建不自己注册；
   换掉 uvicorn worker 就没有 lifespan（`LifespanApp` 会在首个请求上告警一次）。
