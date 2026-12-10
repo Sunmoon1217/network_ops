@@ -64,10 +64,6 @@ const STATE_LABEL = { ok: '正常', disabled: '停用', lost: '未找到' } as c
 const stateTagOf = (state: string) => STATE_TAG[state as keyof typeof STATE_TAG] ?? 'info'
 const stateLabelOf = (state: string) => STATE_LABEL[state as keyof typeof STATE_LABEL] ?? state
 
-/** 去重后顿号连接：面板池行的 order/ratio 显示池内成员的取值集合（逐成员值看成员行） */
-const uniqJoin = (vals: (number | null | undefined)[]) =>
-  [...new Set(vals.filter((v) => v !== null && v !== undefined))].join('、')
-
 /** 池及其成员 → pool 表行：`panel` 是该池的 member 表（严格依赖，展开池行才可见） */
 const buildPoolPanel = (device: number, pool: GtmChainPool): LbPoolRow => ({
   id: `pool-${device}-${pool.name}`,
@@ -160,10 +156,21 @@ const flatRows = computed(() => {
       fallback: '-',
       ttl: '-',
       poolMonitor: '-',
-      poolOrder: '-',
-      poolRatio: '-',
+      poolOrder: '',
+      poolRatio: '',
+      poolEnabled: '-',
     }
-    const emptyMember = { server: '', vs: '', order: '', ratio: '', memberMonitor: '', datacenter: '' }
+    const emptyMember = {
+      server: '',
+      vs: '',
+      order: '',
+      ratio: '',
+      memberMonitor: '',
+      serverMonitor: '',
+      vsMonitor: '',
+      vsEnabled: '',
+      datacenter: '',
+    }
     const prefix = `flat-w-${w.device}-${w.name}`
     if (!w.pools.length) {
       out.push({ ...wide, ...emptyPool, ...emptyMember, id: prefix, kind: 'wideip', label: w.name, tipLines: [] })
@@ -176,9 +183,10 @@ const flatRows = computed(() => {
         fallback: [p.fallback_mode, p.fallback_ip ? `（${p.fallback_ip}）` : ''].filter(Boolean).join('') || '-',
         ttl: p.ttl != null ? String(p.ttl) : '-',
         poolMonitor: p.monitor?.length ? p.monitor.join('、') : '-',
-        // 池级权重 = 池内成员取值集合去重（与展开面板的池行同义），成员行也带上下文
-        poolOrder: uniqJoin(p.members.map((m: GtmChainPool['members'][number]) => m.order)) || '-',
-        poolRatio: uniqJoin(p.members.map((m: GtmChainPool['members'][number]) => m.ratio)) || '-',
+        // wideip 级权重 = 池条目自身的 order/ratio（老数据没有 → 空、ratio 兜底 1，与明细面板同口径）
+        poolOrder: p.order != null ? String(p.order) : '',
+        poolRatio: p.ratio != null ? String(p.ratio) : '1',
+        poolEnabled: p.enabled == null ? '-' : p.enabled ? '启用' : '停用',
       }
       if (!p.members.length) {
         out.push({
@@ -209,6 +217,9 @@ const flatRows = computed(() => {
           order: m.order != null ? String(m.order) : '',
           ratio: m.ratio != null ? String(m.ratio) : '',
           memberMonitor: m.monitor || '',
+          serverMonitor: m.server_monitor || '',
+          vsMonitor: m.vs_monitor || '',
+          vsEnabled: m.vs_enabled == null ? '' : m.vs_enabled ? '启用' : '停用',
           datacenter: m.datacenter || '',
           state: m.found ? (m.status === 'disabled' ? 'disabled' : 'ok') : 'lost',
         }),
@@ -395,19 +406,29 @@ onMounted(() => {
           <!-- 只有 WideIP 自身的 lb_mode 上主表；池的算法/fallback/TTL/权重等一律进面板 -->
           <DataColumn prop="mode" label="负载算法" min-width="150" />
         </template>
-        <!-- 扁平宽表列组：按链层级排序——wideip 段 → 池段（权重/名/监控）→ 成员段 -->
+        <!-- 扁平宽表列组：按链层级排序——wideip 段 → 池段（权重/Enabled/名/监控）→ 成员段 → 解析值 → 状态 -->
         <template v-else>
           <DataColumn prop="domain" label="域名" min-width="170" show-overflow-tooltip />
           <DataColumn prop="rtype" label="记录类型" min-width="85" />
           <DataColumn prop="wideAlgo" label="WideIP算法" min-width="110" />
           <DataColumn prop="poolOrder" label="池Order" min-width="95" />
           <DataColumn prop="poolRatio" label="池Ratio" min-width="95" />
+          <DataColumn prop="poolEnabled" label="池Enabled" min-width="90" />
           <DataColumn prop="poolName" label="池名" min-width="130" />
           <DataColumn prop="poolMonitor" label="池监控" min-width="130" />
           <DataColumn prop="poolAlgo" label="池算法" min-width="150" />
           <DataColumn prop="fallback" label="fallback" min-width="160" />
           <DataColumn prop="ttl" label="TTL" min-width="70" />
-          <DataColumn label="名称" column-key="label" min-width="200">
+          <DataColumn prop="server" label="server" min-width="110" show-overflow-tooltip />
+          <DataColumn prop="vs" label="vs" min-width="150" show-overflow-tooltip />
+          <DataColumn prop="order" label="成员Order" min-width="95" />
+          <DataColumn prop="ratio" label="成员Ratio" min-width="95" />
+          <DataColumn prop="memberMonitor" label="成员监控" min-width="110" />
+          <DataColumn prop="serverMonitor" label="server监控" min-width="110" />
+          <DataColumn prop="vsMonitor" label="vs监控" min-width="110" />
+          <DataColumn prop="vsEnabled" label="vsEnabled" min-width="90" />
+          <DataColumn prop="datacenter" label="数据中心" min-width="105" />
+          <DataColumn label="解析值" column-key="label" min-width="200">
             <template #default="{ row }">
               <el-tooltip v-if="row.tipLines?.length" placement="top">
                 <template #content>
@@ -418,12 +439,6 @@ onMounted(() => {
               <span v-else>{{ row.label }}</span>
             </template>
           </DataColumn>
-          <DataColumn prop="server" label="server" min-width="110" show-overflow-tooltip />
-          <DataColumn prop="vs" label="vs" min-width="150" show-overflow-tooltip />
-          <DataColumn prop="order" label="成员Order" min-width="95" />
-          <DataColumn prop="ratio" label="成员Ratio" min-width="95" />
-          <DataColumn prop="memberMonitor" label="成员监控" min-width="110" />
-          <DataColumn prop="datacenter" label="数据中心" min-width="105" />
           <DataColumn label="状态" column-key="state" min-width="85">
             <template #default="{ row }">
               <el-tag v-if="row.state === 'ok'" type="success" size="small">正常</el-tag>

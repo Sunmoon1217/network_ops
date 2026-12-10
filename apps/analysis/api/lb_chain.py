@@ -284,17 +284,19 @@ def _gtm_rows(page: list[GtmWideip]) -> list[dict]:
     if wideip_pool_names:
         pools = {(p.device_id, p.name): p for p in GtmPool.objects.filter(device_id__in=device_ids, name__in=wideip_pool_names)}
 
-    # (device_id, server 名, vs 名) → GtmVServer；server 是 FK，名字与数据中心在 GtmServer 上
+    # (device_id, server 名, vs 名) → GtmVServer；server 是 FK，名字/数据中心/监控在 GtmServer 上
     vserver_index: dict[tuple[int, str, str], GtmVServer] = {}
     server_dc: dict[tuple[int, str], str] = {}
+    server_monitor: dict[tuple[int, str], str] = {}
     server_names: dict[int, str] = {}
     if device_ids:
-        # 一次查询同时建 id→名（vserver 索引用）与 (device_id, 名)→数据中心（成员列用）两个索引；
+        # 一次查询同时建 id→名（vserver 索引用）与 (device_id, 名)→数据中心/监控（成员列用）三个索引；
         # 后者的键必须是 device_id——写成 server.id 会在两者恰好相等时「蒙对」，套跑即错
-        servers_qs = GtmServer.objects.filter(device_id__in=device_ids).values_list("id", "device_id", "name", "datacenter")
-        for sid, sdev, sname, sdc in servers_qs.iterator():
+        servers_qs = GtmServer.objects.filter(device_id__in=device_ids).values_list("id", "device_id", "name", "datacenter", "monitor")
+        for sid, sdev, sname, sdc, smon in servers_qs.iterator():
             server_names[sid] = sname
             server_dc[(sdev, sname)] = sdc or ""
+            server_monitor[(sdev, sname)] = smon or ""
         for vs in GtmVServer.objects.filter(device_id__in=device_ids).select_related("server"):
             vserver_index[(vs.device_id, server_names.get(vs.server_id) or vs.server.name, vs.name)] = vs
 
@@ -321,6 +323,10 @@ def _gtm_rows(page: list[GtmWideip]) -> list[dict]:
                             "order": raw.get("order", raw.get("member_order")),
                             "ratio": raw.get("ratio", raw.get("member_ratio")),
                             "monitor": str(raw.get("monitor") or raw.get("member_monitor") or ""),
+                            # server / vs 两级的健康检查与 vs 启停来自反查到的对象；vs 缺失时为空/None
+                            "server_monitor": server_monitor.get((w.device_id, server_name), ""),
+                            "vs_monitor": (target.monitor if target else "") or "",
+                            "vs_enabled": target.enabled if target else None,
                             # 找不到 GtmVServer 就没有 IP——前端回退显示 server/vserver 名字；
                             # 数据中心只挂在 server 上，vs 缺失时仍能给出
                             "address": target.ip_address if target else None,
@@ -343,6 +349,8 @@ def _gtm_rows(page: list[GtmWideip]) -> list[dict]:
                     "fallback_ip": (pool.fallback_ip if pool else None) or "",
                     "ttl": pool.ttl if pool else None,
                     "monitor": (pool.monitor if pool else []) or [],
+                    # 池是否启用（GtmPool.is_active）；wideip 引用了但池缺失时给 None
+                    "enabled": pool.is_active if pool else None,
                     "members": member_out,
                 }
             )
@@ -444,19 +452,25 @@ GSLB_EXPORT_HEADERS = [
     "WideIP算法",
     "池Order",
     "池Ratio",
+    "池Enabled",
     "池名",
     "池监控",
     "池算法",
     "fallback",
     "TTL",
-    "名称",  # 成员地址#端口；回退行是池名 / 域名
+    "server",
+    "vs",
     "成员Order",
     "成员Ratio",
     "成员监控",
+    "server监控",
+    "vs监控",
+    "vsEnabled",
     "数据中心",
+    "解析值",  # 成员地址#端口；回退行是池名 / 域名
     "状态",
 ]
-GSLB_EXPORT_COLUMN_WIDTHS = (16, 24, 10, 14, 10, 10, 16, 22, 24, 20, 8, 24, 12, 12, 14, 14, 10)
+GSLB_EXPORT_COLUMN_WIDTHS = (16, 24, 10, 14, 10, 10, 10, 16, 22, 24, 20, 8, 14, 16, 12, 12, 14, 14, 14, 10, 14, 24, 10)
 
 _STATE_LABELS = {"ok": "正常", "disabled": "停用", "lost": "未找到"}
 
@@ -491,24 +505,27 @@ def _ltm_flat_rows(chain_rows: list[dict]) -> list[list]:
 
 
 def _gtm_flat_rows(chain_rows: list[dict]) -> list[list]:
-    """GSLB 扁平宽表：粒度规则同 LTM；池级 Order/Ratio = 池内成员取值集合去重。
+    """GSLB 扁平宽表：粒度规则同 LTM；池级 Order/Ratio = wideip 池条目自身的权重。
 
-    列序按链层级排：wideip 段 → 池段（权重→名→监控→算法/fallback/TTL）→ 成员段（名称领头）。
+    列序与前端扁平列组一致：wideip 段 → 池段（权重→Enabled→名→监控→算法/fallback/TTL）
+    → server/vs → 成员段（权重/三级监控/vsEnabled/数据中心）→ 解析值（倒数第二）→ 状态。
     """
     rows: list[list] = []
     for w in chain_rows:
         wide = [w["device_hostname"], w["name"], w["rtype"] or "-", w["lb_mode"] or "-"]
-        empty_pool = ["-"] * 7  # 池Order/池Ratio/池名/池监控/池算法/fallback/TTL
-        empty_member = ["", "", "", "", "-"]  # 成员Order/成员Ratio/成员监控/数据中心/状态
+        # server/vs/成员Order/成员Ratio/成员监控/server监控/vs监控/vsEnabled/数据中心
+        empty_member = [""] * 9
         if not w["pools"]:
-            rows.append(wide + empty_pool + [w["name"]] + empty_member)
+            rows.append(wide + ["-"] * 8 + empty_member + [w["name"], "-"])
             continue
         for p in w["pools"]:
             algo = " / ".join(x for x in (p["lb_mode"], p["alternate_mode"]) if x) or "-"
             fallback = (p["fallback_mode"] or "") + (f"（{p['fallback_ip']}）" if p["fallback_ip"] else "")
             pool_seg = [
-                "、".join(str(x) for x in sorted({m["order"] for m in p["members"] if m["order"] is not None})) or "-",
-                "、".join(str(x) for x in sorted({m["ratio"] for m in p["members"] if m["ratio"] is not None})) or "-",
+                "" if p["order"] is None else str(p["order"]),
+                # ratio 老数据没有 → 兜底 1（与前端扁平列、明细面板同口径）
+                "1" if p["ratio"] is None else str(p["ratio"]),
+                "-" if p["enabled"] is None else ("启用" if p["enabled"] else "停用"),
                 p["name"],
                 "、".join(p["monitor"]) or "-",
                 algo,
@@ -516,19 +533,23 @@ def _gtm_flat_rows(chain_rows: list[dict]) -> list[list]:
                 str(p["ttl"]) if p["ttl"] is not None else "-",
             ]
             if not p["members"]:
-                rows.append(wide + pool_seg + [p["name"]] + empty_member)
+                rows.append(wide + pool_seg + empty_member + [p["name"], "-"])
                 continue
             for m in p["members"]:
                 label = _join_ip_port(m["address"], m["port"]) if m["found"] and m["address"] else f"{m['server']}/{m['vserver']}"
                 state_key = "lost" if not m["found"] else ("disabled" if m["status"] == "disabled" else "ok")
                 member_seg = [
+                    m["server"],
+                    m["vserver"],
                     "" if m["order"] is None else str(m["order"]),
                     "" if m["ratio"] is None else str(m["ratio"]),
                     m["monitor"],
+                    m["server_monitor"],
+                    m["vs_monitor"],
+                    "" if m["vs_enabled"] is None else ("启用" if m["vs_enabled"] else "停用"),
                     m["datacenter"],
-                    _STATE_LABELS.get(state_key, "-"),
                 ]
-                rows.append(wide + pool_seg + [label] + member_seg)
+                rows.append(wide + pool_seg + member_seg + [label, _STATE_LABELS.get(state_key, "-")])
     return rows
 
 

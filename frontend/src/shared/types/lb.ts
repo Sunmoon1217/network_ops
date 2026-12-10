@@ -51,6 +51,12 @@ export interface GtmChainMember {
   ratio: number | null
   /** 成员级健康检查（单值） */
   monitor: string
+  /** server 级健康检查（GtmServer.monitor，反查得来） */
+  server_monitor?: string
+  /** vs 级健康检查（GtmVServer.monitor，反查得来） */
+  vs_monitor?: string
+  /** vs 启停（GtmVServer.enabled，反查得来；vs 缺失时 null） */
+  vs_enabled?: boolean | null
   /** 所属 server 的数据中心（vs 缺失时也给得出） */
   datacenter: string
 }
@@ -65,6 +71,8 @@ export interface GtmChainPool {
   ttl: number | null
   /** 池级健康检查类型列表（hover 弹出与监控列共用） */
   monitor: string[]
+  /** 池是否启用（GtmPool.is_active；池记录缺失时 null） */
+  enabled?: boolean | null
   /** wideip 级权重：f5_gtm wideip 组里每个池自己的 order/ratio（老数据没有 → null） */
   order?: number | null
   ratio?: number | null
@@ -117,15 +125,22 @@ export interface GtmFlatRow {
   fallback: string
   ttl: string
   poolMonitor: string
-  /** 池级调度权重 = 池内成员取值集合去重（与展开面板的池行同义），与成员自身值分列 */
+  /** 池级调度权重 = wideip 池条目自身的 order/ratio（老数据没有 → 空/ratio 兜底 1） */
   poolOrder: string
   poolRatio: string
+  /** 池是否启用（启用/停用/池缺失时 '-'） */
+  poolEnabled: string
   /** 成员段（回退行为空串/ '-'）；server / vs 与明细面板一致拆成两列 */
   server: string
   vs: string
   order: string
   ratio: string
+  /** 三级健康检查：成员（池成员条目自带）/ server / vs（均反查 GtmServer、GtmVServer） */
   memberMonitor: string
+  serverMonitor: string
+  vsMonitor: string
+  /** vs 启停（启用/停用；vs 缺失时空串） */
+  vsEnabled: string
   datacenter: string
   state?: 'ok' | 'disabled' | 'lost'
   /** 该行是否命中同名配置不一致（集群接口） */
