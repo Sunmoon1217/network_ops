@@ -454,7 +454,10 @@ ingest 三张链路表（LinkScope / LinkPanel / LinkTarget） → collectors/li
   → GET /api/dashboard/?group=linechart 直读
 ```
 
-边界（四条，都是刻意的）：
+三条链的完整梳理（payload 契约、写库幂等、读接口、beat 调度与启动钩子、前端消费、
+任务名与测试对账）独立成文：[`dashboard.md`](dashboard.md)。
+
+边界（都是刻意的）：
 
 - **只采集、不落库**：`collectors/` 不 import 任何 ORM 写操作，也不 import `analysis`
   （依赖方向单向）。写库全在 `analysis.tasks.write_dashboard` 的一个事务里；链路缓存的
@@ -469,29 +472,8 @@ ingest 三张链路表（LinkScope / LinkPanel / LinkTarget） → collectors/li
   `manage.py migrate_links_to_db` 导入；`subject` 是稳定数据键，`host` / `ifname` 只在本侧
   使用，不下发免认证接口。
 
-任务名对账：`tests/ingest/test_dashboard_collect.py`（采集侧）+ `tests/ingest/test_link_cache.py`
-（链路缓存）+ `tests/analysis/test_dashboard_write.py`（写库侧）。**大屏三条链全部由内置 beat
-投递**（条目清单在 `core/taskcatalog.py`，由 `seed_periodic_tasks` 播种进 DB——只在缺失时创建，
-之后以 DB 为准，admin「周期任务目录」里归在「大屏供数」分组、可开关）：
-
-| 条目 | 任务 | 周期（首次播种取 settings） |
-|------|------|------|
-| `dashboard-link-cache` | `ingest.refresh_link_cache` | `DASHBOARD_LINK_REFRESH_SECONDS`（180s） |
-| `dashboard-collect-zabbix` | `ingest.collect_dashboard("zabbix")` | `DASHBOARD_COLLECT_SECONDS`（180s） |
-| `dashboard-collect-autotask` | `ingest.collect_dashboard("autotask")` | `DASHBOARD_AUTOTASK_SECONDS`（600s） |
-
-投递与执行仍分离：beat 只发消息，采集与落库都在 worker（`-Q celery,access_flow` 已含默认队列）。
-若现场还留着仓库外的调度器（cron 里调 `collect_dashboard.delay`），**必须先停掉**，否则同一份数据
-会被采两遍（落库幂等不脏，但外部接口压力翻倍）。
-
-两个容易误判的点：
-
-- **新条目首轮不是立刻发**：interval 条目在加入时把 `last_run_at` 记为当前时刻
-  （`celery.beat.Entry`），第一次发送要等满一个周期。所以 beat 刚重启后 Autotask（600s）要等
-  10 分钟才会出现 `Sending due task`——`entrypoint/beat.sh` 启动钩子用
-  `manage.py collect_dashboard` 先补投一次，避免大屏空 10 分钟。
-- **beat 日志里的「生效调度」**：启动钩子会把 DB 调度表的条目名打进日志。条目缺失说明播种没跑
-  （DB 不可达，看启动警告）或迁移没跑（表不存在），而不是调度配置写错了。
+投递与执行分离：beat 只发消息，采集与落库都在 worker；新 interval 条目首轮要等满一个周期
+（启动钩子已补投），仓库外的调度器必须先停，否则同一份数据采两遍。
 
 手工触发与排障（不需要等 beat）：
 

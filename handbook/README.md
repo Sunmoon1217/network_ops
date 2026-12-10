@@ -25,6 +25,7 @@
 | [`integrations.md`](integrations.md) | core 外部连接实例：Provider 协议、注册/取用/释放、Zabbix 单例与循环亲和、与被管设备连接的边界 |
 | [`ingest.md`](ingest.md) | 配置采集/解析/入库链路：阶段推进、编排入口、Saver 契约、批量导入 |
 | [`analysis.md`](analysis.md) | 路径追踪、策略展开、访问流链路（队列/背压/单写者/事故复盘）、监控口径 |
+| [`dashboard.md`](dashboard.md) | 总览大屏供数：落库链（采集/写库）、链路缓存链、免认证读接口、beat 调度与启动钩子、前端消费 |
 | [`assets.md`](assets.md) | 资产模型与 API：查询约定、导入流程、序列化器分工 |
 | [`docs-domain.md`](docs-domain.md) | 文档转换规则（md / 自包含 html / pdf）与 Dify 知识库推送 |
 | [`llmtools.md`](llmtools.md) | MCP 工具子系统：注册表、查询计划编译、域接入契约、生命周期约束 |

@@ -341,94 +341,17 @@ worker 实际执行史，与「任务列表」里的业务 `Task` 是两个体�
 
 ## 大屏供数（Dashboard）
 
-两条链，接缝仍是「只认任务名字符串」：设备状态 / 工单 / SLB / 巡检仍落库；**链路带宽**
-改为 Zabbix 直取 + Redis 缓存，不落库。
+大屏的完整梳理（落库链 / 链路缓存链 / 免认证读接口 / beat 调度 / 前端消费 / 测试对账）
+独立成文：[`dashboard.md`](dashboard.md)。本域只承担两块：
 
-```
-ingest.collect_dashboard(source)        # 设备组 / Autotask：纯 dict payload
-  ← 内置 beat 投递：zabbix 每 DASHBOARD_COLLECT_SECONDS（180s）
-                   autotask 每 DASHBOARD_AUTOTASK_SECONDS（600s）
-  → send_task(settings.DASHBOARD_WRITE_TASK)
-analysis.write_dashboard(payload)       # 唯一写库入口（一个事务内 upsert）
+- **唯一写库入口**：`analysis.tasks.write_dashboard`，一个事务 upsert
+  `DashboardMetric` / `MetricSample` / `ItsmCase` 并追加 `CollectionRun`
+  （`analysis/models/dashboard.py`，四张表均未注册 admin）；
+- **只读接口**：`GET /api/dashboard/`（免认证、全项目唯一 `{status, message, result}`
+  包装）与 `GET /api/dashboard/cabinets/`（机柜 / 设备 U 位最小投影）。
 
-ingest 三张链路表（LinkScope / LinkPanel / LinkTarget）  # 链路清单与展示 label 的唯一权威
-  → ingest.refresh_link_cache           # beat 周期 / 管理命令 / beat 启动钩子
-  → Zabbix history.get（3 分钟分桶，多监控项取 max）
-  → SET dashboard:link:series（TTL > 刷新周期）
-
-GET /api/dashboard/                     # 只读：指标表 + 链路缓存
-```
-
-**写库（`analysis/tasks.py: write_dashboard`）**：事务内 `update_or_create`
-`DashboardMetric` / `MetricSample` / `ItsmCase`；工单再物化成 `panel=itsmtask` 的指标行；
-全量快照里消失的工单置 `is_active=False` 并删旧指标；每批另写一行 `CollectionRun`（不覆盖，
-供新鲜度审计）。唯一键保证**重复投递幂等**。
-
-**两种投递方式**（`settings/base.py`）：默认 payload 随消息直投（A 方案）；
-`DASHBOARD_PAYLOAD_VIA_REDIS=1` 时存 Redis、只投 `{"__redis_key__": …}`（C 方案，避免大 payload
-塞进 broker 消息），TTL `DASHBOARD_PAYLOAD_TTL=600`，写库侧取完即删、key 丢失直接报错。
-
-**任务记录（只记异常）**：大屏是高频心跳，**成功不建** `core.Task`；异常时由
-`core.tasks.record_failed_task` 补一条 `failed` 记录（单阶段、任务页可见，不投递、不重试）：
-
-- `ingest.collect_dashboard`：采集 `run.status=failed`、采集抛异常、投递写库任务失败；
-- `analysis.write_dashboard`：payload 解析失败、写库事务失败；
-- `ingest.refresh_link_cache`：全部链路不可用（`LinkCollectionError`）或基础设施异常。
-
-任务类型分别是 `dashboard_collect` / `dashboard_write` / `dashboard_link_cache`
-（`creatable=False`，只用于失败展示）；正常心跳的观测仍看 `CollectionRun` / Redis。
-
-**模型（`analysis/models/dashboard.py`）**：
-
-| 模型 | 用途 |
-|------|------|
-| `DashboardMetric` | 当前值（EAV：`panel` / `group` / `name` / `value`，`value` 是 JSONField 保住 `string \| number`） |
-| `MetricSample` | 时序（唯一键含 `sampled_at`，同一时间点重跑不重复；为将来转 TimescaleDB hypertable 留路） |
-| `ItsmCase` | 工单快照（`is_active` 标记本轮是否仍在） |
-| `CollectionRun` | 每批采集一行（status / 时间 / 计数），只追加 |
-
-> 旧 `LinkTarget` 表已删除（采集器不能反向读 analysis 的表，链路清单迁到 ingest 侧三张链路表，
-> 见 [`ingest.md`](ingest.md)）。
-
-**读接口**：`GET /api/dashboard/?panel=&group=&name=`（`analysis/api/dashboard.py`）只读；
-`group=linechart` 或 `name=bandwidth-*` 时**不查 `MetricSample`**，读 Redis 缓存
-`dashboard:link:series` 并拼回旧 EAV 行视图；响应的 `meta` 带脱敏的 panels / scopes /
-target label（不含 host / ifname），前端一次请求拿全。缓存未生成时返回空数组，前端保留
-上一次成功结果。它是全项目唯一用 `{status, message, result}` 包装的响应。契约测试：
-`tests/ingest/test_dashboard_collect.py` + `tests/ingest/test_link_cache.py` +
-`tests/analysis/test_dashboard_write.py` + `tests/analysis/test_dashboard_api.py`。
-
-### 链路带宽：配置、缓存与刷新
-
-- **配置**：数据库三张表（`ingest.LinkScope` 分组中文名 / `ingest.LinkPanel` 图题与 scope
-  分组 / `ingest.LinkTarget` 链路清单），admin 可改、改动即时生效。`conf/links.json` 退化为
-  种子数据：`python manage.py migrate_links_to_db [--file x.json]` 按自然键全量同步（upsert +
-  删多余行，幂等），文件本身仍入库、随版本走。`subject` 是稳定数据键，`label` 可随意改；
-  `host` / `ifname` 只给采集侧，不下发免认证接口。
-- **刷新**：`ingest.refresh_link_cache`（beat 周期 `DASHBOARD_LINK_REFRESH_SECONDS`，默认
-  180s）与管理命令 `python manage.py refresh_link_cache [--check]`；beat 启动时先同步刷一次
-  （失败不阻塞，下个周期重试）。TTL `DASHBOARD_LINK_CACHE_TTL`（运行时参数，默认 600s）大于
-  刷新周期，Zabbix 抖动时还能读到上一份；折线窗口 `DASHBOARD_LINK_WINDOW_HOURS`（运行时参数，
-  默认 3 小时）同样是后台「运行时参数」可改，下一轮刷新生效。
-- **失败隔离**：单条链路失败只 warning、其余照常；全部失败抛 `LinkCollectionError`（消息里
-  带每个 target 的原因摘要、`from None` 去掉异常链），全挂时**不再逐条 warning**。
-  - 管理命令：异常照旧上抛 → 非零退出（`refresh_link_cache` 的 `CommandError`）。
-  - Celery 任务：`refresh_link_cache_task` **捕获 `LinkCollectionError`**，记一条 `ERROR`
-    并返回 `{"status": "failed", "error": ...}`，**不 raise**——外部源整体不可用时 worker
-    日志不再打整段 traceback（180s 一轮会刷屏），下个周期自动重试；Redis / 数据库
-    这类真实故障仍上抛，Celery 记 FAILURE、traceback 保留。两类失败都会补一条
-    `dashboard_link_cache` 失败 Task（成功心跳不入表）。
-- **缓存未生成时的降级**：`read_link_cache()` 返回 `None` 时，读接口用
-  `empty_link_payload()` 下发「静态 meta + `points: []` + `refreshed_at: null`」空壳——
-  **不写 Redis、不造 0 值曲线**（全 0 会把 Zabbix 全挂伪装成零流量）。meta 来自
-  `ingest` 三张链路表（`LinkConfig.meta()`，每次读库、改动即时生效），前端据此仍能拿到
-  panels / scopes / targets 画出空图框并显示「暂无链路采样数据」，而不是整块折线图消失；
-  `refreshed_at` 为空且前端仍保留旧图时提示「数据未更新，显示上一次结果」，避免热重启后的静默陈旧。
-- **前端**：`LinkBandwidthWidget` 不再硬编码 `SCOPE_LABELS` / `SUBJECT_LABELS`，label、分组、
-  停用过滤都来自响应 `meta`；全量取（3 小时窗口约几十 KB），新数据到达前保留旧值，
-  `LineCharts` 用 `replaceMerge` 清掉已删除的 series。
-- 前端那份 `dashboard.config.json` 没有采用（只改 UI，不解决「监控哪几条线」）；
-  `MetricSample` 里旧的 `link_bandwidth` 样本不再被读，可忽略；`LinkTarget` 表仍未启用。
+采集侧在 ingest（见 [`ingest.md`](ingest.md)）；链路配置的权威源在 ingest 三张链路表
+（采集器不能反向读 analysis 的表，旧 `LinkTarget` 表已删除）。
 
 ## 巡检（`ingest/collectors/inspection.py` + `analysis/models/inspection.py`）
 
