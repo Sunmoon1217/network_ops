@@ -91,3 +91,16 @@ def test_empty_link_payload_has_no_fabricated_points():
     assert payload["points"] == []
     assert payload["refreshed_at"] is None
     assert {"panels", "scopes", "targets"} <= set(payload)
+
+
+@pytest.mark.django_db
+def test_link_linechart_without_link_config_returns_empty(monkeypatch):
+    """数据库没导入过链路配置：不报错，直接返回空 result 与空 meta。"""
+    monkeypatch.setattr("ingest.api.dashboard.read_link_cache", lambda: None)
+
+    response = APIClient().get("/api/dashboard/?group=linechart")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["result"] == []
+    assert body["meta"] == {"panels": [], "scopes": {}, "targets": [], "window_hours": None, "refreshed_at": None}
