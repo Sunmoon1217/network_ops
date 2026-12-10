@@ -375,15 +375,17 @@ def test_gtm_export_flat_rows_and_widths(api):
     # _seed_gtm_search：www 1 池 1 成员 + api 1 池 1 成员 = 2 成员行
     assert len(rows) == 2
     # 列序按链层级：设备/域名/记录类型/WideIP算法/池Order/池Ratio/池Enabled/池名/池监控/池算法/fallback/
-    #       TTL/server/vs/成员Order/成员Ratio/成员监控/server监控/vs监控/vsEnabled/数据中心/解析值/状态
+    #       TTL/成员Order/成员Ratio/成员监控/成员Enabled/解析值/server/数据中心/server监控/vs/vs监控/vsEnabled
     www = [r for r in rows if r[1] == "www.example.com"][0]
     assert www[8] == "gtm_https、icmp"  # 池监控
-    assert www[14] in ("", None)  # 成员Order：seed 成员 dict 无 order → 空（xlsx 空格读回 None）
+    assert www[12] in ("", None)  # 成员Order：seed 成员 dict 无 order → 空（xlsx 空格读回 None）
     assert www[4] in ("", None)  # 池Order：wideip 池条目是老形态纯池名 → 空
     assert www[5] == "1"  # 池Ratio：老数据无 ratio → 兜底 1
     assert www[6] == "启用"  # 池Enabled：GtmPool.is_active 默认 True
-    assert www[17] == "icmp"  # server监控（GtmServer.monitor）
-    assert www[18] == "dns"  # vs监控（GtmVServer.monitor）
-    assert www[19] == "启用"  # vsEnabled：GtmVServer.enabled 默认 True
-    assert www[21] == "10.9.9.1#53"  # 解析值：倒数第二列
-    assert www[22] == "正常"  # 成员 found（vsA 有 GtmVServer）→ 状态中文标签
+    assert www[15] == "正常"  # 成员Enabled：成员 found（vsA 有 GtmVServer）→ 中文标签
+    assert www[16] == "10.9.9.1#53"  # 解析值：成员地址#端口
+    assert www[17] == "srvA"  # server
+    assert www[19] == "icmp"  # server监控（GtmServer.monitor）
+    assert www[20] == "vsA"  # vs
+    assert www[21] == "dns"  # vs监控（GtmVServer.monitor）
+    assert www[22] == "启用"  # vsEnabled：GtmVServer.enabled 默认 True

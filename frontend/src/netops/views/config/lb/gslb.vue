@@ -406,7 +406,7 @@ onMounted(() => {
           <!-- 只有 WideIP 自身的 lb_mode 上主表；池的算法/fallback/TTL/权重等一律进面板 -->
           <DataColumn prop="mode" label="负载算法" min-width="150" />
         </template>
-        <!-- 扁平宽表列组：按链层级排序——wideip 段 → 池段（权重/Enabled/名/监控）→ 成员段 → 解析值 → 状态 -->
+        <!-- 扁平宽表列组：按链层级排序——wideip 段 → 池段（权重/Enabled/名/监控）→ 成员段（权重/监控/状态）→ 解析值 → server/vs 段 -->
         <template v-else>
           <DataColumn prop="domain" label="域名" min-width="170" show-overflow-tooltip />
           <DataColumn prop="rtype" label="记录类型" min-width="85" />
@@ -419,15 +419,17 @@ onMounted(() => {
           <DataColumn prop="poolAlgo" label="池算法" min-width="150" />
           <DataColumn prop="fallback" label="fallback" min-width="160" />
           <DataColumn prop="ttl" label="TTL" min-width="70" />
-          <DataColumn prop="server" label="server" min-width="110" show-overflow-tooltip />
-          <DataColumn prop="vs" label="vs" min-width="150" show-overflow-tooltip />
           <DataColumn prop="order" label="成员Order" min-width="95" />
           <DataColumn prop="ratio" label="成员Ratio" min-width="95" />
           <DataColumn prop="memberMonitor" label="成员监控" min-width="110" />
-          <DataColumn prop="serverMonitor" label="server监控" min-width="110" />
-          <DataColumn prop="vsMonitor" label="vs监控" min-width="110" />
-          <DataColumn prop="vsEnabled" label="vsEnabled" min-width="90" />
-          <DataColumn prop="datacenter" label="数据中心" min-width="105" />
+          <DataColumn label="成员Enabled" column-key="state" min-width="100">
+            <template #default="{ row }">
+              <el-tag v-if="row.state === 'ok'" type="success" size="small">正常</el-tag>
+              <el-tag v-else-if="row.state === 'disabled'" type="info" size="small">停用</el-tag>
+              <el-tag v-else-if="row.state === 'lost'" type="warning" size="small">未找到</el-tag>
+              <span v-else class="muted">-</span>
+            </template>
+          </DataColumn>
           <DataColumn label="解析值" column-key="label" min-width="200">
             <template #default="{ row }">
               <el-tooltip v-if="row.tipLines?.length" placement="top">
@@ -439,14 +441,12 @@ onMounted(() => {
               <span v-else>{{ row.label }}</span>
             </template>
           </DataColumn>
-          <DataColumn label="状态" column-key="state" min-width="85">
-            <template #default="{ row }">
-              <el-tag v-if="row.state === 'ok'" type="success" size="small">正常</el-tag>
-              <el-tag v-else-if="row.state === 'disabled'" type="info" size="small">停用</el-tag>
-              <el-tag v-else-if="row.state === 'lost'" type="warning" size="small">未找到</el-tag>
-              <span v-else class="muted">-</span>
-            </template>
-          </DataColumn>
+          <DataColumn prop="server" label="server" min-width="110" show-overflow-tooltip />
+          <DataColumn prop="datacenter" label="数据中心" min-width="105" />
+          <DataColumn prop="serverMonitor" label="server监控" min-width="110" />
+          <DataColumn prop="vs" label="vs" min-width="150" show-overflow-tooltip />
+          <DataColumn prop="vsMonitor" label="vs监控" min-width="110" />
+          <DataColumn prop="vsEnabled" label="vsEnabled" min-width="90" />
         </template>
       </DataTable>
     </div>

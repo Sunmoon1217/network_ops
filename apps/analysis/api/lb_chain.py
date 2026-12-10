@@ -458,19 +458,19 @@ GSLB_EXPORT_HEADERS = [
     "池算法",
     "fallback",
     "TTL",
-    "server",
-    "vs",
     "成员Order",
     "成员Ratio",
     "成员监控",
+    "成员Enabled",  # 成员状态：正常 / 停用 / 未找到
+    "解析值",  # 成员地址#端口；回退行是池名 / 域名
+    "server",
+    "数据中心",
     "server监控",
+    "vs",
     "vs监控",
     "vsEnabled",
-    "数据中心",
-    "解析值",  # 成员地址#端口；回退行是池名 / 域名
-    "状态",
 ]
-GSLB_EXPORT_COLUMN_WIDTHS = (16, 24, 10, 14, 10, 10, 10, 16, 22, 24, 20, 8, 14, 16, 12, 12, 14, 14, 14, 10, 14, 24, 10)
+GSLB_EXPORT_COLUMN_WIDTHS = (16, 24, 10, 14, 10, 10, 10, 16, 22, 24, 20, 8, 12, 12, 14, 10, 24, 14, 14, 14, 16, 14, 10)
 
 _STATE_LABELS = {"ok": "正常", "disabled": "停用", "lost": "未找到"}
 
@@ -508,15 +508,19 @@ def _gtm_flat_rows(chain_rows: list[dict]) -> list[list]:
     """GSLB 扁平宽表：粒度规则同 LTM；池级 Order/Ratio = wideip 池条目自身的权重。
 
     列序与前端扁平列组一致：wideip 段 → 池段（权重→Enabled→名→监控→算法/fallback/TTL）
-    → server/vs → 成员段（权重/三级监控/vsEnabled/数据中心）→ 解析值（倒数第二）→ 状态。
+    → 成员段（权重/监控/状态）→ 解析值 → server 段（server→数据中心→监控）→ vs 段（vs→监控→Enabled）。
     """
     rows: list[list] = []
     for w in chain_rows:
         wide = [w["device_hostname"], w["name"], w["rtype"] or "-", w["lb_mode"] or "-"]
-        # server/vs/成员Order/成员Ratio/成员监控/server监控/vs监控/vsEnabled/数据中心
-        empty_member = [""] * 9
+
+        def empty_member(label: str) -> list[str]:
+            # 成员Order/成员Ratio/成员监控/成员Enabled/解析值/server/数据中心/server监控/vs/vs监控/vsEnabled
+            # 回退行（无池 / 池无成员）只有解析值有名字，成员状态给 '-'
+            return ["", "", "", "-", label, "", "", "", "", "", ""]
+
         if not w["pools"]:
-            rows.append(wide + ["-"] * 8 + empty_member + [w["name"], "-"])
+            rows.append(wide + ["-"] * 8 + empty_member(w["name"]))
             continue
         for p in w["pools"]:
             algo = " / ".join(x for x in (p["lb_mode"], p["alternate_mode"]) if x) or "-"
@@ -533,23 +537,25 @@ def _gtm_flat_rows(chain_rows: list[dict]) -> list[list]:
                 str(p["ttl"]) if p["ttl"] is not None else "-",
             ]
             if not p["members"]:
-                rows.append(wide + pool_seg + empty_member + [p["name"], "-"])
+                rows.append(wide + pool_seg + empty_member(p["name"]))
                 continue
             for m in p["members"]:
                 label = _join_ip_port(m["address"], m["port"]) if m["found"] and m["address"] else f"{m['server']}/{m['vserver']}"
                 state_key = "lost" if not m["found"] else ("disabled" if m["status"] == "disabled" else "ok")
                 member_seg = [
-                    m["server"],
-                    m["vserver"],
                     "" if m["order"] is None else str(m["order"]),
                     "" if m["ratio"] is None else str(m["ratio"]),
                     m["monitor"],
+                    _STATE_LABELS.get(state_key, "-"),
+                    label,
+                    m["server"],
+                    m["datacenter"],
                     m["server_monitor"],
+                    m["vserver"],
                     m["vs_monitor"],
                     "" if m["vs_enabled"] is None else ("启用" if m["vs_enabled"] else "停用"),
-                    m["datacenter"],
                 ]
-                rows.append(wide + pool_seg + member_seg + [label, _STATE_LABELS.get(state_key, "-")])
+                rows.append(wide + pool_seg + member_seg)
     return rows
 
 
