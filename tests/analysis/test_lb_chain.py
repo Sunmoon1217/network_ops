@@ -114,9 +114,13 @@ def test_gtm_chain_resolves_member_ip_via_vserver(api):
     assert member["found"] is True
     assert (member["address"], member["port"]) == ("10.2.2.2", "53")
     assert (member["server"], member["vserver"]) == ("srv1", "vs1")
-    # 三级：成员调度权重 + 成员级健康检查 + 所属 server 的数据中心
+    # 三级：成员调度权重 + 三级健康检查 + 所属 server 的数据中心 / vs 启停
     assert (member["order"], member["ratio"], member["monitor"]) == (2, 10, "icmp")
     assert member["datacenter"] == "DC1"
+    assert member["server_monitor"] == ""  # server 未配 monitor
+    assert member["vs_monitor"] == ""
+    assert member["vs_enabled"] is True  # GtmVServer.enabled 默认 True
+    assert pool["enabled"] is True  # 池是否启用 = GtmPool.is_active
 
 
 @pytest.mark.django_db
@@ -370,10 +374,18 @@ def test_gtm_export_flat_rows_and_widths(api):
     rows = [[c.value for c in row] for row in sheet.iter_rows(min_row=2)]
     # _seed_gtm_search：www 1 池 1 成员 + api 1 池 1 成员 = 2 成员行
     assert len(rows) == 2
-    # 列序按链层级：设备/域名/记录类型/WideIP算法/池Order/池Ratio/池名/池监控/池算法/fallback/
-    #       TTL/名称/成员Order/成员Ratio/成员监控/数据中心/状态
+    # 列序按链层级：设备/域名/记录类型/WideIP算法/池Order/池Ratio/池Enabled/池名/池监控/池算法/fallback/
+    #       TTL/成员Order/成员Ratio/成员监控/成员Enabled/解析值/server/数据中心/server监控/vs/vs监控/vsEnabled
     www = [r for r in rows if r[1] == "www.example.com"][0]
-    assert www[7] == "gtm_https、icmp"  # 池监控
+    assert www[8] == "gtm_https、icmp"  # 池监控
     assert www[12] in ("", None)  # 成员Order：seed 成员 dict 无 order → 空（xlsx 空格读回 None）
-    assert www[4] == "-"  # 池Order：成员集合为空 → '-'
-    assert www[16] == "正常"  # 成员 found（vsA 有 GtmVServer）→ 状态中文标签
+    assert www[4] in ("", None)  # 池Order：wideip 池条目是老形态纯池名 → 空
+    assert www[5] == "1"  # 池Ratio：老数据无 ratio → 兜底 1
+    assert www[6] == "启用"  # 池Enabled：GtmPool.is_active 默认 True
+    assert www[15] == "正常"  # 成员Enabled：成员 found（vsA 有 GtmVServer）→ 中文标签
+    assert www[16] == "10.9.9.1#53"  # 解析值：成员地址#端口
+    assert www[17] == "srvA"  # server
+    assert www[19] == "icmp"  # server监控（GtmServer.monitor）
+    assert www[20] == "vsA"  # vs
+    assert www[21] == "dns"  # vs监控（GtmVServer.monitor）
+    assert www[22] == "启用"  # vsEnabled：GtmVServer.enabled 默认 True

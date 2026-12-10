@@ -364,6 +364,8 @@ class GtmServerSaver(BaseSaver):
                     "ip_address": vs.get("vs_address") or None,
                     "port": str(vs.get("vs_port") or ""),
                     "monitor": self._leaf(vs.get("vs_monitor")),
+                    # 模板 enabled 0/1；手工 payload 退回 status 键
+                    "enabled": status_enabled(vs, "status"),
                 }
             )
 

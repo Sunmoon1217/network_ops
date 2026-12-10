@@ -397,6 +397,7 @@ class GtmVServer(ConfigBase):
     ip_address = models.GenericIPAddressField(null=True, blank=True, verbose_name="地址")
     port = models.CharField(max_length=15, blank=True, default="", verbose_name="端口")
     monitor = models.CharField(max_length=255, blank=True, default="", verbose_name="监控")
+    enabled = models.BooleanField(default=True, verbose_name="启用")
 
     if TYPE_CHECKING:
         server_id: int
