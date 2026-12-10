@@ -8,8 +8,11 @@ import pytest
 from django.conf import settings
 from django.utils import timezone
 
-from analysis import tasks as analysis_tasks
-from analysis.models import (
+from core import tasktypes
+from core.models import Stage, Task
+from ingest import tasks as ingest_tasks
+from ingest.collectors import inspection as inspection_collector
+from ingest.models import (
     DashboardMetric,
     InspectionConfig,
     InspectionMetricDaily,
@@ -17,32 +20,28 @@ from analysis.models import (
     InspectionSample,
     InspectionTarget,
 )
-from core import tasktypes
-from core.models import Stage, Task
-from ingest import tasks as ingest_tasks
-from ingest.collectors import inspection as inspection_collector
 
 DAY = "2026-11-24"
 
 
 def test_task_names_match_settings():
-    assert getattr(analysis_tasks.inspection_tick, "name") == settings.INSPECTION_TICK_TASK
-    assert getattr(analysis_tasks.dispatch_inspection, "name") == settings.INSPECTION_DISPATCH_TASK
-    assert getattr(analysis_tasks.run_inspection_write_stage, "name") == settings.INSPECTION_WRITE_TASK
-    assert getattr(analysis_tasks.prune_inspection, "name") == settings.INSPECTION_PRUNE_TASK
-    assert getattr(analysis_tasks.run_inspection_prune_stage, "name") == settings.INSPECTION_PRUNE_STAGE_TASK
+    assert getattr(ingest_tasks.inspection_tick, "name") == settings.INSPECTION_TICK_TASK
+    assert getattr(ingest_tasks.dispatch_inspection, "name") == settings.INSPECTION_DISPATCH_TASK
+    assert getattr(ingest_tasks.run_inspection_write_stage, "name") == settings.INSPECTION_WRITE_TASK
+    assert getattr(ingest_tasks.prune_inspection, "name") == settings.INSPECTION_PRUNE_TASK
+    assert getattr(ingest_tasks.run_inspection_prune_stage, "name") == settings.INSPECTION_PRUNE_STAGE_TASK
     assert getattr(ingest_tasks.run_inspection_collect_stage, "name") == settings.INSPECTION_COLLECT_TASK
 
 
 def test_inspection_registers_task_type_and_stages():
-    """巡检一次采集 = 一条 Task：首阶段采集（ingest 注册），写库阶段由 analysis 注册。"""
+    """巡检一次采集 = 一条 Task：首阶段采集（ingest 注册），写库阶段由 ingest 注册。"""
     assert tasktypes.first_stage_of(settings.INSPECTION_RUN_TASK_TYPE) == "inspection_collect"
     assert tasktypes.handler_for("inspection_collect") is ingest_tasks.run_inspection_collect_stage
-    assert tasktypes.handler_for("inspection_write") is analysis_tasks.run_inspection_write_stage
+    assert tasktypes.handler_for("inspection_write") is ingest_tasks.run_inspection_write_stage
     assert not tasktypes.is_creatable_task_type(settings.INSPECTION_RUN_TASK_TYPE)
 
     assert tasktypes.first_stage_of(settings.INSPECTION_PRUNE_TASK_TYPE) == settings.INSPECTION_PRUNE_TASK_TYPE
-    assert tasktypes.handler_for(settings.INSPECTION_PRUNE_TASK_TYPE) is analysis_tasks.run_inspection_prune_stage
+    assert tasktypes.handler_for(settings.INSPECTION_PRUNE_TASK_TYPE) is ingest_tasks.run_inspection_prune_stage
     assert not tasktypes.is_creatable_task_type(settings.INSPECTION_PRUNE_TASK_TYPE)
 
 
@@ -58,7 +57,7 @@ def test_dispatch_creates_task_with_enabled_targets_and_window(monkeypatch):
 
     monkeypatch.setattr("core.tasks.create_task", _fake_create)
 
-    result = analysis_tasks.dispatch_inspection(DAY, DAY)
+    result = ingest_tasks.dispatch_inspection(DAY, DAY)
 
     assert result == {"date_start": DAY, "date_end": DAY, "targets": 1}
     assert calls[0][0] == settings.INSPECTION_RUN_TASK_TYPE
@@ -88,8 +87,8 @@ def test_tick_only_dispatches_at_configured_minute_once_per_day(monkeypatch):
     monkeypatch.setattr("core.tasks.create_task", _fake_create)
 
     with patch("django.utils.timezone.localtime", return_value=now):
-        first = analysis_tasks.inspection_tick()
-        second = analysis_tasks.inspection_tick()
+        first = ingest_tasks.inspection_tick()
+        second = ingest_tasks.inspection_tick()
 
     assert calls == [settings.INSPECTION_RUN_TASK_TYPE]
     assert first["targets"] == 0
@@ -114,7 +113,7 @@ def test_tick_skips_before_configured_time(monkeypatch):
     monkeypatch.setattr("core.tasks.create_task", _fake_create)
 
     with patch("django.utils.timezone.localtime", return_value=now):
-        assert analysis_tasks.inspection_tick() == {"skipped": "not-scheduled"}
+        assert ingest_tasks.inspection_tick() == {"skipped": "not-scheduled"}
 
     assert calls == []
 
@@ -141,8 +140,8 @@ def _payload(target_id):
 @pytest.mark.django_db
 def test_write_is_idempotent_and_materializes_dashboard():
     target = _target()
-    analysis_tasks.write_inspection_payload(_payload(target.pk))
-    analysis_tasks.write_inspection_payload(_payload(target.pk))
+    ingest_tasks.write_inspection_payload(_payload(target.pk))
+    ingest_tasks.write_inspection_payload(_payload(target.pk))
 
     assert InspectionSample.objects.count() == 2
     assert InspectionMetricDaily.objects.count() == 1
@@ -157,7 +156,7 @@ def test_write_resolves_target_cache():
     """解析结果回写目标缓存：下次采集直接按 ID 取数。"""
     target = _target()
     assert target.hostid == ""
-    analysis_tasks.write_inspection_payload(_payload(target.pk))
+    ingest_tasks.write_inspection_payload(_payload(target.pk))
 
     target.refresh_from_db()
     assert target.hostid == "h-1"
@@ -168,10 +167,10 @@ def test_write_resolves_target_cache():
 def test_write_without_rows_keeps_previous_materialization():
     """采集失败 / 无数据时不清空上次成功的大屏数据。"""
     target = _target()
-    analysis_tasks.write_inspection_payload(_payload(target.pk))
+    ingest_tasks.write_inspection_payload(_payload(target.pk))
     empty = _payload(target.pk)
     empty.update({"targets": [], "samples": [], "stats": []})
-    analysis_tasks.write_inspection_payload(empty)
+    ingest_tasks.write_inspection_payload(empty)
 
     metric = DashboardMetric.objects.get(panel="inspection", group="device", name="list")
     assert len(metric.list_value) == 1
@@ -225,7 +224,7 @@ def test_write_stage_without_collect_payload_fails():
     stage = Stage.objects.create(task=task, stage_type="inspection_write", status="pending")
 
     with pytest.raises(ValueError, match="采集结果缺失"):
-        analysis_tasks.run_inspection_write_stage(stage.pk)
+        ingest_tasks.run_inspection_write_stage(stage.pk)
 
     task.refresh_from_db()
     assert task.status == "failed"
@@ -242,7 +241,7 @@ def test_prune_scheduler_creates_task(monkeypatch):
 
     monkeypatch.setattr("core.tasks.create_task", _fake_create)
 
-    assert analysis_tasks.prune_inspection() == {"task_id": 7}
+    assert ingest_tasks.prune_inspection() == {"task_id": 7}
     assert calls == [(settings.INSPECTION_PRUNE_TASK_TYPE, {"target_label": "巡检滚存"})]
 
 
@@ -263,7 +262,7 @@ def test_prune_stage_removes_rows_older_than_retention():
 
     task = Task.objects.create(task_type=settings.INSPECTION_PRUNE_TASK_TYPE, target_label="巡检滚存")
     stage = Stage.objects.create(task=task, stage_type=settings.INSPECTION_PRUNE_TASK_TYPE, status="pending")
-    result = analysis_tasks.run_inspection_prune_stage(stage.pk)
+    result = ingest_tasks.run_inspection_prune_stage(stage.pk)
 
     assert result["samples"] == 1
     assert result["metrics"] == 1
@@ -289,7 +288,7 @@ def test_prune_stage_skipped_when_retention_is_zero():
 
     task = Task.objects.create(task_type=settings.INSPECTION_PRUNE_TASK_TYPE, target_label="巡检滚存")
     stage = Stage.objects.create(task=task, stage_type=settings.INSPECTION_PRUNE_TASK_TYPE, status="pending")
-    assert analysis_tasks.run_inspection_prune_stage(stage.pk) == {"skipped": True}
+    assert ingest_tasks.run_inspection_prune_stage(stage.pk) == {"skipped": True}
 
     task.refresh_from_db()
     stage.refresh_from_db()

@@ -339,73 +339,9 @@ worker」。
 worker 实际执行史，与「任务列表」里的业务 `Task` 是两个体系：前者答「worker 跑过什么」，
 后者答「业务发起了什么」。两者不要互相印证。
 
-## 大屏供数（Dashboard）
+## 大屏供数与巡检（已迁 ingest）
 
-大屏的完整梳理（落库链 / 链路缓存链 / 免认证读接口 / beat 调度 / 前端消费 / 测试对账）
-独立成文：[`dashboard.md`](dashboard.md)。本域只承担两块：
-
-- **唯一写库入口**：`analysis.tasks.write_dashboard`，一个事务 upsert
-  `DashboardMetric` / `MetricSample` / `ItsmCase` 并追加 `CollectionRun`
-  （`analysis/models/dashboard.py`，四张表均未注册 admin）；
-- **只读接口**：`GET /api/dashboard/`（免认证、全项目唯一 `{status, message, result}`
-  包装）与 `GET /api/dashboard/cabinets/`（机柜 / 设备 U 位最小投影）。
-
-采集侧在 ingest（见 [`ingest.md`](ingest.md)）；链路配置的权威源在 ingest 三张链路表
-（采集器不能反向读 analysis 的表，旧 `LinkTarget` 表已删除）。
-
-## 巡检（`ingest/collectors/inspection.py` + `analysis/models/inspection.py`）
-
-统一 Zabbix 巡检 / 指标采集：一张目标表定义「主题 + 主机参数 + 监控项参数」，一套引擎负责
-「解析 ID → 批量取历史 → 按天分桶」，采集产出两种数据分表入库——历史明细（原始样本）与
-日统计（日均 / 峰值 / 最低）；大屏巡检面板由写库任务物化。
-
-```
-beat: crontab(minute="*") → analysis.inspection_tick()      # 每分钟空跑，不建 Task
-  ← 读 InspectionConfig（调度时间点 / 采集时段 / last_dispatch_date）
-  → 到点且今天未投递 → analysis.dispatch_inspection(date_start=today, date_end=today)
-       ← 读 InspectionTarget（统一目标：topic + host_param/hostid + item_param/itemids）
-       → core.tasks.create_task("inspection_run", params=目标+日期+时段)   # 任务页可查
-analysis.run_inspection_collect_stage(stage)   # 读 Task.params，只调 Zabbix、产纯 dict
-  → Stage.output_data = payload（中间产物落阶段输出）
-  → advance_stage → analysis.run_inspection_write_stage(stage)
-analysis.run_inspection_write_stage(stage)     # 读采集阶段的 payload；唯一写库入口
-analysis.prune_inspection()                    # beat 每日：只建一条 inspection_prune Task
-analysis.run_inspection_prune_stage(stage)     # 单阶段清理：删除 date < today - InspectionConfig.retention_days
-```
-
-- **任务记录**：每分钟的 tick 不建 `Task`（绝大多数是空跑）；真正到点由 `dispatch_inspection`
-  建一条 `inspection_run`，采集 / 写库两个阶段在任务页可见（耗时、失败原因）。
-  每日滚存由 `prune_inspection` 建一条 `inspection_prune` 单阶段任务（保留期为 0 时任务成功但标
-  `skipped`）；巡检页能看到当天新鲜度，任务页也不会把故障藏成成功。
-- **升级注意**：任务名从 `ingest.collect_inspection` / `analysis.write_inspection` 改为
-  `ingest.run_inspection_collect_stage` / `analysis.run_inspection_write_stage`，参数也从
-  业务参数 / payload 变成 `stage_id`。升级前要停 worker、让默认队列里旧消息消费完再滚，
-  否则旧消息会被新签名误读（目标参数被当成 stage_id）。
-- **目标（一张表）**：`InspectionTarget` 一行 = `(topic, host_param, item_param)`，`hostid` /
-  `itemids` 是解析结果缓存。**hostid / itemids 已给则直接用**（不再搜索 Zabbix）；否则按
-  `host_param` / `item_param` 搜索（name / key_ 任一命中），解析结果随 payload 返回、由
-  写库阶段回写缓存。解析不到的目标跳过并计入批次 `error`。
-- **调度**：配置存 `InspectionConfig` 单例（默认 23:50），可随时在「巡检配置」里改；beat 每分钟
-  tick 一次，`last_dispatch_date` 防止同一天重复投递。修改时间点无需重启 beat。
-- **时间范围**：`window_start` / `window_end` 为自然日内的采集时段（默认 00:00–23:59），
-  采集器只保留该时段样本；结束必须晚于开始，暂不支持跨天窗口。
-- **日期**：任务参数缺省为「昨天」；定时 tick 显式传当天。可传 `date_start` / `date_end` 补任意
-  区间，内部按本地自然日分桶，**一天一行**。唯一键含 `date`，同一天重跑 upsert，不产生重复。
-- **两种数据两张表**：`InspectionSample`（历史明细，`(target, itemid, clock)` 唯一，按覆盖日期
-  先删后插保证重采幂等）与 `InspectionMetricDaily`（日统计，`(target, date)` 唯一，目标解析出的
-  多个监控项样本合并算 avg / max / min / 样本数）。`NULL` 表示当天无样本，不用 0 伪装
-  （避免把采集中断显示成 0 负载）。
-- **history 取数**：20 项一批并发，`limit = max(2000, 400 × 天数)`（一天 288 点）；单批失败只
-  warning 并跳过，解析全失败由采集阶段落 `failed` 批次、写库阶段把任务判失败。
-- **物化**：`panel=inspection, group=device, name=list`，形状对齐前端 `InspectItem`
-  （`name / avg / max / count`）。**只在当天有统计行时写**，一次采集失败不清空上次成功的数据。
-- **保留**：按业务日期滚存 `InspectionConfig.retention_days`（默认 365，0 = 永久保留直接跳过），
-  在「巡检配置」页修改，改完下一轮每日滚存生效。
-- **接口**：`GET /api/analysis/inspection-metrics/`（日统计）与 `inspection-samples/`（历史明细，
-  只读，`?date=` 缺省取最新有数据的一天，`?topic=` / `?host=` 模糊）；`inspection-metrics/summary/`
-  给当天概览；`inspection-runs/?date=` 返回每日批次；`inspection-config/` 读写调度与时段；
-  `inspection-targets/` 维护统一目标（读对登录用户开放、写限 operator / 超管）。
-  前端入口「监控 → 巡检」（`/monitor/inspection`）：总览 / 历史巡检 / 巡检配置；旧
-  `/tools/inspection/*` 路由整体重定向。
-- **旧来源**：Autotask 的 `fetch_inspect` 保留给独立定时任务，但不再写大屏
-  `inspection/device/list`——该行由本链路独占，避免两套来源互相覆盖。
+大屏供数域（四张供数表 / 写库任务 / 免认证读接口）与巡检域（统一目标 / 调度 / 写库 /
+滚存 / 接口）2026-12 整体迁入 `ingest`，梳理见 [`dashboard.md`](dashboard.md) 与
+[`ingest.md`](ingest.md)「巡检」。`/api/analysis/*` 下不再有大屏与巡检路由；本域读供数表
+走合法的 `analysis → ingest` import。

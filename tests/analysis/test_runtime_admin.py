@@ -12,7 +12,7 @@ from django.urls import reverse
 
 from core.models import User
 
-URL = "admin:analysis_runtimemonitor_changelist"
+URL = "admin:operator_runtimemonitor_changelist"
 
 QUEUE_STATS = {
     "checked_at": 1000.0,

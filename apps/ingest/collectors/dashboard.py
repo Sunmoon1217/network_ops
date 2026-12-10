@@ -1,9 +1,9 @@
-"""Dashboard 采集编排：只采集，不落库、不 import analysis。
+"""Dashboard 采集编排：只采集，不写业务库。
 
 Celery 同步任务 ``ingest.tasks.collect_dashboard`` 用 ``asyncio.run(collect(source))``
-取回可 JSON 序列化的纯 dict，再按任务名投递给 analysis 的写库任务。
+取回可 JSON 序列化的纯 dict，再按任务名投递给写库任务 ``ingest.tasks.write_dashboard``。
 
-payload 形状（``analysis.tasks.write_dashboard`` 按此消费）::
+payload 形状（``ingest.tasks.write_dashboard`` 按此消费）::
 
     {
       "source": "zabbix" | "autotask",

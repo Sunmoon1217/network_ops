@@ -1,25 +1,19 @@
 """分析域的 API：路径追踪 / 路由采集 / DNS 查询 / 互联网资产分析 / 关联链聚合 /
 设备组配置合并（GSLB 集群、LTM 主备）/ 访问流 / 运行监控 / 资产总览 / 告警。
 
-全部挂在 ``/api/analysis/`` 下，大屏供数是唯一的独立面（``/api/dashboard/``，免认证、
-契约不同）。路由表见 handbook/api.md。
+全部挂在 ``/api/analysis/`` 下。大屏供数与巡检 2026-12 迁入 ingest
+（``/api/dashboard/`` 与 ``/api/ingest/inspection-*``）。路由表见 handbook/api.md。
 """
 
 from django.urls import include, path
 from rest_framework.routers import SimpleRouter
 
-from . import accessflows, alarms, analysis, dashboard, inspection, lb_chain, overview, runtime, trace
+from . import accessflows, alarms, analysis, lb_chain, overview, runtime, trace
 from .groups import firewall, gslb, ltm
 
 router = SimpleRouter()
 # 访问流（2026-09 随模型由 ingest 迁入）：只读，列表即策略展开结果
 router.register("access-flows", accessflows.AccessFlowViewSet, basename="access-flow")
-# 巡检统一目标（可写）、历史明细 / 日统计（只读，date 缺省取最新有数据的一天）
-router.register("inspection-targets", inspection.InspectionTargetViewSet, basename="inspection-target")
-router.register("inspection-samples", inspection.InspectionSampleViewSet, basename="inspection-sample")
-router.register("inspection-metrics", inspection.InspectionMetricDailyViewSet, basename="inspection-metric")
-# 巡检批次（只读）：巡检页展示结果
-router.register("inspection-runs", inspection.InspectionRunViewSet, basename="inspection-run")
 # 告警记录（只读：列表 / 详情 / 统计）：写入口只有下面的 webhook
 router.register("alarms", alarms.AlarmViewSet, basename="alarm")
 
@@ -61,8 +55,6 @@ urlpatterns = [
                 path("queue-status/", runtime.queue_status, name="queue-status"),
                 # 积压明细（各队列排队消息 + PEL/未投递点名）：只读，运行监控页「队列积压」组
                 path("queue-backlog/", runtime.queue_backlog, name="queue-backlog"),
-                # 巡检全局配置（单例）：调度时间点 + 每天采集的时间范围
-                path("inspection-config/", inspection.inspection_config, name="inspection-config"),
                 # 运行监控（只读）：Redis 服务状态（INFO）/ Celery worker 与任务（inspect），运行监控页轮询
                 path("redis-status/", runtime.redis_status, name="redis-status"),
                 path("celery-status/", runtime.celery_status, name="celery-status"),
@@ -72,7 +64,4 @@ urlpatterns = [
             + router.urls
         ),
     ),
-    # 大屏供数（只读、免认证）：无人值守展示页，不依赖登录态；独立契约（{status,message,result}）
-    path("dashboard/", dashboard.dashboard, name="dashboard"),
-    path("dashboard/cabinets/", dashboard.dashboard_cabinets, name="dashboard-cabinets"),
 ]

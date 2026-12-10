@@ -33,8 +33,8 @@ def test_seed_creates_periodic_tasks_and_catalog():
     assert tick.crontab.minute == "*"
 
     # 链内任务只进目录，不建调度条目
-    assert not PeriodicTask.objects.filter(name="analysis.write_dashboard").exists()
-    chain = PeriodicTaskCatalog.objects.get(name="analysis.write_dashboard")
+    assert not PeriodicTask.objects.filter(name="ingest.write_dashboard").exists()
+    chain = PeriodicTaskCatalog.objects.get(name="ingest.write_dashboard")
     assert chain.kind == "chain"
     assert chain.enabled is None
 
@@ -111,7 +111,7 @@ def test_admin_toggle_writes_periodic_task(admin_client):
     _seed()
     url = reverse("admin:core_periodictaskcatalog_changelist")
     beat_row = PeriodicTaskCatalog.objects.get(name="dashboard-link-cache")
-    chain_row = PeriodicTaskCatalog.objects.get(name="analysis.write_dashboard")
+    chain_row = PeriodicTaskCatalog.objects.get(name="ingest.write_dashboard")
 
     response = admin_client.post(
         url,

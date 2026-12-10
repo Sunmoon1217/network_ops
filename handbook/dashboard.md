@@ -1,15 +1,20 @@
 # dashboard：总览大屏供数
 
 大屏是**无人值守展示页**：后端两条供数链（落库链 + 链路缓存链）+ 一组免认证只读接口 +
-独立前端入口 `dashboard.html`。本文把跨 `ingest` / `analysis` / `core` / 前端的完整链路
-收拢到一处；[`analysis.md`](analysis.md) 与 [`ingest.md`](ingest.md) 只留指针。
+独立前端入口 `dashboard.html`。供数域（采集 / 写库 / 读接口 / 模型）2026-12 整体落在
+`ingest`，本文把跨 `ingest` / `analysis` / `core` / 前端的完整链路收拢到一处；
+[`analysis.md`](analysis.md) 与 [`ingest.md`](ingest.md) 只留指针。
 
 分层边界（都是刻意的）：
 
-- `ingest` 只采集：不写业务库、不 import `analysis`，与写库侧只靠**任务名字符串**衔接；
-- `analysis` 是唯一写库入口与只读接口，四张表定义在 `analysis/models/dashboard.py`；
-- 链路配置的权威源在 **ingest 三张链路表**（采集器不能反向读 analysis 的表，旧
-  `analysis.LinkTarget` 已删除）；
+- 大屏供数域整体在 `ingest` 自洽：`collectors/dashboard.py` 采集、`tasks.write_dashboard`
+  唯一写库入口、`api/dashboard.py` 只读接口，四张表定义在 `ingest/models/dashboard.py`
+  （2026-12 从 analysis 迁入，表名经迁移重命名为 `operator_*`）；
+- 采集与写库仍拆成两个任务、只靠**任务名字符串**衔接（`analysis` 域消费侧如需读供数表，
+  走合法的 `analysis → ingest` import）；
+- 链路配置的权威源在 **ingest 三张链路表**；
+- 巡检域（模型 / API / 调度 / 写库）同样在 `ingest`（见 [`ingest.md`](ingest.md)「巡检」），
+  其大屏物化写进本域的 `DashboardMetric`；
 - 大屏接口免认证是显式决定（无人值守、不依赖登录态），投影字段经过脱敏。
 
 ## 三条链总览
@@ -18,8 +23,8 @@
 ① 落库链（设备状态 / 工单 / SLB）
    beat: dashboard-collect-zabbix(180s) / dashboard-collect-autotask(600s)
    → ingest.collect_dashboard(source)        # 采集编排，纯 dict payload
-   → send_task("analysis.write_dashboard")   # 只认任务名，不 import
-   → analysis.write_dashboard                # 一个事务 upsert 四张表
+   → send_task("ingest.write_dashboard")     # 只认任务名，采集/写库分任务
+   → ingest.write_dashboard                  # 一个事务 upsert 四张表
 
 ② 链路缓存链（链路带宽，不落库）
    ingest 三张链路表（种子 conf/links.json，admin 可改）
@@ -33,7 +38,7 @@
 ```
 
 巡检面板（`panel=inspection`）**不走这两条链**：由每日 Zabbix 巡检链物化
-（`analysis.run_inspection_write_stage`，见 [`analysis.md`](analysis.md) 巡检一节）。
+（`ingest.run_inspection_write_stage`，见 [`ingest.md`](ingest.md)「巡检」）。
 
 ## 一、落库链
 
@@ -75,7 +80,7 @@ Celery 任务 `collect_dashboard(source)`（name=`ingest.collect_dashboard`）�
 payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s），消息只带
 `{"__redis_key__": …}`；写库侧 GET 后**立即 DELETE**，key 丢失抛 `ValueError`（loud fail）。
 
-### 写库（`analysis/tasks.py: write_dashboard`）
+### 写库（`ingest/tasks.py: write_dashboard`）
 
 唯一写库入口，**整批一个事务**，唯一键保证重复投递幂等：
 
@@ -90,7 +95,7 @@ payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s）
 `panel=itsmtask, group=case, name=case_no` 的指标行（前端直接取工单号）。批次结束做
 **全量快照语义**：本批没出现的工单置 `is_active=False`（留历史不出屏），对应指标行物理删除。
 
-### 模型（`analysis/models/dashboard.py`）
+### 模型（`ingest/models/dashboard.py`）
 
 | 模型 | 用途 |
 |------|------|
@@ -168,7 +173,7 @@ payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s）
 零流量）。meta 每次现读数据库（没有 lru_cache，配置改动即时生效）；前端拿 meta 画空图框，
 `refreshed_at` 为空且已有旧图时提示「数据未更新，显示上一次结果」。
 
-## 三、读接口（`analysis/api/dashboard.py`）
+## 三、读接口（`ingest/api/dashboard.py`）
 
 ### `GET /api/dashboard/?panel=&group=&name=`
 
@@ -182,7 +187,7 @@ payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s）
 - 响应是**全项目唯一** `{status: 200, message: "ok", result: …[, meta]}` 包装（旧大屏
   拦截器只取 `res.result`）；`status` 恒 200，不透传真实 HTTP 状态。
 - 没有 serializer：两个视图手拼 dict（`_metric_row` / `_link_points`），改动时对照
-  `tests/analysis/test_dashboard_api.py`。
+  `tests/ingest/test_dashboard_api.py`。
 
 ### `GET /api/dashboard/cabinets/`
 
@@ -200,7 +205,7 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 | `dashboard-collect-zabbix` | `ingest.collect_dashboard("zabbix")` | `DASHBOARD_COLLECT_SECONDS`（180s） |
 | `dashboard-collect-autotask` | `ingest.collect_dashboard("autotask")` | `DASHBOARD_AUTOTASK_SECONDS`（600s） |
 | `dashboard-link-cache` | `ingest.refresh_link_cache` | `DASHBOARD_LINK_REFRESH_SECONDS`（180s） |
-| `analysis.write_dashboard` | 同名 | **chain**（台账展示、不可开关；要停就停采集侧） |
+| `ingest.write_dashboard` | 同名 | **chain**（台账展示、不可开关；要停就停采集侧） |
 
 三个任务全部路由 `fast` 队列（worker-fast 专门消费；改路由要等旧队列排空再滚动）。
 
@@ -260,7 +265,7 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 
 | 常量 | 值 |
 |------|----|
-| `DASHBOARD_WRITE_TASK` | `analysis.write_dashboard` |
+| `DASHBOARD_WRITE_TASK` | `ingest.write_dashboard` |
 | `DASHBOARD_COLLECT_TASK` | `ingest.collect_dashboard` |
 | `DASHBOARD_LINK_CACHE_TASK` | `ingest.refresh_link_cache` |
 | 任务类型 | `dashboard_collect` / `dashboard_write` / `dashboard_link_cache`（`creatable=False`，只用于失败展示） |
@@ -269,8 +274,8 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 |------|------|
 | `tests/ingest/test_dashboard_collect.py` | 任务名与 settings **对账**、A/C 投递、失败 Task 三分支 |
 | `tests/ingest/test_beat_schedule.py` | beat 条目与 settings **对账**、chain 条目、周期关系 |
-| `tests/analysis/test_dashboard_write.py` | 写库幂等、failed CollectionRun、payload 解析 loud fail |
-| `tests/analysis/test_dashboard_api.py` | 免认证、旧包装、linechart 读缓存带 meta、空壳不造数值 |
+| `tests/ingest/test_dashboard_write.py` | 写库幂等、failed CollectionRun、payload 解析 loud fail |
+| `tests/ingest/test_dashboard_api.py` | 免认证、旧包装、linechart 读缓存带 meta、空壳不造数值 |
 | `tests/ingest/test_link_cache.py` | 分桶取 max、失败隔离、Redis 读写降级、TTL |
 | `tests/ingest/test_link_config.py` | 配置校验、脱敏、DB 加载与种子一致、幂等同步 |
 | `tests/ingest/test_refresh_link_task.py` | Celery 任务三分支（全挂不 raise / 基建异常 raise / 成功不建 Task） |

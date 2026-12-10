@@ -8,7 +8,7 @@ import type {
 } from '@/types/dashboard'
 
 /**
- * 大屏唯一供数入口：GET /api/dashboard/*（apps/analysis/api/dashboard.py）。
+ * 大屏唯一供数入口：GET /api/dashboard/*（apps/ingest/api/dashboard.py）。
  *
  * - 大屏是无人值守的展示页，后端两个视图都显式 AllowAny：**前端不带 Token，也不做
  *   401 跳登录**，主站登录态过期不会影响大屏。

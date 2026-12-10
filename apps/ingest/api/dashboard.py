@@ -2,17 +2,18 @@
 
 大屏是无人值守入口，不依赖登录态（显式 ``AllowAny``）。响应包装 ``{status, message,
 result}`` 是前端既有契约，是全项目唯一例外。``group=linechart`` / ``name=bandwidth-*``
-读 ingest 刷进 Redis 的链路缓存（不落库），本模块只读。
+读本域刷进 Redis 的链路缓存（不落库），本模块只读。供数模型与写库任务也在本域
+（``models/dashboard.py`` / ``tasks.write_dashboard``），完整链路见 handbook/dashboard.md。
 """
 
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from analysis.models import DashboardMetric
 from assets.models import Cabinet, Device
 from assets.services.access import with_management_address
 from ingest.collectors.link_cache import empty_link_payload, read_link_cache
+from ingest.models import DashboardMetric
 
 
 def _envelope(result, meta=None):

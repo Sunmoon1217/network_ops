@@ -2,8 +2,9 @@
 （``inspection-samples/``）、日统计只读（``inspection-metrics/``）、批次只读
 （``inspection-runs/``）、全局配置（``inspection-config/``）。
 
-日指标写入只有两阶段任务的写库阶段（``analysis.run_inspection_write_stage``）一个入口；大屏免认证的数据不在这里，而是由写库任务
-物化到 ``DashboardMetric(inspection/device/list)``。``?date=`` 缺省取最新有数据的那天。
+日指标写入只有两阶段任务的写库阶段（``ingest.run_inspection_write_stage``）一个入口；
+大屏免认证的数据不在这里，而是由写库任务物化到 ``DashboardMetric(inspection/device/list)``。
+``?date=`` 缺省取最新有数据的那天。2026-12 随域迁移挂到 ``/api/ingest/`` 下。
 """
 
 from datetime import date
@@ -13,8 +14,9 @@ from rest_framework import serializers, viewsets
 from rest_framework.decorators import action, api_view
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
+from rest_framework.routers import SimpleRouter
 
-from analysis.models import (
+from ingest.models import (
     InspectionConfig,
     InspectionMetricDaily,
     InspectionRun,
@@ -198,3 +200,11 @@ class InspectionRunViewSet(viewsets.ReadOnlyModelViewSet):
         queryset = super().get_queryset()
         date = self.request.query_params.get("date")
         return queryset.filter(date=date) if date else queryset
+
+
+router = SimpleRouter()
+# 统一目标（可写）、历史明细 / 日统计 / 批次（只读，date 缺省取最新有数据的一天）
+router.register("inspection-targets", InspectionTargetViewSet, basename="inspection-target")
+router.register("inspection-samples", InspectionSampleViewSet, basename="inspection-sample")
+router.register("inspection-metrics", InspectionMetricDailyViewSet, basename="inspection-metric")
+router.register("inspection-runs", InspectionRunViewSet, basename="inspection-run")

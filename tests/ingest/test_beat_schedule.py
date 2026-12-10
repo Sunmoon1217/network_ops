@@ -8,7 +8,6 @@ zabbix 更快。
 
 from django.conf import settings
 
-from analysis import tasks as analysis_tasks
 from core.taskcatalog import GROUP_CHOICES, KIND_CHOICES, entries
 from ingest import tasks as ingest_tasks
 
@@ -44,7 +43,7 @@ def test_beat_manifest_covers_inspection_chains():
     """巡检 tick（每分钟判断 DB 配置）与滚存清理由内置 beat 投递，任务名与 settings 一致。"""
     beat = _beat_entries()
     assert beat["inspection-tick"].task == settings.INSPECTION_TICK_TASK
-    assert beat["inspection-tick"].task == getattr(analysis_tasks.inspection_tick, "name")
+    assert beat["inspection-tick"].task == getattr(ingest_tasks.inspection_tick, "name")
     assert beat["inspection-tick"].crontab == {"minute": "*"}
     assert beat["inspection-prune"].task == settings.INSPECTION_PRUNE_TASK
     assert beat["inspection-prune"].crontab["hour"] == settings.INSPECTION_PRUNE_HOUR
@@ -73,5 +72,5 @@ def test_chain_write_task_is_catalogued():
     chain = {e.name: e for e in entries() if e.kind == "chain"}
     entry = chain[settings.DASHBOARD_WRITE_TASK]
     assert entry.task == settings.DASHBOARD_WRITE_TASK
-    assert entry.task == getattr(analysis_tasks.write_dashboard, "name")
+    assert entry.task == getattr(ingest_tasks.write_dashboard, "name")
     assert entry.group == "dashboard"
