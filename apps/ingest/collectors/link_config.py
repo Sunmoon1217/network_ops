@@ -1,8 +1,11 @@
-"""链路带宽配置（``conf/links.json``）：读取、域规则校验与脱敏投影。
+"""链路带宽配置：数据库（``ingest`` 三张链路表）为唯一权威源，文件加载仅用于种子导入 / 测试。
 
 通用部分（路径解析 / JSON / pydantic 严格校验 / 统一异常）在 ``netops.config``；这里只保留
 链路域的规则（version、scope 引用、subject 唯一、非空）与展示投影。投影 **不含
 host / ifname**，所以免认证的大屏接口不会暴露现场拓扑。
+
+``conf/links.json`` 退化为种子数据（``manage.py migrate_links_to_db`` 导入数据库），
+之后在 admin 里维护；模型侧的分层约束（采集器不能反向读 analysis 的表）见 handbook/analysis.md。
 """
 
 from __future__ import annotations
@@ -22,6 +25,34 @@ PLACEHOLDER_IFNAME = "ifname"
 
 class LinkConfigError(ConfigError):
     """链路配置缺失、不可解析或违反域规则。"""
+
+
+@dataclass(frozen=True)
+class LinkTarget:
+    """一条链路：scope/subject 是稳定数据键，label 用于展示，host / ifname 只给采集侧。"""
+
+    scope: str
+    subject: str
+    label: str
+    host: str
+    ifname: str
+    enabled: bool = True
+
+    def meta(self) -> dict[str, Any]:
+        """脱敏投影：前端只拿 slug / 中文名 / 开关。"""
+        return {"scope": self.scope, "subject": self.subject, "label": self.label, "enabled": self.enabled}
+
+
+@dataclass(frozen=True)
+class LinkPanel:
+    """一张图：包含哪些 scope、图标题是什么。"""
+
+    id: str
+    label: str
+    scopes: tuple[str, ...]
+
+    def meta(self) -> dict[str, Any]:
+        return {"id": self.id, "label": self.label, "scopes": list(self.scopes)}
 
 
 class LinkTargetModel(StrictModel):
@@ -53,34 +84,6 @@ class LinkConfigModel(StrictModel):
 
 
 @dataclass(frozen=True)
-class LinkTarget:
-    """一条链路：slug 是稳定数据键，label 用于展示，host / ifname 只给采集侧。"""
-
-    scope: str
-    subject: str
-    label: str
-    host: str
-    ifname: str
-    enabled: bool = True
-
-    def meta(self) -> dict[str, Any]:
-        """脱敏投影：前端只拿 slug / 中文名 / 开关。"""
-        return {"scope": self.scope, "subject": self.subject, "label": self.label, "enabled": self.enabled}
-
-
-@dataclass(frozen=True)
-class LinkPanel:
-    """一张图：包含哪些 scope、图标题是什么。"""
-
-    id: str
-    label: str
-    scopes: tuple[str, ...]
-
-    def meta(self) -> dict[str, Any]:
-        return {"id": self.id, "label": self.label, "scopes": list(self.scopes)}
-
-
-@dataclass(frozen=True)
 class LinkConfig:
     panels: tuple[LinkPanel, ...]
     scopes: dict[str, str]
@@ -97,9 +100,37 @@ class LinkConfig:
             "targets": [target.meta() for target in self.targets],
         }
 
+    @classmethod
+    def from_db(cls) -> "LinkConfig":
+        """从数据库加载三张链路表（唯一权威源）；空表视为未初始化，直接报错。"""
+        from ingest.models import LinkPanel as LinkPanelRecord
+        from ingest.models import LinkScope
+        from ingest.models import LinkTarget as LinkTargetRecord
+
+        scopes = {row.group: row.label for row in LinkScope.objects.all()}
+        panels = tuple(LinkPanel(id=p.panel_id, label=p.label, scopes=tuple(p.scopes)) for p in LinkPanelRecord.objects.all())
+        for panel in panels:
+            unknown = [scope for scope in panel.scopes if scope not in scopes]
+            if unknown:
+                raise LinkConfigError(f"数据库面板 {panel.id} 引用了未定义的 scope: {unknown}")
+        targets = tuple(
+            LinkTarget(
+                scope=row.link_group,
+                subject=row.link_name,
+                label=row.label,
+                host=row.host,
+                ifname=row.ifname,
+                enabled=row.enabled,
+            )
+            for row in LinkTargetRecord.objects.all()
+        )
+        if not targets:
+            raise LinkConfigError("数据库无链路配置，先执行 manage.py migrate_links_to_db 导入 conf/links.json")
+        return cls(panels=panels, scopes=scopes, targets=targets)
+
 
 def config_path() -> Path:
-    """配置路径：DASHBOARD_LINKS_FILE 由 settings 统一注入（env 覆盖默认值）。"""
+    """种子文件路径：DASHBOARD_LINKS_FILE 由 settings 统一注入（env 覆盖默认值）。"""
     from django.conf import settings
 
     path = Path(settings.DASHBOARD_LINKS_FILE)
@@ -107,12 +138,14 @@ def config_path() -> Path:
 
 
 def load_links_config(path: Path | None = None) -> LinkConfig:
-    file = path or config_path()
-    try:
-        model = load_json_config(file, LinkConfigModel)
-    except ConfigError as exc:
-        raise LinkConfigError(str(exc)) from exc
-    return _build_config(model, source=str(file))
+    """加载链路配置：默认读数据库；显式传 ``path`` 时读文件（种子导入 / 测试）。"""
+    if path is not None:
+        try:
+            model = load_json_config(path, LinkConfigModel)
+        except ConfigError as exc:
+            raise LinkConfigError(str(exc)) from exc
+        return _build_config(model, source=str(path))
+    return LinkConfig.from_db()
 
 
 def parse_links_config(data: Any, *, source: str = DEFAULT_CONFIG_PATH) -> LinkConfig:

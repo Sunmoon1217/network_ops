@@ -448,8 +448,8 @@ ingest/tasks.py: collect_dashboard(source)
      成功心跳不建 Task；采集 / 投递 / 写库异常才由 core.tasks.record_failed_task 补失败记录
 
 链路带宽是独立链，不落库：
-conf/links.json → collectors/link_cache.py
-  → queries.link_history（history.get，3 分钟分桶、多监控项取 max）
+ingest 三张链路表（LinkScope / LinkPanel / LinkTarget） → collectors/link_config.py
+  → collectors/link_cache.py → queries.link_history（history.get，3 分钟分桶、多监控项取 max）
   → SET dashboard:link:series（TTL > 刷新周期）
   → GET /api/dashboard/?group=linechart 直读
 ```
@@ -464,7 +464,9 @@ conf/links.json → collectors/link_cache.py
   Celery 记 FAILURE。
 - **外部 DTO 用 pydantic + `netops.schema.ExtraModel`**（`extra="allow"`，透传原字段，工单的
   `zhixing` / `shijian` / `status` 这类现场字段不会被丢弃）。
-- **链路清单只认 `conf/links.json`**：`subject` 是稳定数据键，`host` / `ifname` 只在本侧
+- **链路清单只认数据库三张表**（`ingest.LinkScope` / `LinkPanel` / `LinkTarget`；采集器不能
+  反向读 `analysis` 的表，旧 `analysis.LinkTarget` 已删）。`conf/links.json` 是种子数据，
+  `manage.py migrate_links_to_db` 导入；`subject` 是稳定数据键，`host` / `ifname` 只在本侧
   使用，不下发免认证接口。
 
 任务名对账：`tests/ingest/test_dashboard_collect.py`（采集侧）+ `tests/ingest/test_link_cache.py`
@@ -497,7 +499,8 @@ conf/links.json → collectors/link_cache.py
 python manage.py collect_dashboard                  # 投递 zabbix + autotask
 python manage.py collect_dashboard autotask         # 只投一个源
 python manage.py collect_dashboard zabbix --sync    # 本进程同步采集（采集异常直接打终端）
-python manage.py refresh_link_cache [--check]       # 链路缓存（--check 只校验 conf/links.json）
+python manage.py migrate_links_to_db [--file x.json] # 链路种子配置同步进数据库（幂等，upsert + 删多余行）
+python manage.py refresh_link_cache [--check]       # 链路缓存（--check 只校验数据库链路配置）
 ```
 
 ## Excel 批量导入（`device_import.py`）

@@ -127,6 +127,7 @@ uv run python manage.py migrate | createsuperuser | runserver
 uv run python manage.py queue_status          # 队列积压巡检（--json；超阈值退出码 1，可接 cron）
 uv run python manage.py queue_backlog         # 积压明细（--json / --limit）
 uv run python manage.py reparse | import_server_owners   # 见 handbook/ingest.md
+uv run python manage.py migrate_links_to_db [--file x.json]   # 链路种子配置同步进数据库（幂等）
 uv run python scripts/purge_configs.py --device <H> [--yes]   # 清理配置解析产物（默认 dry-run）
 uv run python manage.py sync_soft_assets [--type all|domain|lb] [--dry-run]   # GTM/LTM/云 SLB → 软资产
 uv run python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]      # 阿里云 SLB → 配置行
@@ -322,7 +323,8 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
 - `Topology` 是单模型（图数据存 `graph_data` JSON）；`Device` 不再存地址，管理地址与连接凭据
   统一在 `AssetAccess`（一台 CI 一种接入方式一条，堆叠备机共用主设备的管理地址）。
 - **大屏供数读写分离**：采集在 `ingest`（`collect_dashboard`）、写库只在 `analysis.write_dashboard`
-  一个事务里 upsert；**链路带宽不走库**（`conf/links.json` → Redis），`GET /api/dashboard/?group=linechart`
+  一个事务里 upsert；**链路带宽不走库**（采集清单在 `ingest` 三张链路表，`conf/links.json` 是
+  种子数据，`manage.py migrate_links_to_db` 同步 → Redis），`GET /api/dashboard/?group=linechart`
   直读缓存。这是全项目**唯一**用 `{status, message, result}` 包装的接口（旧大屏拦截器只取
   `res.result`）；任务名由 tests/ingest/test_dashboard_collect.py 等三个测试文件对账。
 - **`asgi.py` 三层**：`django_application` → `_dispatch`（`/mcp*` 交 MCP，其余交 Django）→
