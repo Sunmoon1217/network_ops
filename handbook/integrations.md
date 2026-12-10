@@ -136,6 +136,10 @@ def ready(self):
   （不把「没探过」伪装成健康），库里有的行即使本进程没注册也会列出（暴露跨进程差异）；
   admin 同样只读。
 - 探活语义只是「连得上」：Zabbix 登录失败也算 `down`；`degraded` 预留给 T16 对账。
+- **探活范围只覆盖已注册 provider**（当前只有 Zabbix）。Grafana / Dify / Autotask / 阿里云 /
+  告警推送是无状态通道、没接 provider，**不在探活范围**——健康表里没有它们的行不代表连接
+  异常，配置本身是否启用以后台「外部连接配置」为准；要纳入探活就按 provider 接入
+  （见「还没做的」）。
 - **采集 / 巡检门禁**：`core.integrations.health.ensure_healthy(system)` 在任务开始时读最近一次
   探活结果，`down` 直接抛 `IntegrationUnavailableError`，让任务快速失败——不再等采集器逐个
   连接超时，也不把「整批连不上」当成「这轮没数据」。`unknown`（还没探过）与 `ok` 放行。
