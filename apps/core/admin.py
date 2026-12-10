@@ -1,8 +1,12 @@
 from django import forms
 from django.contrib import admin
+from django.contrib.auth.models import Group as DjangoGroup
+from rest_framework.authtoken.models import TokenProxy as DrfTokenProxy
 
 from . import tasktypes
 from .models import (
+    AuthToken,
+    Group,
     IntegrationConfig,
     IntegrationCredential,
     IntegrationHealth,
@@ -22,6 +26,35 @@ from .runtime import SETTING_HELP
 admin.site.site_header = "网络运维管理平台"
 admin.site.site_title = "网络运维管理平台"
 admin.site.index_title = "后台管理"
+
+# contrib.auth / authtoken 在各自 ready() 里自动注册原模型；admin 的 autodiscovery
+# 跑在它们之前（INSTALLED_APPS 顺序），先探测再卸载，代理模型让两项归属核心分组。
+for _legacy in (DjangoGroup, DrfTokenProxy):
+    if _legacy in admin.site._registry:
+        admin.site.unregister(_legacy)
+
+
+@admin.register(Group)
+class GroupAdmin(admin.ModelAdmin):
+    """auth.Group 的代理 admin：条目展示在核心分组下，表与权限仍是 auth.Group。"""
+
+    list_display = ("id", "name")
+    search_fields = ("name",)
+    filter_horizontal = ("permissions",)
+
+
+@admin.register(AuthToken)
+class AuthTokenAdmin(admin.ModelAdmin):
+    """DRF Token 的代理 admin：完整 key 不进列表，与 core.TokenAdmin 同一口径。"""
+
+    list_display = ("user", "masked_key", "created")
+    list_filter = (("user", admin.RelatedOnlyFieldListFilter), "created")
+    search_fields = ("key", "user__username")
+    list_select_related = ("user",)
+
+    @admin.display(description="Token Key")
+    def masked_key(self, obj):
+        return f"{obj.key[:8]}…"
 
 
 class VocabularyListFilter(admin.SimpleListFilter):

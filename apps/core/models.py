@@ -3,7 +3,9 @@ from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
+from django.contrib.auth.models import Group as DjangoGroup
 from django.db import models
+from rest_framework.authtoken.models import Token as DRFToken
 
 from core import tasktypes
 from core.runtime import SETTING_KEY_CHOICES
@@ -464,3 +466,27 @@ class RuntimeSetting(models.Model):
 
     def __str__(self):
         return f"{self.key}={self.value}"
+
+
+class Group(DjangoGroup):
+    """auth.Group 的代理模型：让 admin 归属核心分组（同一张 auth_group 表，无 DDL）。
+
+    Django 没有「覆盖其他 app 模型」的机制，代理是唯一改归属的手段；
+    ``user.groups`` 与权限系统仍指向原模型，行为不变。
+    """
+
+    class Meta:
+        proxy = True
+        app_label = "core"
+        verbose_name = "组"
+        verbose_name_plural = "组"
+
+
+class AuthToken(DRFToken):
+    """DRF Token 的代理模型：让 admin 归属核心分组（同一张 authtoken_token 表）。"""
+
+    class Meta:
+        proxy = True
+        app_label = "core"
+        verbose_name = "令牌"
+        verbose_name_plural = "令牌"
