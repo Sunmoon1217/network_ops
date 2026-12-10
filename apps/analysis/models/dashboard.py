@@ -155,29 +155,3 @@ class RuntimeMonitor(CollectionRun):
         proxy = True
         verbose_name = "运行监控"
         verbose_name_plural = "运行监控"
-
-
-class LinkTarget(models.Model):
-    """链路采集目标配置：替代旧 ``link_dict`` 的硬编码与运行期就地写 ``itemids``。
-
-    它是采集器的输入配置，执行采集的 ingest 任务不能反向 import 本表：要么由
-    analysis 侧的调度任务读出后**作为任务参数**投递给 ingest（``analysis → ingest``
-    正向），要么把这份配置留在 ingest 侧（常量 / 自己的表）。
-    """
-
-    link_group = models.CharField(max_length=32, verbose_name="链路组")  # ipv4 / ipv6 / fwlink
-    link_name = models.CharField(max_length=64, verbose_name="链路名")
-    host = models.CharField(max_length=128, verbose_name="Zabbix 主机名")
-    ifname = models.CharField(max_length=128, verbose_name="接口名")
-    itemids = models.JSONField(default=list, verbose_name="监控项ID缓存")
-    enabled = models.BooleanField(default=True, verbose_name="启用")
-    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
-
-    class Meta:
-        verbose_name = "链路采集目标"
-        verbose_name_plural = verbose_name
-        constraints = (models.UniqueConstraint(fields=["link_group", "link_name"], name="uni_dashboard_link_target"),)
-        ordering = ("link_group", "link_name")
-
-    def __str__(self):
-        return f"{self.link_group}/{self.link_name} @{self.host}"

@@ -3,17 +3,17 @@
 用法::
 
     python manage.py refresh_link_cache            # 立即采集并写缓存
-    python manage.py refresh_link_cache --check    # 只校验 conf/links.json，不访问 Zabbix / Redis
+    python manage.py refresh_link_cache --check    # 只校验数据库链路配置结构与启用项，不访问 Zabbix / Redis
 """
 
 from django.core.management.base import BaseCommand, CommandError
 
 from ingest.collectors import link_cache
-from ingest.collectors.link_config import LinkConfigError, config_path, load_links_config
+from ingest.collectors.link_config import LinkConfigError, load_links_config
 
 
 class Command(BaseCommand):
-    help = "采集链路带宽历史并刷新 Redis 缓存（--check 只校验 conf/links.json）"
+    help = "采集链路带宽历史并刷新 Redis 缓存（--check 只校验数据库链路配置）"
 
     def add_arguments(self, parser):
         parser.add_argument("--check", action="store_true", help="只校验配置结构与启用项，不访问 Zabbix / Redis")
@@ -26,7 +26,7 @@ class Command(BaseCommand):
 
         enabled = config.enabled_targets()
         placeholders = [target for target in enabled if target.ifname == "ifname"]
-        self.stdout.write(f"配置: {config_path()}")
+        self.stdout.write("配置: 数据库（ingest 三张链路表）")
         self.stdout.write(f"面板: {len(config.panels)} · 链路: {len(config.targets)}（启用 {len(enabled)}）")
         if placeholders:
             self.stdout.write(self.style.WARNING(f"提示: {len(placeholders)} 条链路的 ifname 仍是占位值，采集不到带宽数据"))

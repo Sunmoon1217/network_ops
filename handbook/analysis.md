@@ -351,7 +351,7 @@ ingest.collect_dashboard(source)        # 设备组 / Autotask：纯 dict payloa
   → send_task(settings.DASHBOARD_WRITE_TASK)
 analysis.write_dashboard(payload)       # 唯一写库入口（一个事务内 upsert）
 
-conf/links.json                         # 链路清单与展示 label 的唯一权威
+ingest 三张链路表（LinkScope / LinkPanel / LinkTarget）  # 链路清单与展示 label 的唯一权威
   → ingest.refresh_link_cache           # beat 周期 / 管理命令 / beat 启动钩子
   → Zabbix history.get（3 分钟分桶，多监控项取 max）
   → SET dashboard:link:series（TTL > 刷新周期）
@@ -386,7 +386,9 @@ GET /api/dashboard/                     # 只读：指标表 + 链路缓存
 | `MetricSample` | 时序（唯一键含 `sampled_at`，同一时间点重跑不重复；为将来转 TimescaleDB hypertable 留路） |
 | `ItsmCase` | 工单快照（`is_active` 标记本轮是否仍在） |
 | `CollectionRun` | 每批采集一行（status / 时间 / 计数），只追加 |
-| `LinkTarget` | 链路目标配置表（**当前不使用**；链路清单在 `conf/links.json`，采集器不能反向读 analysis 的表） |
+
+> 旧 `LinkTarget` 表已删除（采集器不能反向读 analysis 的表，链路清单迁到 ingest 侧三张链路表，
+> 见 [`ingest.md`](ingest.md)）。
 
 **读接口**：`GET /api/dashboard/?panel=&group=&name=`（`analysis/api/dashboard.py`）只读；
 `group=linechart` 或 `name=bandwidth-*` 时**不查 `MetricSample`**，读 Redis 缓存
@@ -398,10 +400,11 @@ target label（不含 host / ifname），前端一次请求拿全。缓存未生
 
 ### 链路带宽：配置、缓存与刷新
 
-- **配置**：`conf/links.json`（入库、随版本走；宿主 `conf/` 只读挂到容器
-  `/etc/netops/conf`）。`panels` 是图标题 + scope 分组，`scopes` 是 scope 中文名，
-  `targets` 是 `scope / subject / label / host / ifname / enabled`。`subject` 是稳定数据键，
-  `label` 可随意改；`host` / `ifname` 只给采集侧，不下发免认证接口。
+- **配置**：数据库三张表（`ingest.LinkScope` 分组中文名 / `ingest.LinkPanel` 图题与 scope
+  分组 / `ingest.LinkTarget` 链路清单），admin 可改、改动即时生效。`conf/links.json` 退化为
+  种子数据：`python manage.py migrate_links_to_db [--file x.json]` 按自然键全量同步（upsert +
+  删多余行，幂等），文件本身仍入库、随版本走。`subject` 是稳定数据键，`label` 可随意改；
+  `host` / `ifname` 只给采集侧，不下发免认证接口。
 - **刷新**：`ingest.refresh_link_cache`（beat 周期 `DASHBOARD_LINK_REFRESH_SECONDS`，默认
   180s）与管理命令 `python manage.py refresh_link_cache [--check]`；beat 启动时先同步刷一次
   （失败不阻塞，下个周期重试）。TTL `DASHBOARD_LINK_CACHE_TTL`（运行时参数，默认 600s）大于
@@ -412,13 +415,13 @@ target label（不含 host / ifname），前端一次请求拿全。缓存未生
   - 管理命令：异常照旧上抛 → 非零退出（`refresh_link_cache` 的 `CommandError`）。
   - Celery 任务：`refresh_link_cache_task` **捕获 `LinkCollectionError`**，记一条 `ERROR`
     并返回 `{"status": "failed", "error": ...}`，**不 raise**——外部源整体不可用时 worker
-    日志不再打整段 traceback（180s 一轮会刷屏），下个周期自动重试；Redis / `conf/links.json`
+    日志不再打整段 traceback（180s 一轮会刷屏），下个周期自动重试；Redis / 数据库
     这类真实故障仍上抛，Celery 记 FAILURE、traceback 保留。两类失败都会补一条
     `dashboard_link_cache` 失败 Task（成功心跳不入表）。
 - **缓存未生成时的降级**：`read_link_cache()` 返回 `None` 时，读接口用
   `empty_link_payload()` 下发「静态 meta + `points: []` + `refreshed_at: null`」空壳——
   **不写 Redis、不造 0 值曲线**（全 0 会把 Zabbix 全挂伪装成零流量）。meta 来自
-  `conf/links.json`（`LinkConfig.meta()`，静态部分用 `lru_cache` 缓存），前端据此仍能拿到
+  `ingest` 三张链路表（`LinkConfig.meta()`，每次读库、改动即时生效），前端据此仍能拿到
   panels / scopes / targets 画出空图框并显示「暂无链路采样数据」，而不是整块折线图消失；
   `refreshed_at` 为空且前端仍保留旧图时提示「数据未更新，显示上一次结果」，避免热重启后的静默陈旧。
 - **前端**：`LinkBandwidthWidget` 不再硬编码 `SCOPE_LABELS` / `SUBJECT_LABELS`，label、分组、

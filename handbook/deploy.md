@@ -235,8 +235,9 @@ worker / worker-fast / consumer 只是 `app: service_started`；beat 等 `code-i
 `${VAR}` 只读根 `.env`**、`environment:` 优先于 `env_file`、多个 `env_file` **后面的覆盖前面
 的**（所以 `container.env` 排最后，容器差异一定生效）。宿主直跑读同一份 `common.env` +
 `host.env`，由 `base.py` 的 `load_dotenv` 兜底（见 [`settings.md`](settings.md)）。
-链路配置路径 `DASHBOARD_LINKS_FILE` 写在 `envs/container.env`（`/etc/netops/conf/links.json`），
-宿主直跑用默认的 `conf/links.json`（相对 `BASE_DIR`）。
+链路清单已迁数据库（`ingest` 三张链路表）；`DASHBOARD_LINKS_FILE` 只指种子文件，写在
+`envs/container.env`（`/etc/netops/conf/links.json`），宿主直跑用默认的 `conf/links.json`
+（相对 `BASE_DIR`）——`manage.py migrate_links_to_db` 用它做首次同步，之后 admin 维护。
 
 命令已在 `entrypoint/*.sh` 里拼好，compose 里没有需要 `$$` 转义的 shell 字符串；`$$` 只出现在
 healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。

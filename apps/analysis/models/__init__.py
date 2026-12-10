@@ -7,7 +7,7 @@
 
 from .accessflow import AccessFlow
 from .alarm import Alarm
-from .dashboard import CollectionRun, DashboardMetric, ItsmCase, LinkTarget, MetricSample, RuntimeMonitor
+from .dashboard import CollectionRun, DashboardMetric, ItsmCase, MetricSample, RuntimeMonitor
 from .inspection import InspectionConfig, InspectionMetricDaily, InspectionRun, InspectionSample, InspectionTarget
 from .internet import InternetAnalysis
 
@@ -19,7 +19,6 @@ __all__ = [
     "MetricSample",
     "ItsmCase",
     "CollectionRun",
-    "LinkTarget",
     "RuntimeMonitor",
     "InspectionConfig",
     "InspectionTarget",

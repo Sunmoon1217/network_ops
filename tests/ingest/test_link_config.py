@@ -1,10 +1,11 @@
-"""链路带宽配置（``conf/links.json``）的读取、校验与脱敏投影。"""
+"""链路带宽配置（数据库权威源 + ``conf/links.json`` 种子文件）的读取、校验与脱敏投影。"""
 
 import json
 from pathlib import Path
 
 import pytest
 from django.conf import settings
+from django.core.management import call_command
 
 from ingest.collectors.link_config import (
     CONFIG_VERSION,
@@ -13,6 +14,8 @@ from ingest.collectors.link_config import (
     load_links_config,
     parse_links_config,
 )
+from ingest.models import LinkPanel, LinkScope
+from ingest.models import LinkTarget as LinkTargetRecord
 
 REPO_CONFIG = Path(settings.BASE_DIR) / "conf" / "links.json"
 
@@ -94,3 +97,47 @@ def test_repo_config_lists_ten_targets_with_labels():
     labels = {target.label for target in config.targets}
     assert {"中金BGP", "世纪互联联通", "核心业务区", "互联网DMZ"} <= labels
     assert json.dumps(config.meta(), ensure_ascii=False)
+
+
+@pytest.mark.django_db
+def test_db_config_matches_seed_file():
+    call_command("migrate_links_to_db")
+    db_config = load_links_config()
+    file_config = load_links_config(REPO_CONFIG)
+    assert db_config.scopes == file_config.scopes
+    assert db_config.panels == file_config.panels
+
+    # targets 顺序由 DB 排序决定（link_group/link_name），语义上无序，只比内容
+    def as_tuples(config):
+        return {(t.scope, t.subject, t.label, t.host, t.ifname, t.enabled) for t in config.targets}
+
+    assert as_tuples(db_config) == as_tuples(file_config)
+
+
+@pytest.mark.django_db
+def test_db_empty_raises():
+    LinkScope.objects.all().delete()
+    LinkPanel.objects.all().delete()
+    LinkTargetRecord.objects.all().delete()
+    with pytest.raises(LinkConfigError, match="数据库无链路配置"):
+        load_links_config()
+
+
+@pytest.mark.django_db
+def test_db_disabled_target_is_filtered():
+    call_command("migrate_links_to_db")
+    LinkTargetRecord.objects.filter(link_name="zjbgp").update(enabled=False)
+    config = load_links_config()
+    assert "zjbgp" not in [target.subject for target in config.enabled_targets()]
+    meta = {target["subject"]: target["enabled"] for target in config.meta()["targets"]}
+    assert meta["zjbgp"] is False
+
+
+@pytest.mark.django_db
+def test_migrate_command_is_idempotent():
+    call_command("migrate_links_to_db")
+    before = set(LinkTargetRecord.objects.values_list("link_group", "link_name", "host", "ifname"))
+    call_command("migrate_links_to_db")
+    after = set(LinkTargetRecord.objects.values_list("link_group", "link_name", "host", "ifname"))
+    assert before == after
+    assert LinkTargetRecord.objects.count() == 10
