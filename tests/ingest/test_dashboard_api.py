@@ -44,8 +44,6 @@ def test_link_linechart_reads_cache_and_returns_meta(monkeypatch):
     payload = {
         "window_hours": 3,
         "refreshed_at": "2026-11-11T10:00:00+00:00",
-        "panels": [{"id": "internet", "label": "互联网链路使用率", "scopes": ["ipv4"]}],
-        "scopes": {"ipv4": "IPv4 互联网链路"},
         "targets": [{"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "enabled": True}],
         "points": [{"time": "18:00", "data": {"ipv4": {"zjbgp": 12.3}}}],
     }
@@ -54,8 +52,6 @@ def test_link_linechart_reads_cache_and_returns_meta(monkeypatch):
     body = APIClient().get("/api/dashboard/?panel=link&group=linechart").json()
 
     assert body["meta"] == {
-        "panels": payload["panels"],
-        "scopes": payload["scopes"],
         "targets": payload["targets"],
         "window_hours": 3,
         "refreshed_at": payload["refreshed_at"],
@@ -75,7 +71,7 @@ def test_link_linechart_cache_miss_returns_static_meta_shell(monkeypatch):
 
     assert body["result"] == []
     meta = body["meta"]
-    assert meta["panels"] and meta["scopes"] and meta["targets"]  # 来自 conf/links.json
+    assert meta["targets"]  # 来自 conf/links.json
     assert meta["refreshed_at"] is None
     assert meta["window_hours"] is None
 
@@ -90,7 +86,7 @@ def test_empty_link_payload_has_no_fabricated_points():
 
     assert payload["points"] == []
     assert payload["refreshed_at"] is None
-    assert {"panels", "scopes", "targets"} <= set(payload)
+    assert {"targets"} <= set(payload)
 
 
 @pytest.mark.django_db
@@ -103,4 +99,4 @@ def test_link_linechart_without_link_config_returns_empty(monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["result"] == []
-    assert body["meta"] == {"panels": [], "scopes": {}, "targets": [], "window_hours": None, "refreshed_at": None}
+    assert body["meta"] == {"targets": [], "window_hours": None, "refreshed_at": None}

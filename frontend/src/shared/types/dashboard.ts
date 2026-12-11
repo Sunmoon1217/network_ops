@@ -3,7 +3,7 @@ export interface Response<T = any> {
   status: number
   message: string
   result: T
-  /** 仅链路 linechart 分支携带：脱敏后的面板 / scope / target label。 */
+  /** 仅链路 linechart 分支携带：脱敏后的 target label。 */
   meta?: DashboardLinkMeta | null
 }
 
@@ -31,11 +31,11 @@ export interface LinkPoint {
   data: Record<string, Record<string, number | null>>
 }
 
-/** 链路面板：一张图包含哪些 scope。 */
-export interface LinkPanelMeta {
+/** 大屏自有的链路图定义：每张图声明采集的 scope 列表（后端不再下发面板与 scope 分组）。 */
+export interface LinkChartMeta {
   id: string
   label: string
-  scopes: string[]
+  scopes: Array<{ slug: string; label: string }>
 }
 
 /** 一条链路的展示字段（后端不下发 host / ifname）。 */
@@ -46,10 +46,8 @@ export interface LinkTargetMeta {
   enabled: boolean
 }
 
-/** 链路 linechart 的 meta：label / 分组 / 停用过滤都靠它。 */
+/** 链路 linechart 的 meta：停用过滤靠 targets；面板与 scope 分组由前端自有。 */
 export interface DashboardLinkMeta {
-  panels: LinkPanelMeta[]
-  scopes: Record<string, string>
   targets: LinkTargetMeta[]
   window_hours: number | null
   refreshed_at: string | null

@@ -91,7 +91,7 @@ DEVICE_GROUPS = {
 CPU_KEYS = ["cpu.util", "cpu.utilization", "topsec.cpu", "cpu.usage"]
 MEM_KEYS = ["memory.util", "mem.tmm.ratio", "zdns.mem.usage"]
 
-# 链路带宽走数据库（ingest 三张链路表）+ link_cache 直取 Zabbix（不落库），不在这里维护清单
+# 链路带宽走数据库（ingest 链路采集目标表）+ link_cache 直取 Zabbix（不落库），不在这里维护清单
 
 
 def _aligned_now():

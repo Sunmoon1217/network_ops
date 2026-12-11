@@ -12,7 +12,7 @@
   （2026-12 从 analysis 迁入，表名经迁移重命名为 `operator_*`）；
 - 采集与写库仍拆成两个任务、只靠**任务名字符串**衔接（`analysis` 域消费侧如需读供数表，
   走合法的 `analysis → ingest` import）；
-- 链路配置的权威源在 **ingest 三张链路表**；
+- 链路采集清单的权威源在 **ingest 链路采集目标表**（面板与 scope 分组由前端每张图声明）；
 - 巡检域（模型 / API / 调度 / 写库）同样在 `ingest`（见 [`ingest.md`](ingest.md)「巡检」），
   其大屏物化写进本域的 `DashboardMetric`；
 - 大屏接口免认证是显式决定（无人值守、不依赖登录态），投影字段经过脱敏。
@@ -27,7 +27,7 @@
    → ingest.write_dashboard                  # 一个事务 upsert 四张表
 
 ② 链路缓存链（链路带宽，不落库）
-   ingest 三张链路表（种子 conf/links.json，admin 可改）
+   ingest 链路采集目标表（种子 conf/links.json，admin 可改）
    → ingest.refresh_link_cache               # beat 180s / 管理命令 / beat 启动钩子
    → Zabbix history.get（窗口 3h 运行时参数，180s 分桶取 max）
    → SET dashboard:link:series（TTL 运行时参数 600s > 刷新周期）
@@ -122,24 +122,24 @@ payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s）
 
 ## 二、链路缓存链（不落库）
 
-### 配置：ingest 三张链路表
+### 配置：ingest 链路采集目标表
 
-权威源在 `ingest/models.py`，admin 可改、改动即时生效：
+权威源在 `ingest/models/link.py` 的单表 `LinkTarget`，admin 可改、改动即时生效：
 
 | 表 | 内容 | 键 |
 |----|------|----|
-| `LinkScope` | 分组 slug → 中文名（对应 json 的 `scopes`） | `group` unique |
-| `LinkPanel` | 图题 + 包含的 scope 列表（JSON，顺序即展示顺序） | `panel_id` unique |
-| `LinkTarget` | 链路清单（`link_group` / `link_name` / `label` / `host` / `ifname` / `enabled`） | `(link_group, link_name)` unique |
+| `LinkTarget` | 链路清单（`link_group`=scope / `link_name`=subject / `label` / `host` / `ifname` / `enabled`） | `(link_group, link_name)` unique |
 
-- `conf/links.json` 退化为**种子数据**：`python manage.py migrate_links_to_db [--file x.json]`
+- 面板（每张图的图题与 scope 列表）和 scope 中文名**由前端声明**（`Bandwidth.vue` 的
+  `CHARTS` 常量），后端不存——新增 scope 只需前端加一行。
+- `conf/links.json` 退化为**种子数据**（只含 targets）：`python manage.py migrate_links_to_db [--file x.json]`
   按自然键全量同步（upsert + 删多余行，幂等）；`DASHBOARD_LINKS_FILE` 只指这个种子文件。
 - `subject` 是稳定数据键，`label` 可随意改；`host` / `ifname` 只给采集侧。
 - `link_config.load_links_config()` 默认读数据库（空表视为未初始化，返回空配置——读接口
   下发空 meta 画空图框，不报错；导入种子后即有数据），显式传文件
-  路径时走原文件加载（测试 / 校验用）。脱敏投影 `LinkConfig.meta()` 只含 panels / scopes /
+  路径时走原文件加载（测试 / 校验用）。脱敏投影 `LinkConfig.meta()` 只含
   targets（scope / subject / label / enabled），**不含 host / ifname**——免认证接口不暴露
-  现场拓扑；面板引用未定义 scope 直接抛 `LinkConfigError`。
+  现场拓扑。
 
 ### 采集与缓存（`collectors/link_cache.py`）
 

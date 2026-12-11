@@ -19,7 +19,7 @@ from ingest.models import DashboardMetric
 def _envelope(result, meta=None):
     """包成 ``{status, message, result}``：大屏前端显式取 ``data.result``。
 
-    ``meta`` 只给链路 linechart 分支（面板 / scope / target label），其它接口
+    ``meta`` 只给链路 linechart 分支（脱敏后的 target label），其它接口
     不带这个键，响应形状保持不变。
     """
     body = {"status": 200, "message": "ok", "result": result}
@@ -58,10 +58,8 @@ def _link_points(payload, name=None):
 
 
 def _link_meta(payload):
-    """缓存里的展示字段（采集侧已脱敏，不含 host / ifname）。"""
+    """缓存里的展示字段（采集侧已脱敏，不含 host / ifname）；面板与 scope 分组由前端自有。"""
     return {
-        "panels": payload.get("panels") or [],
-        "scopes": payload.get("scopes") or {},
         "targets": payload.get("targets") or [],
         "window_hours": payload.get("window_hours"),
         "refreshed_at": payload.get("refreshed_at"),

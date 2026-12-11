@@ -1,20 +1,34 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { getLinkSeries } from '@/api/dashboard'
-import type { ChartDataGroup, LinkPanelMeta, LinkPoint, LinkTargetMeta } from '@dashboard/types'
+import type { ChartDataGroup, LinkChartMeta, LinkPoint, LinkTargetMeta } from '@dashboard/types'
 import LineCharts from '@dashboard/ui/LineCharts.vue'
 import { useInterval } from '@dashboard/utils/timer'
 
+// 每张图自行声明采集的 scope 列表（slug → 中文名）：后端只存采集目标，不再下发面板配置
+const CHARTS: LinkChartMeta[] = [
+  {
+    id: 'internet',
+    label: '互联网链路使用率',
+    scopes: [
+      { slug: 'ipv4', label: 'IPv4 互联网链路' },
+      { slug: 'ipv6', label: 'IPv6 互联网链路' },
+    ],
+  },
+  { id: 'firewall', label: '防火墙链路使用率', scopes: [{ slug: 'fwlink', label: '防火墙链路' }] },
+]
+const SCOPE_LABELS: Record<string, string> = Object.fromEntries(
+  CHARTS.flatMap((chart) => chart.scopes.map((scope) => [scope.slug, scope.label] as const)),
+)
+
 const points = ref<LinkPoint[]>([])
-const panels = ref<LinkPanelMeta[]>([])
-const scopes = ref<Record<string, string>>({})
 const targets = ref<LinkTargetMeta[]>([])
 const loadError = ref('')
 const refreshedAt = ref<string | null>(null)
 const timeAxis = computed(() => points.value.map((point) => point.time))
 
 const labelOf = (subject: string) => targets.value.find((item) => item.subject === subject)?.label ?? subject
-const scopeLabel = (scope: string) => scopes.value[scope] ?? scope
+const scopeLabel = (scope: string) => SCOPE_LABELS[scope] ?? scope
 
 // 配置里 disabled 的不画；配置还没到（缓存缺失）时不过滤，避免整块空白
 const visibleKeys = computed(() => {
@@ -50,18 +64,12 @@ const subjectCount = computed(() => {
   return subjects.size
 })
 
-// 按 scope 分组统计 enabled 的链路数；meta 未到时回退到空（不显示伪零）
+// 按 CHARTS 里 scope 声明顺序统计 enabled 的链路数；meta 未到时回退到空（不显示伪零）
 const scopeCounts = computed<Array<{ slug: string; label: string; count: number }>>(() => {
-  if (!targets.value.length || !Object.keys(scopes.value).length) return []
-  const enabled = targets.value.filter((t) => t.enabled)
+  if (!targets.value.length) return []
   const grouped: Record<string, number> = {}
-  for (const t of enabled) grouped[t.scope] = (grouped[t.scope] ?? 0) + 1
-  // 按 scopes 定义顺序输出，保证展示顺序稳定
-  return Object.keys(scopes.value).map((slug) => ({
-    slug,
-    label: scopes.value[slug],
-    count: grouped[slug] ?? 0,
-  }))
+  for (const t of targets.value.filter((item) => item.enabled)) grouped[t.scope] = (grouped[t.scope] ?? 0) + 1
+  return CHARTS.flatMap((chart) => chart.scopes).map(({ slug, label }) => ({ slug, label, count: grouped[slug] ?? 0 }))
 })
 const totalLinks = computed(() => scopeCounts.value.reduce((sum, s) => sum + s.count, 0))
 
@@ -84,25 +92,15 @@ const toGroups = (scopeIds: string[]): ChartDataGroup[] =>
     }
   })
 
-// 面板与 scope 归属来自后端配置；缓存未到时用数据里出现的 scope 兜底；
-// 空数据时也返回一个默认 panel，确保图表框架始终渲染
-const renderPanels = computed<LinkPanelMeta[]>(() => {
-  if (panels.value.length) return panels.value
-  const scopeIds = Array.from(new Set(points.value.flatMap((point) => Object.keys(point.data))))
-  if (scopeIds.length) return [{ id: 'links', label: '链路使用率', scopes: scopeIds }]
-  // 兜底：数据和缓存都空，返回默认 panel，LineCharts 会渲染空坐标系
-  return [{ id: 'links', label: '链路使用率', scopes: [] }]
-})
+// 每张图的 scope 归属来自本地 CHARTS 常量；空数据时 LineCharts 渲染空坐标系框架
 const panelGroups = computed(() =>
-  renderPanels.value.map((panel) => ({ panel, groups: toGroups(panel.scopes) })),
+  CHARTS.map((panel) => ({ panel, groups: toGroups(panel.scopes.map((scope) => scope.slug)) })),
 )
 
 const fetchLinks = async () => {
   try {
     const { rows, meta } = await getLinkSeries()
     if (meta) {
-      panels.value = meta.panels
-      scopes.value = meta.scopes
       targets.value = meta.targets
       refreshedAt.value = meta.refreshed_at
     }

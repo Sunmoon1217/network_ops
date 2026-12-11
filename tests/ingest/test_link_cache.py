@@ -20,9 +20,6 @@ NOW = datetime(2026, 11, 11, 10, 0, tzinfo=UTC)
 def _config(*, enabled: bool = True):
     return parse_links_config(
         {
-            "version": 1,
-            "panels": [{"id": "internet", "label": "互联网链路", "scopes": ["ipv4"]}],
-            "scopes": {"ipv4": "IPv4 互联网链路"},
             "targets": [
                 {"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "host": "h1", "ifname": "eth0", "enabled": enabled},
                 {"scope": "ipv4", "subject": "jxqcu", "label": "世纪互联联通", "host": "h2", "ifname": "eth1", "enabled": enabled},
@@ -108,7 +105,7 @@ def test_build_payload_skips_all_disabled():
 @pytest.mark.django_db
 def test_refresh_writes_json_with_ttl():
     client = MagicMock()
-    payload = {"points": [], "targets": [], "refreshed_at": "2026-11-11T10:00:00+00:00", "panels": [], "scopes": {}, "window_hours": 3}
+    payload = {"points": [], "targets": [], "refreshed_at": "2026-11-11T10:00:00+00:00", "window_hours": 3}
     with patch.object(link_cache, "build_link_payload", new=AsyncMock(return_value=payload)):
         summary = link_cache.refresh_link_cache(_config(), client=client)
 

@@ -1,8 +1,8 @@
-"""链路带宽配置：数据库（``ingest`` 三张链路表）为唯一权威源，文件加载仅用于种子导入 / 测试。
+"""链路带宽配置：数据库（``ingest`` 链路采集目标表）为唯一权威源，文件加载仅用于种子导入 / 测试。
 
 通用部分（路径解析 / JSON / pydantic 严格校验 / 统一异常）在 ``netops.config``；这里只保留
-链路域的规则（version、scope 引用、subject 唯一、非空）与展示投影。投影 **不含
-host / ifname**，所以免认证的大屏接口不会暴露现场拓扑。
+链路域的规则（subject 唯一、非空）与展示投影。面板与 scope 分组由前端每张图自行声明，
+后端不存；投影 **不含 host / ifname**，所以免认证的大屏接口不会暴露现场拓扑。
 
 ``conf/links.json`` 退化为种子数据（``manage.py migrate_links_to_db`` 导入数据库），
 之后在 admin 里维护；模型侧的分层约束（采集器不能反向读 analysis 的表）见 handbook/analysis.md。
@@ -18,7 +18,6 @@ from pydantic import ValidationError
 
 from netops.config import ConfigError, StrictModel, load_json_config
 
-CONFIG_VERSION = 1
 DEFAULT_CONFIG_PATH = "conf/links.json"
 PLACEHOLDER_IFNAME = "ifname"
 
@@ -39,20 +38,8 @@ class LinkTarget:
     enabled: bool = True
 
     def meta(self) -> dict[str, Any]:
-        """脱敏投影：前端只拿 slug / 中文名 / 开关。"""
+        """脱敏投影：前端只拿 scope / subject / 中文名 / 开关。"""
         return {"scope": self.scope, "subject": self.subject, "label": self.label, "enabled": self.enabled}
-
-
-@dataclass(frozen=True)
-class LinkPanel:
-    """一张图：包含哪些 scope、图标题是什么。"""
-
-    id: str
-    label: str
-    scopes: tuple[str, ...]
-
-    def meta(self) -> dict[str, Any]:
-        return {"id": self.id, "label": self.label, "scopes": list(self.scopes)}
 
 
 class LinkTargetModel(StrictModel):
@@ -66,27 +53,14 @@ class LinkTargetModel(StrictModel):
     enabled: bool = True
 
 
-class LinkPanelModel(StrictModel):
-    """一张图的原始配置。"""
-
-    id: str
-    label: str
-    scopes: list[str]
-
-
 class LinkConfigModel(StrictModel):
-    """``conf/links.json`` 的顶层结构。"""
+    """``conf/links.json`` 的顶层结构：只有采集目标清单。"""
 
-    version: int
-    panels: list[LinkPanelModel]
-    scopes: dict[str, str]
     targets: list[LinkTargetModel]
 
 
 @dataclass(frozen=True)
 class LinkConfig:
-    panels: tuple[LinkPanel, ...]
-    scopes: dict[str, str]
     targets: tuple[LinkTarget, ...]
 
     def enabled_targets(self) -> tuple[LinkTarget, ...]:
@@ -94,25 +68,13 @@ class LinkConfig:
 
     def meta(self) -> dict[str, Any]:
         """随缓存一起下发的展示字段（不含 host / ifname）。"""
-        return {
-            "panels": [panel.meta() for panel in self.panels],
-            "scopes": dict(self.scopes),
-            "targets": [target.meta() for target in self.targets],
-        }
+        return {"targets": [target.meta() for target in self.targets]}
 
     @classmethod
     def from_db(cls) -> "LinkConfig":
-        """从数据库加载三张链路表（唯一权威源）；空表视为未初始化，返回空配置（读接口拿到空 meta 画空图框）。"""
-        from ingest.models import LinkPanel as LinkPanelRecord
-        from ingest.models import LinkScope
+        """从数据库加载链路采集目标表（唯一权威源）；空表视为未初始化，返回空配置（读接口拿到空 meta 画空图框）。"""
         from ingest.models import LinkTarget as LinkTargetRecord
 
-        scopes = {row.group: row.label for row in LinkScope.objects.all()}
-        panels = tuple(LinkPanel(id=p.panel_id, label=p.label, scopes=tuple(p.scopes)) for p in LinkPanelRecord.objects.all())
-        for panel in panels:
-            unknown = [scope for scope in panel.scopes if scope not in scopes]
-            if unknown:
-                raise LinkConfigError(f"数据库面板 {panel.id} 引用了未定义的 scope: {unknown}")
         targets = tuple(
             LinkTarget(
                 scope=row.link_group,
@@ -124,7 +86,7 @@ class LinkConfig:
             )
             for row in LinkTargetRecord.objects.all()
         )
-        return cls(panels=panels, scopes=scopes, targets=targets)
+        return cls(targets=targets)
 
 
 def config_path() -> Path:
@@ -161,47 +123,16 @@ def _build_config(model: LinkConfigModel, *, source: str) -> LinkConfig:
     def fail(message: str) -> LinkConfigError:
         return LinkConfigError(f"{source}: {message}")
 
-    if model.version != CONFIG_VERSION:
-        raise fail(f"version 必须为 {CONFIG_VERSION}（当前 {model.version!r}）")
-    if not model.scopes:
-        raise fail("scopes 必须是非空对象（scope slug → 中文名）")
-    scopes: dict[str, str] = {}
-    for scope, label in model.scopes.items():
-        if not scope.strip():
-            raise fail("scopes 的键不能为空")
-        if not label.strip():
-            raise fail(f"scopes.{scope} 的中文名不能为空")
-        scopes[scope] = label.strip()
-
-    if not model.panels:
-        raise fail("panels 必须是非空数组")
-    panels: list[LinkPanel] = []
-    panel_ids: set[str] = set()
-    for index, item in enumerate(model.panels):
-        if not item.id.strip():
-            raise fail(f"panels[{index}].id 不能为空")
-        if item.id in panel_ids:
-            raise fail(f"panels 的 id 重复: {item.id}")
-        panel_ids.add(item.id)
-        if not item.label.strip():
-            raise fail(f"panels[{index}].label 不能为空")
-        if not item.scopes:
-            raise fail(f"panels[{index}].scopes 必须是非空数组")
-        for scope in item.scopes:
-            if scope not in scopes:
-                raise fail(f"panels[{index}].scopes 引用了未定义的 scope: {scope!r}")
-        panels.append(LinkPanel(id=item.id, label=item.label.strip(), scopes=tuple(item.scopes)))
-
     if not model.targets:
         raise fail("targets 必须是非空数组")
     targets: list[LinkTarget] = []
     seen: set[tuple[str, str]] = set()
     for index, item in enumerate(model.targets):
-        if item.scope not in scopes:
-            raise fail(f"targets[{index}].scope 未在 scopes 中定义: {item.scope!r}")
+        if not item.scope.strip():
+            raise fail(f"targets[{index}].scope 不能为空")
         if not item.subject.strip():
             raise fail(f"targets[{index}].subject 不能为空")
-        key = (item.scope, item.subject.strip())
+        key = (item.scope.strip(), item.subject.strip())
         if key in seen:
             raise fail(f"targets 里 scope/subject 重复: {item.scope}/{item.subject}")
         seen.add(key)
@@ -213,7 +144,7 @@ def _build_config(model: LinkConfigModel, *, source: str) -> LinkConfig:
             raise fail(f"targets[{index}].ifname 不能为空")
         targets.append(
             LinkTarget(
-                scope=item.scope,
+                scope=item.scope.strip(),
                 subject=item.subject.strip(),
                 label=item.label.strip(),
                 host=item.host.strip(),
@@ -222,4 +153,4 @@ def _build_config(model: LinkConfigModel, *, source: str) -> LinkConfig:
             )
         )
 
-    return LinkConfig(panels=tuple(panels), scopes=scopes, targets=tuple(targets))
+    return LinkConfig(targets=tuple(targets))

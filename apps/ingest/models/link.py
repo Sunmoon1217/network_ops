@@ -1,41 +1,11 @@
-"""链路配置三张表：链路分组 / 链路面板 / 链路采集目标（原 ``conf/links.json`` 的数据库化）。
+"""链路采集目标表（原 ``conf/links.json`` 的数据库化，单表）。
 
 迁移历史留在本 app 的 label ``operator``（0006 建表）；表名沿用 Django 按 app label
-的默认约定。采集器读配置只经 ``link_config.load_links_config``。
+的默认约定。面板与 scope 分组由前端每张图自行声明，后端只存采集目标；
+采集器读配置只经 ``link_config.load_links_config``。
 """
 
 from django.db import models
-
-
-class LinkScope(models.Model):
-    """链路分组：scope slug → 中文名（对应 ``conf/links.json`` 的 scopes）。"""
-
-    group = models.CharField(max_length=32, unique=True, verbose_name="分组标识")
-    label = models.CharField(max_length=64, verbose_name="中文名")
-
-    class Meta:
-        verbose_name = "链路分组"
-        verbose_name_plural = verbose_name
-        ordering = ("id",)
-
-    def __str__(self):
-        return f"{self.group} ({self.label})"
-
-
-class LinkPanel(models.Model):
-    """大屏一张链路图：图题与包含的 scope 列表（列表顺序即展示顺序）。"""
-
-    panel_id = models.CharField(max_length=32, unique=True, verbose_name="面板标识")
-    label = models.CharField(max_length=64, verbose_name="图题")
-    scopes = models.JSONField(default=list, verbose_name="包含的分组")
-
-    class Meta:
-        verbose_name = "链路面板"
-        verbose_name_plural = verbose_name
-        ordering = ("id",)
-
-    def __str__(self):
-        return f"{self.panel_id} ({self.label})"
 
 
 class LinkTarget(models.Model):

@@ -10,11 +10,9 @@
 
 from .dashboard import CollectionRun, DashboardMetric, ItsmCase, MetricSample, RuntimeMonitor
 from .inspection import InspectionConfig, InspectionMetricDaily, InspectionRun, InspectionSample, InspectionTarget
-from .link import LinkPanel, LinkScope, LinkTarget
+from .link import LinkTarget
 
 __all__ = [
-    "LinkScope",
-    "LinkPanel",
     "LinkTarget",
     "DashboardMetric",
     "MetricSample",

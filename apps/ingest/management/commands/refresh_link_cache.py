@@ -26,8 +26,8 @@ class Command(BaseCommand):
 
         enabled = config.enabled_targets()
         placeholders = [target for target in enabled if target.ifname == "ifname"]
-        self.stdout.write("配置: 数据库（ingest 三张链路表）")
-        self.stdout.write(f"面板: {len(config.panels)} · 链路: {len(config.targets)}（启用 {len(enabled)}）")
+        self.stdout.write("配置: 数据库（ingest 链路采集目标表）")
+        self.stdout.write(f"链路: {len(config.targets)}（启用 {len(enabled)}）")
         if placeholders:
             self.stdout.write(self.style.WARNING(f"提示: {len(placeholders)} 条链路的 ifname 仍是占位值，采集不到带宽数据"))
 
