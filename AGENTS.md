@@ -48,7 +48,7 @@ network_ops/
 ├── nginx/           # 反向代理（静态直出 + API/MCP 代理 + 启动时 resolver 推导）
 ├── entrypoint/      # 容器入口脚本（code_init / app / worker / consumer / beat）+ README（容器化构建手册）
 ├── envs/            # common.env 共享 + container/host 差异 + gunicorn.env + secrets/（凭据，不入库）
-├── conf/            # 平台自身结构化配置（links.json），入库；运行时只读挂 /etc/netops/conf（与 data/configs 设备配置区分）
+├── conf/            # 链路种子 links.json 的可选位置（不入库，缺失时 migrate_links_to_db 跳过）；运行时只读挂 /etc/netops/conf
 ├── handbook/        # 设计说明（索引 handbook/README.md）；不入镜像
 ├── scripts/         # deploy-host.sh + switch-branch / setup-git-hooks
 ├── tests/           # 按应用分目录，pytest testpaths 指向此处
@@ -326,7 +326,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   统一在 `AssetAccess`（一台 CI 一种接入方式一条，堆叠备机共用主设备的管理地址）。
 - **大屏供数读写分离**：供数域（采集 / 写库 / 读接口 / 模型）整体在 `ingest`，写库只在
   `ingest.write_dashboard` 一个事务里 upsert（采集与写库仍分任务、只靠任务名字符串衔接）；**链路带宽不走库**（采集清单在 `ingest` 链路采集目标表，`conf/links.json` 是
-  种子数据，`manage.py migrate_links_to_db` 同步 → Redis），`GET /api/dashboard/?group=linechart`
+  种子数据（不入库、可缺失，缺失时命令跳过），`manage.py migrate_links_to_db` 同步 → Redis），`GET /api/dashboard/?group=linechart`
   直读缓存。这是全项目**唯一**用 `{status, message, result}` 包装的接口（旧大屏拦截器只取
   `res.result`）；任务名由 tests/ingest/test_dashboard_collect.py 等三个测试文件对账。
   完整链路见 [`handbook/dashboard.md`](handbook/dashboard.md)。

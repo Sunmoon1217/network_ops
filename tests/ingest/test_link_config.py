@@ -1,11 +1,17 @@
-"""链路带宽配置（数据库权威源 + ``conf/links.json`` 种子文件）的读取、校验与脱敏投影。"""
+"""链路带宽配置（数据库权威源 + 测试夹具种子文件）的读取、校验与脱敏投影。
+
+种子文件（``conf/links.json``）不入库、可以不存在；测试统一用随仓库的
+``fixtures/links_seed.json``，管理命令的默认种子缺失行为单独测。
+"""
 
 import json
+from io import StringIO
 from pathlib import Path
 
 import pytest
 from django.conf import settings
 from django.core.management import call_command
+from django.core.management.base import CommandError
 
 from ingest.collectors.link_config import (
     LinkConfigError,
@@ -15,7 +21,7 @@ from ingest.collectors.link_config import (
 )
 from ingest.models import LinkTarget as LinkTargetRecord
 
-REPO_CONFIG = Path(settings.BASE_DIR) / "conf" / "links.json"
+SEED = Path(__file__).parent / "fixtures" / "links_seed.json"
 
 
 def _valid() -> dict:
@@ -27,8 +33,8 @@ def _valid() -> dict:
     }
 
 
-def test_repo_config_is_valid():
-    config = load_links_config(REPO_CONFIG)
+def test_seed_fixture_is_valid():
+    config = load_links_config(SEED)
     assert {target.scope for target in config.targets} == {"ipv4", "ipv6", "fwlink"}
     assert len(config.targets) == 10
     assert len(config.enabled_targets()) == 10
@@ -93,8 +99,8 @@ def test_config_path_resolves_relative_to_base_dir(monkeypatch):
     assert config_path() == Path("/etc/netops/conf/links.json")
 
 
-def test_repo_config_lists_ten_targets_with_labels():
-    config = load_links_config(REPO_CONFIG)
+def test_seed_fixture_lists_ten_targets_with_labels():
+    config = load_links_config(SEED)
     labels = {target.label for target in config.targets}
     assert {"中金BGP", "世纪互联联通", "核心业务区", "互联网DMZ"} <= labels
     assert json.dumps(config.meta(), ensure_ascii=False)
@@ -102,9 +108,9 @@ def test_repo_config_lists_ten_targets_with_labels():
 
 @pytest.mark.django_db
 def test_db_config_matches_seed_file():
-    call_command("migrate_links_to_db")
+    call_command("migrate_links_to_db", "--file", str(SEED))
     db_config = load_links_config()
-    file_config = load_links_config(REPO_CONFIG)
+    file_config = load_links_config(SEED)
 
     # targets 顺序由 DB 排序决定（link_group/link_name），语义上无序，只比内容
     def as_tuples(config):
@@ -124,7 +130,7 @@ def test_db_empty_returns_empty_config():
 
 @pytest.mark.django_db
 def test_db_disabled_target_is_filtered():
-    call_command("migrate_links_to_db")
+    call_command("migrate_links_to_db", "--file", str(SEED))
     LinkTargetRecord.objects.filter(link_name="zjbgp").update(enabled=False)
     config = load_links_config()
     assert "zjbgp" not in [target.subject for target in config.enabled_targets()]
@@ -134,9 +140,28 @@ def test_db_disabled_target_is_filtered():
 
 @pytest.mark.django_db
 def test_migrate_command_is_idempotent():
-    call_command("migrate_links_to_db")
+    call_command("migrate_links_to_db", "--file", str(SEED))
     before = set(LinkTargetRecord.objects.values_list("link_group", "link_name", "host", "ifname"))
-    call_command("migrate_links_to_db")
+    call_command("migrate_links_to_db", "--file", str(SEED))
     after = set(LinkTargetRecord.objects.values_list("link_group", "link_name", "host", "ifname"))
     assert before == after
     assert LinkTargetRecord.objects.count() == 10
+
+
+@pytest.mark.django_db
+def test_default_seed_missing_is_skipped(tmp_path, monkeypatch):
+    """默认种子文件不存在（不入库后的常态）：不报错，提示跳过，数据库保持不动。"""
+    monkeypatch.setattr(settings, "DASHBOARD_LINKS_FILE", str(tmp_path / "missing.json"))
+    out = StringIO()
+    call_command("migrate_links_to_db", stdout=out)
+
+    assert "种子文件不存在" in out.getvalue()
+    assert "跳过" in out.getvalue()
+    assert LinkTargetRecord.objects.count() == 0
+
+
+@pytest.mark.django_db
+def test_explicit_missing_file_raises(tmp_path):
+    """显式 --file 指向不存在的文件：报 CommandError。"""
+    with pytest.raises(CommandError, match="不存在"):
+        call_command("migrate_links_to_db", "--file", tmp_path / "missing.json")

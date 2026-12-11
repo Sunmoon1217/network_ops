@@ -21,7 +21,7 @@ class LinkType(models.TextChoices):
 class LinkTarget(models.Model):
     """一条链路采集目标：scope/subject 是稳定数据键，label 用于展示，host/ifname 只给采集侧。
 
-    种子数据来自 ``conf/links.json``（``manage.py migrate_links_to_db`` 导入），
+    种子文件（默认 ``conf/links.json``，不入库、可以不存在）经 ``manage.py migrate_links_to_db`` 导入，
     之后以本表为唯一权威源，admin 可改；采集器读配置只经 ``link_config.load_links_config``。
     """
 
