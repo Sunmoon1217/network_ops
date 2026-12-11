@@ -102,3 +102,7 @@ Thumbs.db
 nohup.out
 .service.pid
 network_ops-archive-*
+
+
+# 内网配置
+conf/*
