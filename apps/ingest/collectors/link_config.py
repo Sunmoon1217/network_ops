@@ -1,8 +1,8 @@
 """链路带宽配置：数据库（``ingest`` 链路采集目标表）为唯一权威源，文件加载仅用于种子导入 / 测试。
 
 通用部分（路径解析 / JSON / pydantic 严格校验 / 统一异常）在 ``netops.config``；这里只保留
-链路域的规则（subject 唯一、非空）与展示投影。面板与 scope 分组由前端每张图自行声明，
-后端不存；投影 **不含 host / ifname**，所以免认证的大屏接口不会暴露现场拓扑。
+链路域的规则（link_type 合法、subject 唯一、非空）与展示投影。面板与 scope 分组由前端每张图
+自行声明，后端不存；投影 **不含 host / ifname**，所以免认证的大屏接口不会暴露现场拓扑。
 
 ``conf/links.json`` 退化为种子数据（``manage.py migrate_links_to_db`` 导入数据库），
 之后在 admin 里维护；模型侧的分层约束（采集器不能反向读 analysis 的表）见 handbook/analysis.md。
@@ -28,18 +28,25 @@ class LinkConfigError(ConfigError):
 
 @dataclass(frozen=True)
 class LinkTarget:
-    """一条链路：scope/subject 是稳定数据键，label 用于展示，host / ifname 只给采集侧。"""
+    """一条链路：scope/subject 是稳定数据键，link_type 给总览卡片分类，host / ifname 只给采集侧。"""
 
     scope: str
     subject: str
     label: str
+    link_type: str
     host: str
     ifname: str
     enabled: bool = True
 
     def meta(self) -> dict[str, Any]:
-        """脱敏投影：前端只拿 scope / subject / 中文名 / 开关。"""
-        return {"scope": self.scope, "subject": self.subject, "label": self.label, "enabled": self.enabled}
+        """脱敏投影：前端只拿 scope / subject / 中文名 / 类型 / 开关。"""
+        return {
+            "scope": self.scope,
+            "subject": self.subject,
+            "label": self.label,
+            "link_type": self.link_type,
+            "enabled": self.enabled,
+        }
 
 
 class LinkTargetModel(StrictModel):
@@ -48,6 +55,7 @@ class LinkTargetModel(StrictModel):
     scope: str
     subject: str
     label: str
+    link_type: str
     host: str
     ifname: str
     enabled: bool = True
@@ -80,6 +88,7 @@ class LinkConfig:
                 scope=row.link_group,
                 subject=row.link_name,
                 label=row.label,
+                link_type=row.link_type,
                 host=row.host,
                 ifname=row.ifname,
                 enabled=row.enabled,
@@ -119,6 +128,7 @@ def parse_links_config(data: Any, *, source: str = DEFAULT_CONFIG_PATH) -> LinkC
 
 def _build_config(model: LinkConfigModel, *, source: str) -> LinkConfig:
     """类型已由 pydantic 保证，这里只查域规则（业务语义）。"""
+    from ingest.models import LinkType
 
     def fail(message: str) -> LinkConfigError:
         return LinkConfigError(f"{source}: {message}")
@@ -138,6 +148,9 @@ def _build_config(model: LinkConfigModel, *, source: str) -> LinkConfig:
         seen.add(key)
         if not item.label.strip():
             raise fail(f"targets[{index}].label 不能为空")
+        link_type = item.link_type.strip()
+        if link_type not in LinkType.values:
+            raise fail(f"targets[{index}].link_type 必须是 {'/'.join(LinkType.values)} 之一: {item.link_type!r}")
         if not item.host.strip():
             raise fail(f"targets[{index}].host 不能为空")
         if not item.ifname.strip():
@@ -147,6 +160,7 @@ def _build_config(model: LinkConfigModel, *, source: str) -> LinkConfig:
                 scope=item.scope.strip(),
                 subject=item.subject.strip(),
                 label=item.label.strip(),
+                link_type=link_type,
                 host=item.host.strip(),
                 ifname=item.ifname.strip(),
                 enabled=item.enabled,

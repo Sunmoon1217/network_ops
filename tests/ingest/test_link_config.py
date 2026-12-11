@@ -21,8 +21,8 @@ REPO_CONFIG = Path(settings.BASE_DIR) / "conf" / "links.json"
 def _valid() -> dict:
     return {
         "targets": [
-            {"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "host": "h1", "ifname": "eth0"},
-            {"scope": "ipv4", "subject": "jxqcu", "label": "世纪互联联通", "host": "h2", "ifname": "eth1", "enabled": False},
+            {"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "link_type": "internet", "host": "h1", "ifname": "eth0"},
+            {"scope": "ipv4", "subject": "jxqcu", "label": "世纪互联联通", "link_type": "internet", "host": "h2", "ifname": "eth1", "enabled": False},
         ],
     }
 
@@ -32,6 +32,8 @@ def test_repo_config_is_valid():
     assert {target.scope for target in config.targets} == {"ipv4", "ipv6", "fwlink"}
     assert len(config.targets) == 10
     assert len(config.enabled_targets()) == 10
+    assert {target.link_type for target in config.targets} == {"internet", "firewall"}
+    assert {t.subject for t in config.targets if t.link_type == "firewall"} == {"coreyw", "intyw", "mgtyw", "intdmz"}
 
 
 def test_meta_hides_host_and_ifname():
@@ -39,8 +41,8 @@ def test_meta_hides_host_and_ifname():
     meta = config.meta()
     assert meta == {
         "targets": [
-            {"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "enabled": True},
-            {"scope": "ipv4", "subject": "jxqcu", "label": "世纪互联联通", "enabled": False},
+            {"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "link_type": "internet", "enabled": True},
+            {"scope": "ipv4", "subject": "jxqcu", "label": "世纪互联联通", "link_type": "internet", "enabled": False},
         ]
     }
 
@@ -54,6 +56,7 @@ def test_enabled_targets_filters_disabled():
     ("mutate", "message"),
     [
         (lambda data: data["targets"][0].update(scope=""), "scope"),
+        (lambda data: data["targets"][0].update(link_type="bad"), "link_type"),
         (lambda data: data["targets"][0].update(subject=""), "subject"),
         (lambda data: data["targets"][1].update(subject="zjbgp"), "重复"),
         (lambda data: data["targets"][0].update(label=""), "label"),
@@ -105,7 +108,7 @@ def test_db_config_matches_seed_file():
 
     # targets 顺序由 DB 排序决定（link_group/link_name），语义上无序，只比内容
     def as_tuples(config):
-        return {(t.scope, t.subject, t.label, t.host, t.ifname, t.enabled) for t in config.targets}
+        return {(t.scope, t.subject, t.label, t.link_type, t.host, t.ifname, t.enabled) for t in config.targets}
 
     assert as_tuples(db_config) == as_tuples(file_config)
 

@@ -14,8 +14,8 @@ from .models import (
 class LinkTargetAdmin(admin.ModelAdmin):
     """链路采集目标：采集清单的唯一权威源。"""
 
-    list_display = ("link_group", "link_name", "label", "host", "ifname", "enabled", "updated_at")
-    list_filter = ("link_group", "enabled")
+    list_display = ("link_type", "link_group", "link_name", "label", "host", "ifname", "enabled", "updated_at")
+    list_filter = ("link_type", "link_group", "enabled")
     search_fields = ("link_name", "label", "host")
 
 

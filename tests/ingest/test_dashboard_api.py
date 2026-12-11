@@ -44,7 +44,7 @@ def test_link_linechart_reads_cache_and_returns_meta(monkeypatch):
     payload = {
         "window_hours": 3,
         "refreshed_at": "2026-11-11T10:00:00+00:00",
-        "targets": [{"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "enabled": True}],
+        "targets": [{"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "link_type": "internet", "enabled": True}],
         "points": [{"time": "18:00", "data": {"ipv4": {"zjbgp": 12.3}}}],
     }
     monkeypatch.setattr("ingest.api.dashboard.read_link_cache", lambda: payload)

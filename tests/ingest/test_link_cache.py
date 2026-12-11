@@ -21,8 +21,8 @@ def _config(*, enabled: bool = True):
     return parse_links_config(
         {
             "targets": [
-                {"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "host": "h1", "ifname": "eth0", "enabled": enabled},
-                {"scope": "ipv4", "subject": "jxqcu", "label": "世纪互联联通", "host": "h2", "ifname": "eth1", "enabled": enabled},
+                {"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "link_type": "internet", "host": "h1", "ifname": "eth0", "enabled": enabled},
+                {"scope": "ipv4", "subject": "jxqcu", "label": "世纪互联联通", "link_type": "internet", "host": "h2", "ifname": "eth1", "enabled": enabled},
             ],
         }
     )

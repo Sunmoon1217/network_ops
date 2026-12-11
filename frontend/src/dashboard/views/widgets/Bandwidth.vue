@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { getLinkSeries } from '@/api/dashboard'
-import type { ChartDataGroup, LinkChartMeta, LinkPoint, LinkTargetMeta } from '@dashboard/types'
+import type { ChartDataGroup, LinkChartMeta, LinkPoint, LinkTargetMeta, LinkTypeMeta } from '@dashboard/types'
 import LineCharts from '@dashboard/ui/LineCharts.vue'
 import { useInterval } from '@dashboard/utils/timer'
+
+// 链路类型：总览卡片按它聚合；折线图仍按 CHARTS 里每张图声明的 scope 分组
+const LINK_TYPES: LinkTypeMeta[] = [
+  { slug: 'internet', label: '互联网链路' },
+  { slug: 'third_party', label: '三方/人行专线' },
+  { slug: 'wan', label: '广域网链路' },
+  { slug: 'firewall', label: '防火墙链路' },
+]
 
 // 每张图自行声明采集的 scope 列表（slug → 中文名）：后端只存采集目标，不再下发面板配置
 const CHARTS: LinkChartMeta[] = [
@@ -64,14 +72,14 @@ const subjectCount = computed(() => {
   return subjects.size
 })
 
-// 按 CHARTS 里 scope 声明顺序统计 enabled 的链路数；meta 未到时回退到空（不显示伪零）
-const scopeCounts = computed<Array<{ slug: string; label: string; count: number }>>(() => {
+// 总览卡片按 LINK_TYPES 顺序统计 enabled 的链路数；meta 未到时回退到空（不显示伪零）
+const typeCounts = computed<Array<{ slug: string; label: string; count: number }>>(() => {
   if (!targets.value.length) return []
   const grouped: Record<string, number> = {}
-  for (const t of targets.value.filter((item) => item.enabled)) grouped[t.scope] = (grouped[t.scope] ?? 0) + 1
-  return CHARTS.flatMap((chart) => chart.scopes).map(({ slug, label }) => ({ slug, label, count: grouped[slug] ?? 0 }))
+  for (const t of targets.value.filter((item) => item.enabled)) grouped[t.link_type] = (grouped[t.link_type] ?? 0) + 1
+  return LINK_TYPES.map(({ slug, label }) => ({ slug, label, count: grouped[slug] ?? 0 }))
 })
-const totalLinks = computed(() => scopeCounts.value.reduce((sum, s) => sum + s.count, 0))
+const totalLinks = computed(() => typeCounts.value.reduce((sum, s) => sum + s.count, 0))
 
 // 后端返回的 EAV：{time, data: {scope: {subject: value}}}；系列按实际出现的 subject 动态生成。
 const toGroups = (scopeIds: string[]): ChartDataGroup[] =>
@@ -134,11 +142,11 @@ onMounted(() => {
       <!-- 总数卡片：按 meta.targets 统计 enabled 的链路总数 -->
       <div class="stats-total">
         <span>监控链路总数</span>
-        <strong>{{ scopeCounts.length ? totalLinks : '--' }}</strong>
+        <strong>{{ typeCounts.length ? totalLinks : '--' }}</strong>
       </div>
-      <!-- scope 分类卡片：互联网线路 / 三方专线 / 广域网线路 -->
+      <!-- 类型分类卡片：互联网 / 三方·人行专线 / 广域网 / 防火墙 -->
       <div class="stats-list">
-        <article v-for="s in scopeCounts" :key="s.slug" class="stats-card">
+        <article v-for="s in typeCounts" :key="s.slug" class="stats-card">
           <div class="stats-head"><span>{{ s.label }}</span><strong>{{ s.count }}</strong></div>
         </article>
         <!-- meta 还没到时不渲染伪零卡片，保持骨架安静 -->
