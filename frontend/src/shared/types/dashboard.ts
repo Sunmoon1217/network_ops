@@ -38,11 +38,18 @@ export interface LinkChartMeta {
   scopes: Array<{ slug: string; label: string }>
 }
 
+/** 链路类型：总览卡片按它聚合（与折线图的 scope 分组相互独立）。 */
+export interface LinkTypeMeta {
+  slug: string
+  label: string
+}
+
 /** 一条链路的展示字段（后端不下发 host / ifname）。 */
 export interface LinkTargetMeta {
   scope: string
   subject: string
   label: string
+  link_type: string
   enabled: boolean
 }
 

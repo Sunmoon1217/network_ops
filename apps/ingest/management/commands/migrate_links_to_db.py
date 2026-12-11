@@ -41,7 +41,7 @@ def _sync_targets(config) -> tuple[int, int]:
     rows = {(row.link_group, row.link_name): row for row in LinkTarget.objects.all()}
     for target in config.targets:
         row = rows.pop((target.scope, target.subject), None)
-        values = {"label": target.label, "host": target.host, "ifname": target.ifname, "enabled": target.enabled}
+        values = {"label": target.label, "link_type": target.link_type, "host": target.host, "ifname": target.ifname, "enabled": target.enabled}
         if row is None:
             LinkTarget.objects.create(link_group=target.scope, link_name=target.subject, **values)
         elif any(getattr(row, field) != value for field, value in values.items()):

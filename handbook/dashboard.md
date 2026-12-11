@@ -128,17 +128,19 @@ payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s）
 
 | 表 | 内容 | 键 |
 |----|------|----|
-| `LinkTarget` | 链路清单（`link_group`=scope / `link_name`=subject / `label` / `host` / `ifname` / `enabled`） | `(link_group, link_name)` unique |
+| `LinkTarget` | 链路清单（`link_type` / `link_group`=scope / `link_name`=subject / `label` / `host` / `ifname` / `enabled`） | `(link_group, link_name)` unique |
 
-- 面板（每张图的图题与 scope 列表）和 scope 中文名**由前端声明**（`Bandwidth.vue` 的
-  `CHARTS` 常量），后端不存——新增 scope 只需前端加一行。
+- 两个聚合维度：**`link_type`（互联网 / 三方·人行专线 / 广域网 / 防火墙）作用于「链路运行总览」
+  的分类卡片**；**`link_group`（scope）作用于使用率折线图**——折线图的面板与 scope 列表
+  **由前端声明**（`Bandwidth.vue` 的 `CHARTS` 常量），总览卡片按 `LINK_TYPES` 常量聚合，
+  后端不存这两套展示定义——新增 scope 或类型只需前端加一行。
 - `conf/links.json` 退化为**种子数据**（只含 targets）：`python manage.py migrate_links_to_db [--file x.json]`
   按自然键全量同步（upsert + 删多余行，幂等）；`DASHBOARD_LINKS_FILE` 只指这个种子文件。
 - `subject` 是稳定数据键，`label` 可随意改；`host` / `ifname` 只给采集侧。
 - `link_config.load_links_config()` 默认读数据库（空表视为未初始化，返回空配置——读接口
   下发空 meta 画空图框，不报错；导入种子后即有数据），显式传文件
   路径时走原文件加载（测试 / 校验用）。脱敏投影 `LinkConfig.meta()` 只含
-  targets（scope / subject / label / enabled），**不含 host / ifname**——免认证接口不暴露
+  targets（scope / subject / label / link_type / enabled），**不含 host / ifname**——免认证接口不暴露
   现场拓扑。
 
 ### 采集与缓存（`collectors/link_cache.py`）
