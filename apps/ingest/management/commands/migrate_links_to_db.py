@@ -1,4 +1,4 @@
-"""把 ``conf/links.json`` 同步进数据库链路采集目标表（ingest.LinkTarget）。
+"""把链路种子 JSON 同步进数据库链路采集目标表（ingest.LinkTarget）。
 
 用法::
 
@@ -6,7 +6,8 @@
     python manage.py migrate_links_to_db --file x.json # 显式指定种子文件
 
 按自然键全量同步（upsert + 删除库里多余行），幂等可重复执行；之后链路配置以数据库为唯一权威源，
-文件只作种子 / 测试夹具。面板与 scope 分组由前端声明，不进种子文件。
+文件只作种子 / 测试夹具（不入库、可以不存在——默认种子缺失时跳过并提示，显式 ``--file`` 缺失才报错）。
+面板与 scope 分组由前端声明，不进种子文件。
 """
 
 from pathlib import Path
@@ -19,13 +20,20 @@ from ingest.models import LinkTarget
 
 
 class Command(BaseCommand):
-    help = "把 conf/links.json 同步进数据库链路采集目标表（upsert + 删除多余行，幂等）"
+    help = "把链路种子 JSON 同步进数据库链路采集目标表（upsert + 删除多余行，幂等）"
 
     def add_arguments(self, parser):
         parser.add_argument("--file", type=Path, help="种子文件路径（默认 DASHBOARD_LINKS_FILE 指向的 conf/links.json）")
 
     def handle(self, *args, **options):
         file = options["file"] or config_path()
+        if not file.exists():
+            if options["file"]:
+                raise CommandError(f"种子文件不存在: {file}")
+            self.stdout.write(
+                self.style.WARNING(f"种子文件不存在: {file} —— 跳过同步，链路配置以数据库为准（admin 可维护）")
+            )
+            return
         try:
             config = load_links_config(file)
         except LinkConfigError as exc:

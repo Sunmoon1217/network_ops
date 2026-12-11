@@ -27,7 +27,7 @@
    → ingest.write_dashboard                  # 一个事务 upsert 四张表
 
 ② 链路缓存链（链路带宽，不落库）
-   ingest 链路采集目标表（种子 conf/links.json，admin 可改）
+   ingest 链路采集目标表（种子 conf/links.json 不入库、可缺失，admin 可改）
    → ingest.refresh_link_cache               # beat 180s / 管理命令 / beat 启动钩子
    → Zabbix history.get（窗口 3h 运行时参数，180s 分桶取 max）
    → SET dashboard:link:series（TTL 运行时参数 600s > 刷新周期）
@@ -134,8 +134,9 @@ payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s）
   的分类卡片**；**`link_group`（scope）作用于使用率折线图**——折线图的面板与 scope 列表
   **由前端声明**（`Bandwidth.vue` 的 `CHARTS` 常量），总览卡片按 `LINK_TYPES` 常量聚合，
   后端不存这两套展示定义——新增 scope 或类型只需前端加一行。
-- `conf/links.json` 退化为**种子数据**（只含 targets）：`python manage.py migrate_links_to_db [--file x.json]`
-  按自然键全量同步（upsert + 删多余行，幂等）；`DASHBOARD_LINKS_FILE` 只指这个种子文件。
+- `conf/links.json` 是**种子数据**（只含 targets，**不入库、可以不存在**）：`python manage.py migrate_links_to_db [--file x.json]`
+  按自然键全量同步（upsert + 删多余行，幂等）；`DASHBOARD_LINKS_FILE` 只指这个种子文件，
+  默认种子缺失时命令跳过并提示（显式 `--file` 缺失才报错）；测试用随仓库的 `tests/ingest/fixtures/links_seed.json`。
 - `subject` 是稳定数据键，`label` 可随意改；`host` / `ifname` 只给采集侧。
 - `link_config.load_links_config()` 默认读数据库（空表视为未初始化，返回空配置——读接口
   下发空 meta 画空图框，不报错；导入种子后即有数据），显式传文件
