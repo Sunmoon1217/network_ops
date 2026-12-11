@@ -8,13 +8,11 @@ from django.conf import settings
 from django.core.management import call_command
 
 from ingest.collectors.link_config import (
-    CONFIG_VERSION,
     LinkConfigError,
     config_path,
     load_links_config,
     parse_links_config,
 )
-from ingest.models import LinkPanel, LinkScope
 from ingest.models import LinkTarget as LinkTargetRecord
 
 REPO_CONFIG = Path(settings.BASE_DIR) / "conf" / "links.json"
@@ -22,9 +20,6 @@ REPO_CONFIG = Path(settings.BASE_DIR) / "conf" / "links.json"
 
 def _valid() -> dict:
     return {
-        "version": CONFIG_VERSION,
-        "panels": [{"id": "internet", "label": "互联网链路使用率", "scopes": ["ipv4"]}],
-        "scopes": {"ipv4": "IPv4 互联网链路"},
         "targets": [
             {"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "host": "h1", "ifname": "eth0"},
             {"scope": "ipv4", "subject": "jxqcu", "label": "世纪互联联通", "host": "h2", "ifname": "eth1", "enabled": False},
@@ -34,7 +29,7 @@ def _valid() -> dict:
 
 def test_repo_config_is_valid():
     config = load_links_config(REPO_CONFIG)
-    assert {panel.id for panel in config.panels} == {"internet", "firewall"}
+    assert {target.scope for target in config.targets} == {"ipv4", "ipv6", "fwlink"}
     assert len(config.targets) == 10
     assert len(config.enabled_targets()) == 10
 
@@ -42,10 +37,12 @@ def test_repo_config_is_valid():
 def test_meta_hides_host_and_ifname():
     config = parse_links_config(_valid())
     meta = config.meta()
-    assert meta["panels"] == [{"id": "internet", "label": "互联网链路使用率", "scopes": ["ipv4"]}]
-    assert meta["targets"][0] == {"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "enabled": True}
-    assert "host" not in meta["targets"][0]
-    assert "ifname" not in meta["targets"][0]
+    assert meta == {
+        "targets": [
+            {"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "enabled": True},
+            {"scope": "ipv4", "subject": "jxqcu", "label": "世纪互联联通", "enabled": False},
+        ]
+    }
 
 
 def test_enabled_targets_filters_disabled():
@@ -56,13 +53,14 @@ def test_enabled_targets_filters_disabled():
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
-        (lambda data: data.update(version=2), "version"),
-        (lambda data: data.update(scopes={}), "scopes"),
-        (lambda data: data["panels"][0].update(scopes=["unknown"]), "未定义的 scope"),
-        (lambda data: data["targets"][0].update(scope="unknown"), "未在 scopes 中定义"),
+        (lambda data: data["targets"][0].update(scope=""), "scope"),
+        (lambda data: data["targets"][0].update(subject=""), "subject"),
         (lambda data: data["targets"][1].update(subject="zjbgp"), "重复"),
         (lambda data: data["targets"][0].update(label=""), "label"),
+        (lambda data: data["targets"][0].update(host=""), "host"),
+        (lambda data: data["targets"][0].update(ifname=""), "ifname"),
         (lambda data: data["targets"][0].update(enabled="yes"), "enabled"),
+        (lambda data: data.update(targets=[]), "非空"),
     ],
 )
 def test_invalid_config_is_rejected(mutate, message):
@@ -104,8 +102,6 @@ def test_db_config_matches_seed_file():
     call_command("migrate_links_to_db")
     db_config = load_links_config()
     file_config = load_links_config(REPO_CONFIG)
-    assert db_config.scopes == file_config.scopes
-    assert db_config.panels == file_config.panels
 
     # targets 顺序由 DB 排序决定（link_group/link_name），语义上无序，只比内容
     def as_tuples(config):
@@ -117,14 +113,10 @@ def test_db_config_matches_seed_file():
 @pytest.mark.django_db
 def test_db_empty_returns_empty_config():
     """空表 = 未初始化：返回空配置，不报错（读接口据此下发空 meta）。"""
-    LinkScope.objects.all().delete()
-    LinkPanel.objects.all().delete()
     LinkTargetRecord.objects.all().delete()
     config = load_links_config()
     assert config.targets == ()
-    assert config.panels == ()
-    assert config.scopes == {}
-    assert config.meta() == {"panels": [], "scopes": {}, "targets": []}
+    assert config.meta() == {"targets": []}
 
 
 @pytest.mark.django_db

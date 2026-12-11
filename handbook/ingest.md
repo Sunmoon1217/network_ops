@@ -446,7 +446,7 @@ ingest/tasks.py: collect_dashboard(source)
      成功心跳不建 Task；采集 / 投递 / 写库异常才由 core.tasks.record_failed_task 补失败记录
 
 链路带宽是独立链，不落库：
-ingest 三张链路表（LinkScope / LinkPanel / LinkTarget） → collectors/link_config.py
+ingest 链路采集目标表（LinkTarget，单表） → collectors/link_config.py
   → collectors/link_cache.py → queries.link_history（history.get，3 分钟分桶、多监控项取 max）
   → SET dashboard:link:series（TTL > 刷新周期）
   → GET /api/dashboard/?group=linechart 直读
@@ -464,7 +464,7 @@ ingest 三张链路表（LinkScope / LinkPanel / LinkTarget） → collectors/li
   Celery 记 FAILURE。
 - **外部 DTO 用 pydantic + `netops.schema.ExtraModel`**（`extra="allow"`，透传原字段，工单的
   `zhixing` / `shijian` / `status` 这类现场字段不会被丢弃）。
-- **链路清单只认数据库三张表**（`ingest.LinkScope` / `LinkPanel` / `LinkTarget`）。
+- **链路清单只认数据库单表**（`ingest.LinkTarget`；面板与 scope 分组由前端声明）。
   `conf/links.json` 是种子数据，
   `manage.py migrate_links_to_db` 导入；`subject` 是稳定数据键，`host` / `ifname` 只在本侧
   使用，不下发免认证接口。

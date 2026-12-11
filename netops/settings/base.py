@@ -161,7 +161,7 @@ DASHBOARD_PAYLOAD_TTL = int(os.environ.get("DASHBOARD_PAYLOAD_TTL", "600"))
 DASHBOARD_COLLECT_SECONDS = int(os.environ.get("DASHBOARD_COLLECT_SECONDS", "180"))
 DASHBOARD_AUTOTASK_SECONDS = int(os.environ.get("DASHBOARD_AUTOTASK_SECONDS", "600"))
 
-# 链路带宽走 Zabbix 直取 + Redis 缓存，不落库：采集清单的唯一权威在数据库（ingest 三张链路表），
+# 链路带宽走 Zabbix 直取 + Redis 缓存，不落库：采集清单的唯一权威在数据库（ingest 链路采集目标表），
 # conf/links.json 只是种子数据（manage.py migrate_links_to_db 导入）与测试夹具，路径保留给这条链路。
 # 窗口小时数与缓存 TTL 已迁 core.RuntimeSetting（admin 可改）。
 DASHBOARD_LINKS_FILE = os.environ.get("DASHBOARD_LINKS_FILE", "conf/links.json")

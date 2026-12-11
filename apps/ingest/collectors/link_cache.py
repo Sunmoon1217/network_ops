@@ -3,7 +3,7 @@
 只做链路：设备状态与 Autotask 工单 / SLB / 巡检仍走原来的
 ``collect_dashboard → write_dashboard`` 落库链。这里是另一条只读链：
 
-    database (ingest 三张链路表) → queries.link_history（并发）→ 3 分钟分桶 → SET dashboard:link:series
+    database (ingest 链路采集目标表) → queries.link_history（并发）→ 3 分钟分桶 → SET dashboard:link:series
 
 缓存 value 是「完整窗口结果 + 脱敏展示字段」，同步的读接口只 ``GET`` 这一个 key，
 所以不存在读放大，也不需要处理同步 / 异步混用。Zabbix 抖动时保留上一份缓存
@@ -146,7 +146,7 @@ def read_link_cache(*, client=None) -> dict[str, Any] | None:
 
 
 def _static_link_meta() -> dict[str, Any]:
-    """展示字段随数据库配置走、不依赖 Zabbix：每次读库（三张小表），改动即时生效。"""
+    """展示字段随数据库配置走、不依赖 Zabbix：每次读库（链路采集目标表），改动即时生效。"""
     return load_links_config().meta()
 
 

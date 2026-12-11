@@ -325,7 +325,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
 - `Topology` 是单模型（图数据存 `graph_data` JSON）；`Device` 不再存地址，管理地址与连接凭据
   统一在 `AssetAccess`（一台 CI 一种接入方式一条，堆叠备机共用主设备的管理地址）。
 - **大屏供数读写分离**：供数域（采集 / 写库 / 读接口 / 模型）整体在 `ingest`，写库只在
-  `ingest.write_dashboard` 一个事务里 upsert（采集与写库仍分任务、只靠任务名字符串衔接）；**链路带宽不走库**（采集清单在 `ingest` 三张链路表，`conf/links.json` 是
+  `ingest.write_dashboard` 一个事务里 upsert（采集与写库仍分任务、只靠任务名字符串衔接）；**链路带宽不走库**（采集清单在 `ingest` 链路采集目标表，`conf/links.json` 是
   种子数据，`manage.py migrate_links_to_db` 同步 → Redis），`GET /api/dashboard/?group=linechart`
   直读缓存。这是全项目**唯一**用 `{status, message, result}` 包装的接口（旧大屏拦截器只取
   `res.result`）；任务名由 tests/ingest/test_dashboard_collect.py 等三个测试文件对账。
