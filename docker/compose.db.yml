@@ -1,6 +1,6 @@
 # PostgreSQL 覆盖文件：默认不生效，显式加载才用——
-#   docker compose -f compose.yml -f compose.db.yml up -d
-# services.db 用 !override 整体替换 compose.yml 里内建的 MySQL 服务（compose 2.24+）：
+#   docker compose -f docker/compose.yml -f docker/compose.db.yml up -d
+# services.db 用 !override 整体替换 docker/compose.yml 里内建的 MySQL 服务（compose 2.24+）：
 # 多文件合并默认只做按键合并，volumes / ports / healthcheck 会与 MySQL 残留并集，
 # command 也会残留——必须整体替换而不是逐键覆盖。连接参数与凭据路径仍在 envs/db.env。
 #
@@ -14,7 +14,7 @@ services:
     init: true
     # db 自包含：库名 / 账号 / 凭据路径全在 db.env，不加载 common.env
     env_file:
-      - envs/db.env
+      - ../envs/db.env
     secrets:
       - db_user
       - db_password

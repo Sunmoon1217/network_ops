@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
-WORKER_HINT = "建议先 `docker compose stop worker`：解析/采集任务可能在你删除的过程中并发写回。"
+WORKER_HINT = "建议先 `docker compose -f docker/compose.yml stop worker`：解析/采集任务可能在你删除的过程中并发写回。"
 
 logger = logging.getLogger(__name__)
 

@@ -231,7 +231,7 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 三个任务全部路由 `fast` 队列（worker-fast 专门消费；改路由要等旧队列排空再滚动）。
 
 **首轮陷阱**：interval 条目加入时 `last_run_at` 记为当前时刻，第一次发送要等满一个周期。
-所以 `entrypoint/beat.sh` 启动钩子按序补位：`seed_periodic_tasks` →
+所以 `docker/entrypoint/beat.sh` 启动钩子按序补位：`seed_periodic_tasks` →
 `refresh_link_cache`（先刷链路缓存）→ `collect_dashboard`（补投一次采集）→ 打印 DB 调度
 自检 → `exec celery … beat`。各自失败只告警不阻塞启动，下个周期重试。
 仓库外若还留着调度器（cron 调 `collect_dashboard.delay`）**必须先停**，否则同一份数据采两遍。

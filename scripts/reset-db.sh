@@ -7,9 +7,9 @@ DB_NAME="netops_$(echo "$BRANCH_NAME" | tr '/' '_' | tr '-' '_')"
 
 echo "重建数据库: $DB_NAME"
 
-docker compose exec -T db psql -U netops -d postgres -c \
+docker compose -f docker/compose.yml exec -T db psql -U netops -d postgres -c \
   "DROP DATABASE IF EXISTS $DB_NAME;" && \
-docker compose exec -T db psql -U netops -d postgres -c \
+docker compose -f docker/compose.yml exec -T db psql -U netops -d postgres -c \
   "CREATE DATABASE $DB_NAME;" && \
 echo "数据库 $DB_NAME 已重建"
 

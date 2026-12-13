@@ -1,6 +1,6 @@
 """投递 / 执行一次大屏采集（``zabbix`` 设备组 / ``autotask`` 工单·SLB·巡检）。
 
-beat 首次加入 interval 条目要等满一个周期才发，``entrypoint/beat.sh`` 用本命令先补一次；
+beat 首次加入 interval 条目要等满一个周期才发，``docker/entrypoint/beat.sh`` 用本命令先补一次；
 日常排障也用它。对应调度条目（``dashboard-collect-<source>``）被禁用时默认跳过该源，
 与 beat 周期调度遵守同一开关；``--force`` 强制执行。
 

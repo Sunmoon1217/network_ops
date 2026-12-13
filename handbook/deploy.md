@@ -1,9 +1,12 @@
 # 部署与容器化
 
-compose 起 **db（MySQL 内建默认；PostgreSQL/TimescaleDB 用 `-f compose.db.yml` 覆盖）/ redis /
+compose 起 **db（MySQL 内建默认；PostgreSQL/TimescaleDB 用 `-f docker/compose.db.yml` 覆盖）/ redis /
 code-init（一次性）/ app / worker / worker-fast / consumer / beat / nginx**，
-nginx 是统一入口。本文档收「部署侧的硬要求与代价」；构建顺序、分层取舍、`uv sync` 参数、
-冒烟清单契约见 `entrypoint/README.md`。第三方软件的实测行为（compose 插值、挂载属主、容器里
+nginx 是统一入口。compose 文件在 `docker/` 子目录（连同 dockerfile 与 entrypoint 脚本、
+compose 插值用的 `docker/.env`），`docker compose` 命令一律从仓库根目录执行、
+带 `-f docker/compose.yml`（`${PWD}/data` 卷的 bind 后端也以根目录为基准）。
+本文档收「部署侧的硬要求与代价」；构建顺序、分层取舍、`uv sync` 参数、
+冒烟清单契约见 `docker/entrypoint/README.md`。第三方软件的实测行为（compose 插值、挂载属主、容器里
 git、健康检查、nginx resolver、uv）在 `.dsh/skills`，本文只点名。
 
 ## 入口与静态资源（代码卷 + 静态卷）
@@ -15,8 +18,8 @@ git、健康检查、nginx resolver、uv）在 `.dsh/skills`，本文只点名�
 
 ```
 宿主机（pnpm build + collectstatic）
-  → dockerfile.code COPY 源码到 /opt/netops/code、静态成品到 /opt/netops/http
-  → code-init（entrypoint/code_init.sh）把这两份**权威**铺进 code / static 两个命名卷
+  → docker/dockerfile.code COPY 源码到 /opt/netops/code、静态成品到 /opt/netops/http
+  → code-init（docker/entrypoint/code_init.sh）把这两份**权威**铺进 code / static 两个命名卷
   → app / worker / worker-fast / consumer / beat 挂 code:/app:ro 运行；nginx 只读挂 static:/usr/share/nginx/html:ro
 ```
 
@@ -96,8 +99,8 @@ worker / worker-fast / consumer / beat 用 `volumes_from: [app:ro]` 继承同一
 （另一份，dev 用）。看/清理容器那份：
 
 ```bash
-docker compose exec app git -C /configs/<hostname> log --oneline
-docker compose exec app python scripts/purge_configs.py --all --purge-repo --yes
+docker compose -f docker/compose.yml exec app git -C /configs/<hostname> log --oneline
+docker compose -f docker/compose.yml exec app python scripts/purge_configs.py --all --purge-repo --yes
 ```
 
 卷名用新的 `repo` / `data`（不复用旧 `network_ops_app_data`，避免静默合并两份历史）；旧的
@@ -105,29 +108,29 @@ docker compose exec app python scripts/purge_configs.py --all --purge-repo --yes
 
 ## 启动命令与旋钮
 
-**整条启动命令在 entrypoint 里拼：硬要求写死，可调参数取环境变量**。`entrypoint/app.sh`
+**整条启动命令在 entrypoint 里拼：硬要求写死，可调参数取环境变量**。`docker/entrypoint/app.sh`
 拼出 `gunicorn netops.asgi:application --worker-class uvicorn_worker.UvicornWorker --bind
 0.0.0.0:8000 --workers "${GUNICORN_WORKERS:-1}" …`；**镜像里刻意没有 CMD**（同一个镜像还要
 当 celery worker 用——worker 在 compose 里被整条换掉、走不到这里；且 CMD 的 exec 形式不展开
 `${...}`）。entrypoint 按「`$1` 以 `-` 开头就追加、否则整条替换」的通行写法：
 
-- `docker compose run --rm app --workers 4`（追加）
-- `docker compose run --rm app python manage.py migrate`（换整条）
+- `docker compose -f docker/compose.yml run --rm app --workers 4`（追加）
+- `docker compose -f docker/compose.yml run --rm app python manage.py migrate`（换整条）
 - worker 的 `entrypoint: ["/bin/sh","-c"]` + `command:`（`exec celery ...`）
 
 **环境分发在 compose 层**：`x-app-base.environment` 注入 `DJANGO_ENV: ${DJANGO_ENV:-dev}`，
 五个应用进程共用；生产容器与宿主进程一样走 `DJANGO_ENV=prod`（`./scripts/switch-env.sh prod`
-同步改写根 `.env` 与 `envs/common.env`）即切到 `settings/prod.py`（`DEBUG` 硬关 + 5 项守卫）。
+同步改写 `docker/.env` 与 `envs/common.env`）即切到 `settings/prod.py`（`DEBUG` 硬关 + 5 项守卫）。
 `environment` 的优先级高于 `env_file`，所以还能注入 `DJANGO_SECRET_KEY_FILE=/run/secrets/django_secret_key`
 盖掉 common.env 里可能的宿主相对路径。
 
 **gunicorn 可调参数在 `envs/gunicorn.env`**（app 用
-`env_file: [envs/common.env, envs/gunicorn.env, envs/db.env]`；worker 只有
+`env_file: [../envs/common.env, ../envs/gunicorn.env, ../envs/db.env]`；worker 只有
 `common.env` + `db.env`，**拿不到**这些旋钮）：`GUNICORN_WORKERS` /
 `GUNICORN_TIMEOUT` / `GUNICORN_GRACEFUL_TIMEOUT` / `GUNICORN_KEEP_ALIVE` /
 `GUNICORN_MAX_REQUESTS` / `GUNICORN_MAX_REQUESTS_JITTER` / `GUNICORN_LOG_LEVEL`（空值/未设置
 取默认，写 `0` 就是 0）；**默认值只在 entrypoint 写一份**。改 env 文件后
-`docker compose up -d app` 生效、不必重建镜像；**改 `entrypoint/`、任何源码或依赖必须重建
+`docker compose -f docker/compose.yml up -d app` 生效、不必重建镜像；**改 `docker/entrypoint/`、任何源码或依赖必须重建
 venv / code 镜像并重跑 `code-init`**（技能 `docker-compose-behavior` 第 3 节）。
 
 `--bind` 与 `--worker-class` **写死、不做成变量**：`--bind` 与 nginx 的 upstream 耦合
@@ -150,10 +153,10 @@ celery 侧暴露 `CELERY_LOGLEVEL` 与 `CELERY_MAX_TASKS_PER_CHILD`（写在共�
 
 worker 入口的 `-Q` 由 `CELERY_QUEUES` 决定（默认 `celery,access_flow`）；compose 的
 **worker-fast** 服务用 `environment: CELERY_QUEUES: fast` 盖掉默认值，与 worker 共用
-`entrypoint/worker.sh`——一个脚本、两种角色。`--concurrency` 沿用同一默认 2：fast 里
+`docker/entrypoint/worker.sh`——一个脚本、两种角色。`--concurrency` 沿用同一默认 2：fast 里
 的巡检采集仍会写库，并发不放开。宿主路径对应 `scripts/deploy-host.sh` 的 `cmd_worker_fast`。
 
-节点名（`-n`）**必须让两个 worker 可区分**：`entrypoint/worker.sh` 默认 `worker@%h`，
+节点名（`-n`）**必须让两个 worker 可区分**：`docker/entrypoint/worker.sh` 默认 `worker@%h`，
 `scripts/deploy-host.sh` 的 `cmd_worker_fast` 默认 `worker-fast@%h`，compose 的 worker-fast 显式注入
 `CELERY_NODENAME: worker-fast`，统一由 `CELERY_NODENAME` 覆盖。宿主直跑时有多个 worker
 共用同一主机名，不加 `-n` 两个进程都叫 `celery@<主机名>`——inspect 按节点名聚合，重名会
@@ -167,7 +170,7 @@ queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysi
 先让新实例上线消费新队列，确认旧队列排空（queue_monitor 或 `celery inspect active_queues`）
 再下线旧实例；直接全量替换会丢滞留消息。
 
-**beat 的启动钩子**（`entrypoint/beat.sh`，`scripts/deploy-host.sh` 的 `cmd_beat` 同构）：
+**beat 的启动钩子**（`docker/entrypoint/beat.sh`，`scripts/deploy-host.sh` 的 `cmd_beat` 同构）：
 
 1. `python manage.py seed_periodic_tasks` —— 播种周期任务（失败只警告、不阻塞启动）；
 2. `python manage.py refresh_link_cache` —— **同步**刷一次链路缓存（失败只警告、不阻塞启动）；
@@ -194,15 +197,15 @@ queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysi
 没有调度条目，只做展示、不可开关。本地 `--schedule` 状态文件不再需要；pidfile 仍在 `/tmp`
 （`/app` 是只读 code 卷，写 cwd 会 EROFS）。beat **单实例**，不能 scale（会重复调度）。
 **换代码后只重启 `beat` 不够**：code 卷没重铺时它读到的还是旧代码，必须先
-`docker compose up -d code-init` 再重启 `beat`；`django_celery_beat` 的表迁移由 app 启动时的
+`docker compose -f docker/compose.yml up -d code-init` 再重启 `beat`；`django_celery_beat` 的表迁移由 app 启动时的
 `migrate_if_needed` 负责（beat / worker 不自己跑迁移）。
 
-两条启动路径（`entrypoint/beat.sh` 与 `scripts/deploy-host.sh` 的 `cmd_beat`）必须同构，
+两条启动路径（`docker/entrypoint/beat.sh` 与 `scripts/deploy-host.sh` 的 `cmd_beat`）必须同构，
 由 `tests/deploy/test_beat_startup_hooks.py` 对账：播种 → 同步刷链路缓存 → 补投两个采集源 →
 打印生效调度 → `exec celery beat`，且每步都有 `|| echo` 兜底（`set -e` 下失败不阻塞启动）。
 漏掉补投会让大屏空 10 分钟，而调度条目测试全绿——这类脚本级回归只有这条契约能拦住。
 
-## 启动三步（`entrypoint/app.sh`）
+## 启动三步（`docker/entrypoint/app.sh`）
 
 1. 拼出整条 gunicorn 命令（静态成品已由 `code-init` 铺进静态卷，这里不再复制）；
 2. **按需迁移** `migrate_if_needed`：只在**确实有未应用迁移**时才 `migrate --noinput`
@@ -213,7 +216,7 @@ queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysi
    交给外部流水线或人工）；迁移失败 `set -e` 直接退出，**不会**带着过期表结构起 gunicorn；
 3. **零配置建管理员** `ensure_superuser`：不占环境变量、不进 compose、不用 secret（进了环境
    变量就会出现在 `docker inspect` / `/proc/1/environ` 里）。判定只看数据库：**一个超管都没有**
-   时才建 `admin`，随机密码打印在启动日志（`docker compose logs app`）。四条边界：① 已有超管
+   时才建 `admin`，随机密码打印在启动日志（`docker compose -f docker/compose.yml logs app`）。四条边界：① 已有超管
    → 只跳过；② 同名但不是超管 → 只警告、**不自动提权**、也不改密码；③ 人工用法
    `--username ops --password '...'`、`--update-password`；④ 首次登录不需要预建 Token。
 
@@ -238,27 +241,27 @@ worker / worker-fast / consumer 只是 `app: service_started`；beat 等 `code-i
 一台服务器只按一种形态部署，`envs/common.env` 的「部署拓扑」段按本机形态填
 （详细对照表见 [`envs/README.md`](../envs/README.md)）：
 
-- **全容器**：`docker compose up -d` 起全套；拓扑段填 `DB_HOST=db` / `REDIS_HOST=redis`、
+- **全容器**：`docker compose -f docker/compose.yml up -d` 起全套；拓扑段填 `DB_HOST=db` / `REDIS_HOST=redis`、
   `CONFIG_REPO_PATH=/configs`、`DASHBOARD_LINKS_FILE=/etc/netops/conf/links.json`，
   凭据链 `*_FILE` 不写（容器侧由 `db.env` 与 compose secrets 提供 `/run/secrets/*`）。
 - **宿主 app**：五个应用进程用 `./scripts/deploy-host.sh` 直跑；拓扑段填 `127.0.0.1`，
   凭据链打开 `envs/secrets/*` 相对路径（与容器共用同一份密钥文件）。
-- **混合（db / redis 容器 + 宿主应用）**：`docker compose up -d db redis` 只起基础设施，
+- **混合（db / redis 容器 + 宿主应用）**：`docker compose -f docker/compose.yml up -d db redis` 只起基础设施，
   其余同宿主 app。nginx / 静态不走 compose 的 nginx 服务（依赖 code 卷 + static 卷），
   宿主侧由 gunicorn 直接对外或宿主 nginx 托管 `www/`。
 
 ## 环境变量与凭据
 
-按「谁读」分三处（完整表格见 `envs/README.md`）：根 `.env` 只给 compose 插值；`envs/*.env`
+按「谁读」分三处（完整表格见 `envs/README.md`）：`docker/.env` 只给 compose 插值；`envs/*.env`
 按服务 `env_file` 注入（容器），宿主直跑读同一份 `common.env`、由 `base.py` 的 `load_dotenv`
 兜底（见 [`settings.md`](settings.md)）；`envs/secrets/*` 只读挂载给凭据。三条规则：**compose 的
-`${VAR}` 只读根 `.env`**、`environment:` 优先于 `env_file`、多个 `env_file` **后面的覆盖前面
+`${VAR}` 只读 `docker/.env`**、`environment:` 优先于 `env_file`、多个 `env_file` **后面的覆盖前面
 的**（所以 `db.env` 排最后，容器侧的 `/run/secrets/*` 凭据路径一定生效）。
 链路清单已迁数据库（`ingest` 链路采集目标表）；`DASHBOARD_LINKS_FILE` 只指种子文件，
 全容器部署写在 `common.env`（`/etc/netops/conf/links.json`），宿主 app 用默认的 `conf/links.json`
 （相对 `BASE_DIR`）——`manage.py migrate_links_to_db` 用它做首次同步，之后 admin 维护。
 
-命令已在 `entrypoint/*.sh` 里拼好，compose 里没有需要 `$$` 转义的 shell 字符串；`$$` 只出现在
+命令已在 `docker/entrypoint/*.sh` 里拼好，compose 里没有需要 `$$` 转义的 shell 字符串；`$$` 只出现在
 healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。
 
 **数据库凭据走 docker secrets，不进 `.env` / 环境变量**（为什么不用环境变量：技能
@@ -277,7 +280,7 @@ healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。
 - 五个应用进程与 db 容器都加载 `envs/db.env`：应用只认 `DB_*`（settings 的 `_env_or_file()`
   读 `*_FILE`，宿主直跑自动优先落到 `envs/secrets/<同名>`），db 镜像各取自己那份
   `POSTGRES_*` / `MYSQL_*`，对方的变量被忽略；
-- compose.yml 内建的 mysql 服务经 `environment: DJANGO_ENV: ${DJANGO_ENV:-dev}` 拿到档位（初始化脚本判断生产），
+- docker/compose.yml 内建的 mysql 服务经 `environment: DJANGO_ENV: ${DJANGO_ENV:-dev}` 拿到档位（初始化脚本判断生产），
   db 容器不读 `DB_HOST` / `REDIS_HOST`。
 
 **两条别改回去**：
@@ -293,22 +296,22 @@ healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。
 ## MySQL 后端（默认部署形态）
 
 默认是 MySQL（官方 `mysql:8.0-oracle` 镜像，要求 8.0.17+），服务定义**直接内建在
-`compose.yml`**，裸 `docker compose up -d` 即可。数据库类型不由环境变量选择；
+`docker/compose.yml`**，裸 `docker compose -f docker/compose.yml up -d` 即可。数据库类型不由环境变量选择；
 换 PostgreSQL 两处（缺一会以驱动不匹配报错）：
 
 ```bash
 # envs/common.env：DB_ENGINE=postgresql
-docker compose -f compose.yml -f compose.db.yml up -d
+docker compose -f docker/compose.yml -f docker/compose.db.yml up -d
 ```
 
-`compose.db.yml` 是 **PostgreSQL 覆盖文件**，做两件事：
+`docker/compose.db.yml` 是 **PostgreSQL 覆盖文件**，做两件事：
 
-1. `services.db` 用 `!override` 标签**整体替换** compose.yml 里内建的 MySQL 服务。
+1. `services.db` 用 `!override` 标签**整体替换** docker/compose.yml 里内建的 MySQL 服务。
    为什么必须整体替换：compose 多文件合并默认只做按键合并——`volumes` / `ports` /
    `secrets` 是异键并集（MySQL 的 `mysql_data` 卷、3306 映射会残留），`command` 是标量
    会被 MySQL 的字符集参数占住，`healthcheck.test` 序列会拼串——逐键覆盖在这些键上
    全部出错，只有 `!override`（compose 2.24+）能干净替换。加载后用
-   `docker compose -f compose.yml -f compose.db.yml config` 确认 db 只有一套卷 / 端口 /
+   `docker compose -f docker/compose.yml -f docker/compose.db.yml config` 确认 db 只有一套卷 / 端口 /
    healthcheck。
 2. `DB_ENGINE` 不在覆盖文件里：它只在 `envs/common.env` 定义一次（显式后端值，宿主与
    容器进程读同一份）。PG 部署前人工把它改为 `postgresql`——这是与 `-f` 配套的第二件事，
@@ -322,13 +325,13 @@ docker compose -f compose.yml -f compose.db.yml up -d
 `envs/secrets/db_user` / `db_password`。
 
 **测试库权限**：官方镜像在**首次初始化**（数据目录为空）时执行 `/docker-entrypoint-initdb.d/`
-下的脚本；compose.yml 内建的 mysql 服务挂入了 `entrypoint/mysql_init.sh`，按 `MYSQL_DATABASE` /
+下的脚本；docker/compose.yml 内建的 mysql 服务挂入了 `docker/entrypoint/mysql_init.sh`，按 `MYSQL_DATABASE` /
 `MYSQL_USER` 给应用账号授予 `test_<库名>%` 的全部权限。MySQL 的库级权限按**库名模式**存在
 `mysql.db`，不绑定库对象，所以 Django 每次测试 DROP/CREATE `test_<库名>`（xdist 再加 `_gwN`）
 都不需要重新授权。数据卷已存在（初始化脚本不会重跑）时手动执行一次：
 
 ```bash
-docker compose exec -u root db sh /docker-entrypoint-initdb.d/01-grant-test-db.sh
+docker compose -f docker/compose.yml exec -u root db sh /docker-entrypoint-initdb.d/01-grant-test-db.sh
 ```
 
 初始化脚本由 entrypoint 在 `gosu mysql` **之后**执行，读不到宿主 `600` 的 secret；认证用入口在
@@ -360,15 +363,15 @@ MySQL 侧要求 **8.0.17+**（多值索引；函数索引只要 8.0.13，Django 
 
 ## 镜像
 
-`pyproject.toml` / `uv.lock` 变了必须重建 `dockerfile.venv`（不是 base），否则运行期才报
+`pyproject.toml` / `uv.lock` 变了必须重建 `docker/dockerfile.venv`（不是 base），否则运行期才报
 `ModuleNotFoundError`；换源要用 uv 自己的变量、且必须重新 `uv lock`——见技能
 `uv-package-and-lockfile`。
 
-**分层与重建时机**：`dockerfile.base`（OS：git / libpq5，不含 Python 依赖）→
-`dockerfile.venv`（`uv sync --frozen --no-dev --no-install-project`）→ `dockerfile.code`
-（busybox + 源码 + 静态成品，跨沙箱传输用）/ `dockerfile`（传统项目镜像，备选）。换 Python 版本
+**分层与重建时机**：`docker/dockerfile.base`（OS：git / libpq5，不含 Python 依赖）→
+`docker/dockerfile.venv`（`uv sync --frozen --no-dev --no-install-project`）→ `docker/dockerfile.code`
+（busybox + 源码 + 静态成品，跨沙箱传输用）/ `docker/dockerfile`（传统项目镜像，备选）。换 Python 版本
 或系统包才重建 base；只改依赖就只重建 venv；改源码 / 入口脚本要重建 code 镜像并重跑
-`code-init`。compose 的 app / worker / worker-fast / consumer 共用 `VENV_IMAGE`（根 `.env`，`x-app-base` 锚点
+`code-init`。compose 的 app / worker / worker-fast / consumer 共用 `VENV_IMAGE`（`docker/.env`，`x-app-base` 锚点
 保证不漂移），`code-init` 用 `CODE_IMAGE`（git SHA 做 tag 便于回滚）；换私有 registry 只改这两个
 镜像变量，不必改 compose。
 
@@ -377,14 +380,14 @@ MySQL 侧要求 **8.0.17+**（多值索引；函数索引只要 8.0.13，Django 
 ```bash
 # 内网开发机
 TAG=$(git rev-parse --short HEAD)
-docker build -t network-ops-code:$TAG -f dockerfile.code .
+docker build -t network-ops-code:$TAG -f docker/dockerfile.code .
 docker save network-ops-code:$TAG | gzip -9 > code-$TAG.tar.gz
 scp code-$TAG.tar.gz server:/opt/images/
 # 服务器
 gunzip -c /opt/images/code-$TAG.tar.gz | docker load
-cd /opt/netops && CODE_IMAGE=network-ops-code:$TAG docker compose up -d code-init app
+cd /opt/netops && CODE_IMAGE=network-ops-code:$TAG docker compose -f docker/compose.yml up -d code-init app
 # 回滚（旧镜像已在服务器上）
-CODE_IMAGE=network-ops-code:<旧SHA> docker compose up -d code-init app
+CODE_IMAGE=network-ops-code:<旧SHA> docker compose -f docker/compose.yml up -d code-init app
 ```
 
 换源构建加 `--build-arg APT_MIRROR=... --build-arg UV_DEFAULT_INDEX=...`（uv 不读 pip 配置，

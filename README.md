@@ -56,9 +56,8 @@ network_ops/
 ├── scripts/         # 运维与开发脚本（purge_configs.py、setup-git-hooks.sh、部署与数据库辅助）
 ├── handbook/        # 领域手册 + design/（设计提案）+ roadmap.md
 ├── nginx/           # 反向代理（静态直出 + /api、/mcp 代理）
-├── entrypoint/      # 容器入口脚本 + 容器化构建手册（entrypoint/README.md）
+├── docker/          # 容器编排与镜像：compose.yml（+ compose.db.yml PG 覆盖）、dockerfile{,.base,.venv,.code}、entrypoint/ 容器化构建手册、.env 插值文件
 ├── envs/            # 配置分层（common 唯一维护点 / db）+ gunicorn + secrets/（密钥，不入库）
-├── dockerfile.base / dockerfile.venv / dockerfile.code / compose.yml
 └── pyproject.toml / uv.lock
 ```
 
@@ -92,7 +91,7 @@ uv run python scripts/purge_configs.py       # 清理配置解析产物（默认
 ```
 
 `purge_configs` 是**独立脚本**不是管理命令（它横跨 configs / assets / analysis / core 四个域，
-迁到 `scripts/` 以脱离依赖矩阵）；容器里对应 `docker compose exec app python scripts/purge_configs.py`。
+迁到 `scripts/` 以脱离依赖矩阵）；容器里对应 `docker compose -f docker/compose.yml exec app python scripts/purge_configs.py`。
 
 ### 提交前检查（git hooks）
 
@@ -129,19 +128,19 @@ uv run pytest tests/mcp/                          # 工具测试：mcp.Client �
 
 ## 部署
 
-生产/集成环境用 `docker compose`（db / redis / code-init / app / worker / consumer / beat / nginx，nginx 为统一入口）：
+生产/集成环境用 `docker compose -f docker/compose.yml`（db / redis / code-init / app / worker / consumer / beat / nginx，nginx 为统一入口）：
 
 ```bash
-cp .env.example .env            # 按需改宿主端口 / 镜像
+cp docker/.example.env docker/.env  # compose 插值文件（宿主端口 / 镜像 tag），按需修改
 cp envs/example/*.env envs/     # 配置实例（common / db / gunicorn）
 bash envs/secrets/generate.sh   # 生成数据库凭据与 django_secret_key（db 凭据默认沿用旧值）
 ./scripts/switch-env.sh prod    # 生产切 prod 档（dev 保持 dev）；--check 自检必填项
 mkdir -p data                   # data 是唯一的 bind 挂载点
-docker compose up -d --build    # 构建顺序见 entrypoint/README.md
-docker compose up -d code-init  # 换代码镜像后必须重跑（app 挂的是 code 卷）
+docker compose -f docker/compose.yml up -d --build    # 构建顺序见 docker/entrypoint/README.md
+docker compose -f docker/compose.yml up -d code-init  # 换代码镜像后必须重跑（app 挂的是 code 卷）
 ```
 
-细节见三份手册：`entrypoint/README.md`（容器化构建）、`nginx/README.md`（反向代理）、`envs/README.md`（配置分层）。
+细节见三份手册：`docker/entrypoint/README.md`（容器化构建）、`nginx/README.md`（反向代理）、`envs/README.md`（配置分层）。
 
 ## 通用组件说明
 
