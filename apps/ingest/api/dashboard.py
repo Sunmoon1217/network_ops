@@ -58,11 +58,15 @@ def _link_points(payload, name=None):
 
 
 def _link_meta(payload):
-    """缓存里的展示字段（采集侧已脱敏，不含 host / ifname）；面板与 scope 分组由前端自有。"""
+    """缓存里的展示字段（采集侧已脱敏，不含 host / ifname）；面板与 scope 分组由前端自有。
+
+    ``health`` 是采集侧随缓存算好的健康度汇总（含 by_type 分组），原样透传。
+    """
     return {
         "targets": payload.get("targets") or [],
         "window_hours": payload.get("window_hours"),
         "refreshed_at": payload.get("refreshed_at"),
+        "health": payload.get("health"),
     }
 
 

@@ -2,9 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { stylevar } from '@dashboard/ui/theme/stylevar'
 import { getDashboard, getLinkSeries } from '@/api/dashboard'
-import type { DashboardData, InspectItem, LinkPoint } from '@dashboard/types'
+import type { DashboardData, InspectItem } from '@dashboard/types'
 import { useInterval } from '@dashboard/utils/timer'
-import { linkHealth } from '@dashboard/utils/linkHealth'
 import DeviceStatus from './widgets/DeviceStatus.vue'
 import Inspection from './widgets/Inspection.vue'
 import SlbOverview from './widgets/SlbOverview.vue'
@@ -73,7 +72,6 @@ const fetchSummary = async () => {
       getDashboard({ panel: 'inspection' }),
       getLinkSeries(),
     ])
-    const series = linkSeries.rows
 
     const deviceCount = toNumber(
       metricRow(statusbar, 'statusbar', 'devicecount', 'count')?.list_value?.[0]?.count,
@@ -83,18 +81,15 @@ const fetchSummary = async () => {
       detail: 'Zabbix 主机组设备数',
     })
 
-    const points = series
-      .filter((item) => item.name.startsWith('bandwidth-'))
-      .map((item) => item.list_value?.[0] as LinkPoint | undefined)
-      .filter((point): point is LinkPoint => Boolean(point?.data))
-    // 所有目标链路的总健康度 = 1 - 超阈值采样占比（口径见 handbook/dashboard.md「链路健康度口径」）
-    const { health, over, total, links } = linkHealth(points)
+    // 链路健康度由后端写缓存时算好随 meta 下发（口径见 handbook/dashboard.md「链路健康度」）
+    const health = linkSeries.meta?.health ?? null
     setCard('链路健康度', {
-      value: health === null ? EMPTY : `${(health * 100).toFixed(1)}%`,
-      detail: points.length
-        ? `${links} 条链路 · 超阈值采样 ${over}/${total}`
+      value: health?.health == null ? EMPTY : `${(health.health * 100).toFixed(1)}%`,
+      detail: health && health.total
+        ? `${health.links} 条链路 · 超阈值采样 ${health.over}/${health.total}`
         : '近 3 小时暂无链路采样',
-      status: health === null ? 'accent' : health >= 0.95 ? 'ok' : health >= 0.85 ? 'warn' : 'danger',
+      status:
+        health?.health == null ? 'accent' : health.health >= 0.95 ? 'ok' : health.health >= 0.85 ? 'warn' : 'danger',
     })
 
     const inspect = (metricRow(inspectionRows, 'inspection', 'device', 'list')?.list_value ??

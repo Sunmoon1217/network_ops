@@ -49,6 +49,38 @@ def test_build_payload_buckets_and_keeps_max():
     assert latest["ipv4"] == {"zjbgp": 40.0, "jxqcu": 30.0}
     assert "host" not in payload["targets"][0]
     assert "ifname" not in payload["targets"][0]
+    # 健康度随 payload 一起算好：3 个采样（40/5/30）无一超阈值
+    assert payload["health"] == {
+        "health": 1.0,
+        "over": 0,
+        "total": 3,
+        "links": 2,
+        "by_type": {"internet": {"health": 1.0, "over": 0, "total": 3}},
+    }
+
+
+def test_build_payload_health_summary():
+    """健康度 = 1 - 超阈值采样占比；by_type 覆盖 enabled target 的全部类型。"""
+    config = _config()
+    base = int(NOW.timestamp())
+    samples = {
+        "h1": [(base - 180, 95.0), (base - 360, 20.0)],
+        "h2": [(base - 180, 88.0)],
+    }
+
+    async def fake_history(host, ifname, *, time_from, time_till):
+        return samples[host]
+
+    with patch.object(queries, "link_history", new=AsyncMock(side_effect=fake_history)):
+        payload = asyncio.run(link_cache.build_link_payload(config, window_hours=3, now=NOW))
+
+    assert payload["health"] == {
+        "health": round(1 - 1 / 3, 4),
+        "over": 1,
+        "total": 3,
+        "links": 2,
+        "by_type": {"internet": {"health": round(1 - 1 / 3, 4), "over": 1, "total": 3}},
+    }
 
 
 @pytest.mark.django_db

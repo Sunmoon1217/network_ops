@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { getLinkSeries } from '@/api/dashboard'
-import type { ChartDataGroup, LinkChartMeta, LinkPoint, LinkTargetMeta, LinkTypeMeta } from '@dashboard/types'
+import type { ChartDataGroup, LinkChartMeta, LinkHealthSummary, LinkPoint, LinkTargetMeta, LinkTypeMeta } from '@dashboard/types'
 import LineCharts from '@dashboard/ui/LineCharts.vue'
 import { useInterval } from '@dashboard/utils/timer'
-import { linkHealth } from '@dashboard/utils/linkHealth'
 
 // 链路类型：总览卡片按它聚合；折线图仍按 CHARTS 里每张图声明的 scope 分组
 const LINK_TYPES: LinkTypeMeta[] = [
@@ -32,6 +31,7 @@ const SCOPE_LABELS: Record<string, string> = Object.fromEntries(
 
 const points = ref<LinkPoint[]>([])
 const targets = ref<LinkTargetMeta[]>([])
+const healthSummary = ref<LinkHealthSummary | null>(null)
 const loadError = ref('')
 const refreshedAt = ref<string | null>(null)
 const timeAxis = computed(() => points.value.map((point) => point.time))
@@ -78,15 +78,13 @@ const typeCounts = computed<Array<{ slug: string; label: string; count: number; 
   if (!targets.value.length) return []
   const grouped: Record<string, number> = {}
   for (const t of targets.value.filter((item) => item.enabled)) grouped[t.link_type] = (grouped[t.link_type] ?? 0) + 1
-  return LINK_TYPES.map(({ slug, label }) => {
-    // 该类型的链路键集合：健康度只统计这些 scope/subject 的采样
-    const keys = new Set(
-      targets.value
-        .filter((item) => item.enabled && item.link_type === slug)
-        .map((item) => `${item.scope}/${item.subject}`),
-    )
-    return { slug, label, count: grouped[slug] ?? 0, health: linkHealth(points.value, keys).health }
-  })
+  // 分类型健康度来自后端随缓存下发的 health.by_type；该类型无样本时为 undefined → --
+  return LINK_TYPES.map(({ slug, label }) => ({
+    slug,
+    label,
+    count: grouped[slug] ?? 0,
+    health: healthSummary.value?.by_type[slug]?.health ?? null,
+  }))
 })
 const totalLinks = computed(() => typeCounts.value.reduce((sum, s) => sum + s.count, 0))
 
@@ -120,6 +118,7 @@ const fetchLinks = async () => {
     if (meta) {
       targets.value = meta.targets
       refreshedAt.value = meta.refreshed_at
+      healthSummary.value = meta.health
     }
     const next = rows
       .filter((row) => row.name.startsWith('bandwidth-'))
