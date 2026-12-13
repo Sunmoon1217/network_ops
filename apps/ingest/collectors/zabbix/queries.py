@@ -151,13 +151,6 @@ async def items(
     return collected
 
 
-async def _maintenance_hosts(hostids: list[str]) -> set[str]:
-    """批量查主机维护状态，返回其中当前处于维护期（``maintenance_status=1``）的 hostid 集合。"""
-    zapi = await get_zapi()
-    rows = await zapi.host_get(hostids=hostids, output=["hostid", "maintenance_status"])
-    return {row.hostid for row in rows if row.maintenance_status == "1"}
-
-
 async def problems(
     group: str | None = None,
     *,
@@ -166,12 +159,12 @@ async def problems(
     hostids: list[str] | None = None,
     limit: int | None = None,
 ) -> list[ZAPIProblem]:
-    """取当前问题（触发器类）：只返回**未确认**且主机不在维护期的告警。
+    """取当前问题（触发器类）：只返回**未确认**且**未被抑制**的告警。
 
     主机组优先于主机；四者皆空或名称解析不到时抛 ``ValueError``，避免空
-    ``groupids`` / ``hostids`` 导致全量查询。未确认走 ``problem.get`` 的
-    ``acknowledged`` 参数；维护期在关联主机后剔除。取不到触发器的问题仍保留，
-    字段为 None（无法归属主机，也没法判定维护期）。
+    ``groupids`` / ``hostids`` 导致全量查询。未确认 / 非维护期分别走
+    ``problem.get`` 的 ``acknowledged`` / ``suppressed`` 参数，由 Zabbix 侧过滤。
+    取不到触发器的问题仍保留，字段为 None。
     """
     params: dict[str, Any] = dict(await _resolve_scope(group=group, groupids=groupids, host=host, hostids=hostids))
     if not params:
@@ -180,11 +173,8 @@ async def problems(
         params["limit"] = limit
 
     zapi = await get_zapi()
-    rows = await zapi.problem_get(acknowledged=False, **params)
+    rows = await zapi.problem_get(acknowledged=False, suppressed=False, **params)
     triggers = await _trigger_map(sorted({row.objectid for row in rows})) if rows else {}
-
-    problem_hostids = sorted({trigger.hosts[0].hostid for trigger, _ in triggers.values() if trigger.hosts})
-    maintenance = await _maintenance_hosts(problem_hostids) if problem_hostids else set()
 
     resolved: list[ZAPIProblem] = []
     for row in rows:
@@ -192,8 +182,6 @@ async def problems(
         trigger, problem_host = pair if pair is not None else (None, None)
         if pair is None:
             logger.warning("问题 %s 未匹配到触发器 %s", row.eventid, row.objectid)
-        elif problem_host is not None and problem_host.hostid in maintenance:
-            continue  # 维护期主机的告警不展示
         resolved.append(row.model_copy(update={"trigger": trigger, "host": problem_host}))
     return resolved
 

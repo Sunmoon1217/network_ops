@@ -33,21 +33,7 @@ def test_problems_requests_unconfirmed_only():
 
     assert result == []
     assert zapi.problem_get.call_args.kwargs["acknowledged"] is False
-
-
-def test_problems_drops_maintenance_hosts():
-    """维护期主机的告警被剔除；正常主机保留。"""
-    rows = [_problem("t1"), _problem("t2")]
-    triggers = [_trigger("t1", "h1"), _trigger("t2", "h2")]
-    hosts = [
-        ZAPIHost(hostid="h1", maintenance_status="0"),
-        ZAPIHost(hostid="h2", maintenance_status="1"),
-    ]
-    zapi = _zapi(rows, triggers, hosts)
-    with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)):
-        result = asyncio.run(queries.problems(groupids=["1"]))
-
-    assert [row.objectid for row in result] == ["t1"]
+    assert zapi.problem_get.call_args.kwargs["suppressed"] is False
 
 
 def test_problems_keeps_unresolvable_trigger():

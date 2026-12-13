@@ -26,7 +26,6 @@ class ZAPIHost(ExtraModel):
     hostid: str
     host: str | None = None
     name: str | None = None
-    maintenance_status: str | None = None  # "1" 表示当前处于维护期（需要 output 显式请求）
 
 
 class ZAPIItem(ExtraModel):
