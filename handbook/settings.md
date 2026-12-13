@@ -172,6 +172,12 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 只放「改完要立即生效」的运营旋钮；beat 周期、任务名、部署级开关是 settings / 契约
 常量，不进这张表。巡检保留天数同类（页面可改），挂在域内的 `InspectionConfig`。
 
+**回收清单与种子**：回收进数据库的环境变量（原同名 env：`ACCESS_FLOW_MAX_QUEUE` 等 4 个
+运行时参数；Zabbix / 阿里云 / Autotask / Dify 四套连接配置；`INSPECTION_RETENTION_DAYS`）
+的完整清单与旧代码默认值记录在 `apps/core/management/commands/seed_db_defaults.py` 的
+模块注释里；`manage.py seed_db_defaults` 幂等地把这些默认值播种成可编辑的 DB 行
+（只建缺失行，不动已有值；真实地址 / 凭据仍在 admin 填）。
+
 ### Git 配置仓库（`core/repo.py`）
 
 | 变量 | 默认 | 说明 |
