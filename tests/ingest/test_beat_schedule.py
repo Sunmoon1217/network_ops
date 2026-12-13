@@ -50,6 +50,14 @@ def test_beat_manifest_covers_inspection_chains():
     assert beat["inspection-prune"].crontab["minute"] == settings.INSPECTION_PRUNE_MINUTE
 
 
+def test_beat_manifest_covers_aliyun_slb_sync():
+    """阿里云 SLB 同步由内置 beat 投递，任务名与 settings / ingest.tasks 一致。"""
+    beat = _beat_entries()
+    assert beat["aliyun-slb-sync"].task == settings.ALIYUN_SLB_SYNC_TASK
+    assert beat["aliyun-slb-sync"].task == getattr(ingest_tasks.sync_aliyun_slb, "name")
+    assert beat["aliyun-slb-sync"].interval_seconds > 0
+
+
 def test_autotask_period_not_faster_than_zabbix():
     """外部工单系统比 Zabbix 慢，默认周期不能比设备状态链更短。"""
     beat = _beat_entries()

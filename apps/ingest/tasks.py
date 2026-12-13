@@ -874,3 +874,61 @@ def run_inspection_prune_stage(self, stage_id):
     logger.info("巡检滚存完成: %s", summary)
     update_stage_status(stage_id, "success", output_data=summary)
     return summary
+
+
+# 阿里云 SLB 同步：采集（collectors.aliyun.slb）→ 落库（configs.services.cloud_lb）→ 软资产刷新
+
+
+def run_aliyun_slb_sync(account=None, prune=False, dry_run=False) -> dict:
+    """阿里云 SLB 同步实现：celery 任务与 ``manage.py sync_aliyun_slb`` 共用。
+
+    ``account`` 为空取第一个凭据齐全的账号；``dry_run`` 只采集与试算（事务回滚，
+    挂在提交后的软资产刷新不会触发）。返回统计 dict。
+    """
+    from django.db import transaction
+
+    from configs.refresh import request_soft_asset_sync
+    from configs.services.cloud_lb import apply_aliyun_slb
+    from ingest.collectors.aliyun.slb import collect_slb
+
+    instances = collect_slb(account)
+    with transaction.atomic():
+        stats = apply_aliyun_slb(instances, prune=prune)
+        if dry_run:
+            transaction.set_rollback(True)
+        else:
+            request_soft_asset_sync("sync_aliyun_slb")
+
+    if dry_run:
+        return {"instances": len(instances), "dry_run": True}
+    return {"instances": len(instances), "created": stats.created, "updated": stats.updated, "deleted": stats.deleted}
+
+
+@shared_task(name=settings.ALIYUN_SLB_SYNC_TASK)
+def sync_aliyun_slb(account=None, prune=False):
+    """beat 周期 / manage.py 投递的阿里云 SLB 同步；失败补一条失败 Task 后上抛。
+
+    心跳口径：成功不建 core.Task，结果只在日志与返回值里；异常才落失败记录，
+    让任务页看到最近一次故障。
+    """
+    try:
+        result = run_aliyun_slb_sync(account=account, prune=prune)
+    except Exception as exc:
+        logger.exception("阿里云 SLB 同步失败: account=%s", account)
+
+        from core.tasks import record_failed_task
+
+        try:
+            record_failed_task(
+                settings.ALIYUN_SLB_SYNC_TASK_TYPE,
+                settings.ALIYUN_SLB_SYNC_TASK_TYPE,
+                str(exc),
+                params={"account": account or "", "prune": prune},
+                target_label=f"阿里云SLB {account or '默认账号'}",
+            )
+        except Exception:
+            logger.exception("阿里云 SLB 同步失败任务记录失败")
+        raise
+
+    logger.info("阿里云 SLB 同步完成: %s", result)
+    return result

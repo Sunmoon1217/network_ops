@@ -201,6 +201,14 @@ INSPECTION_PRUNE_STAGE_TASK = "ingest.run_inspection_prune_stage"
 INSPECTION_PRUNE_HOUR = os.environ.get("INSPECTION_PRUNE_HOUR", "6")
 INSPECTION_PRUNE_MINUTE = os.environ.get("INSPECTION_PRUNE_MINUTE", "40")
 
+# 阿里云 SLB 同步：beat 周期条目 aliyun-slb-sync 投递 ingest.sync_aliyun_slb。任务名与
+# ingest/tasks.py、core/taskcatalog.py 对账；手动入口 manage.py sync_aliyun_slb 与调度条目
+# 共用同一开关。走默认 celery 队列（逐实例多次外部 API 调用，是慢任务，不进 fast 心跳队列）。
+ALIYUN_SLB_SYNC_TASK = "ingest.sync_aliyun_slb"
+ALIYUN_SLB_SYNC_SECONDS = int(os.environ.get("ALIYUN_SLB_SYNC_SECONDS", "86400"))
+# 高频心跳口径：成功不建 Task，失败才补一条失败记录（record_failed_task）。
+ALIYUN_SLB_SYNC_TASK_TYPE = "aliyun_slb_sync"
+
 # Zabbix / 阿里云 / autotask / Dify 的连接地址与凭据已改由数据库提供：
 # 后台「外部连接配置」（core.IntegrationConfig）维护，解析见 core/integrations/config.py。
 # 这里不再从环境变量读取这四套配置。
