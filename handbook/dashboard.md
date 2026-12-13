@@ -235,14 +235,29 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 
 | Widget | 数据 | 说明 |
 |--------|------|------|
-| `Dashboard.vue` | statusbar + inspection + 带宽峰值 | 状态栏卡片 + 全屏缩放；阈值 85% danger / 70% warn |
-| `Bandwidth.vue` | `getLinkSeries()` | 链路折线（核心，见下） |
+| `Dashboard.vue` | statusbar + inspection + 链路健康度 | 状态栏卡片 + 全屏缩放；健康度 ≥95% ok / ≥85% warn / 其余 danger |
+| `Bandwidth.vue` | `getLinkSeries()` | 链路折线 + 分类型健康度总览（核心，见下） |
 | `DeviceStatus.vue` | `panel=devicestatus` | 5 组设备 gauge + TOP5 弹层 |
 | `Inspection.vue` | `panel=inspection, group=device` | 每日巡检概览 + 峰值 TOP5 |
 | `SlbOverview.vue` | `panel=slb, group=slb` | SLB 实例 / 监听数 |
 | `Ticket.vue` | `panel=itsmtask, group=case` | 工单 KPI + 明细（raw 中文状态直接当 CSS 类） |
 | `Cabinet.vue` | `cabinets` 接口 | 机柜 U 位可视化（默认 42U 空架兜底） |
 | `TopList.vue` | 纯 props | CPU / 内存 TOP5 |
+
+### 链路健康度口径（`utils/linkHealth.ts`）
+
+健康度 = 1 - (使用率 > 90% 的采样值个数 / 全部采样值个数)，分母即「链路数量 × 每个
+链路的指标数量」——每个链路每个 3 分钟桶一个 max 合并值（进出方向多监控项已取 max，
+见「采集与缓存」），所以每个链路的指标数就是它有数值样本的桶数，各链路可以不相等，
+总量按 Σ 分链路求和。`linkHealth(points, keys?)` 返回 `{ health, over, total, links }`
+（`links` 是有数值样本的链路数），健康度随窗口长度变化（窗口越长分母越大）。
+
+- **总健康度**：`Dashboard.vue` 状态栏「链路健康度」卡片，统计全部目标链路；
+  副文案给「N 条链路 · 超阈值采样 x/y」，分档 ≥95% ok / ≥85% warn / 其余 danger。
+- **分类型健康度**：`Bandwidth.vue` 总览卡片按 `link_type` 对应 targets 的
+  `scope/subject` 键集合过滤计算，显示在该类型数量下方；无样本显示 `--`。
+- 阈值 90 与状态分档都是前端常量；健康度纯前端计算（数据已在缓存 points 里），
+  不改后端 payload。
 
 ### Bandwidth.vue 的消费细节（跨文件契约最多的一块）
 

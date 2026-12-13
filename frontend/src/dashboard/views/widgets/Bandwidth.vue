@@ -4,6 +4,7 @@ import { getLinkSeries } from '@/api/dashboard'
 import type { ChartDataGroup, LinkChartMeta, LinkPoint, LinkTargetMeta, LinkTypeMeta } from '@dashboard/types'
 import LineCharts from '@dashboard/ui/LineCharts.vue'
 import { useInterval } from '@dashboard/utils/timer'
+import { linkHealth } from '@dashboard/utils/linkHealth'
 
 // 链路类型：总览卡片按它聚合；折线图仍按 CHARTS 里每张图声明的 scope 分组
 const LINK_TYPES: LinkTypeMeta[] = [
@@ -72,12 +73,20 @@ const subjectCount = computed(() => {
   return subjects.size
 })
 
-// 总览卡片按 LINK_TYPES 顺序统计 enabled 的链路数；meta 未到时回退到空（不显示伪零）
-const typeCounts = computed<Array<{ slug: string; label: string; count: number }>>(() => {
+// 总览卡片按 LINK_TYPES 顺序统计 enabled 的链路数与健康度；meta 未到时回退到空（不显示伪零）
+const typeCounts = computed<Array<{ slug: string; label: string; count: number; health: number | null }>>(() => {
   if (!targets.value.length) return []
   const grouped: Record<string, number> = {}
   for (const t of targets.value.filter((item) => item.enabled)) grouped[t.link_type] = (grouped[t.link_type] ?? 0) + 1
-  return LINK_TYPES.map(({ slug, label }) => ({ slug, label, count: grouped[slug] ?? 0 }))
+  return LINK_TYPES.map(({ slug, label }) => {
+    // 该类型的链路键集合：健康度只统计这些 scope/subject 的采样
+    const keys = new Set(
+      targets.value
+        .filter((item) => item.enabled && item.link_type === slug)
+        .map((item) => `${item.scope}/${item.subject}`),
+    )
+    return { slug, label, count: grouped[slug] ?? 0, health: linkHealth(points.value, keys).health }
+  })
 })
 const totalLinks = computed(() => typeCounts.value.reduce((sum, s) => sum + s.count, 0))
 
@@ -148,6 +157,10 @@ onMounted(() => {
       <div class="stats-list">
         <article v-for="s in typeCounts" :key="s.slug" class="stats-card">
           <div class="stats-head"><span>{{ s.label }}</span><strong>{{ s.count }}</strong></div>
+          <div class="stats-meta">
+            <span>健康度</span>
+            <span>{{ s.health === null ? '--' : (s.health * 100).toFixed(1) + '%' }}</span>
+          </div>
         </article>
         <!-- meta 还没到时不渲染伪零卡片，保持骨架安静 -->
       </div>
