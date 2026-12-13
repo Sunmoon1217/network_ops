@@ -40,6 +40,17 @@ class CatalogEntry:
     args: tuple[str, ...] = ()
 
 
+def entry_disabled(name: str) -> bool:
+    """调度条目被禁用（``PeriodicTask.enabled=False``）时返回 True；条目缺失不视为禁用。
+
+    beat 启动钩子的补投 / 立即执行据此跳过，与周期调度遵守同一开关；排障用 ``--force`` 绕过。
+    """
+    from django_celery_beat.models import PeriodicTask
+
+    row = PeriodicTask.objects.filter(name=name).first()
+    return row is not None and not row.enabled
+
+
 def entries() -> list[CatalogEntry]:
     """当前代码定义的全部目录条目（周期取 settings 旋钮，调用时求值）。"""
     return [
