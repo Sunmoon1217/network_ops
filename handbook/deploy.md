@@ -175,6 +175,10 @@ queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysi
    为什么必须补这一次：Celery 的 interval 条目在**首次加入时**把 `last_run_at` 记为「加入时刻」
    （`celery.beat.Entry`），第一次发送要等满一个周期。Autotask 默认 600s，不补投的话 beat 起来
    后前 10 分钟大屏没有工单 / SLB / 巡检数据——这不是调度没生效。
+   补投与立即执行**尊重调度条目开关**：对应条目（`dashboard-collect-<source>` /
+   `dashboard-link-cache`）`enabled=False` 时命令跳过并提示（条目缺失不拦截），`--force`
+   强制执行（人工排障用）——admin 里停用的任务重启后不会被启动钩子补投。
+   开关判定统一在 `core.taskcatalog.entry_disabled`，两条启动路径共用。
 4. `manage.py shell -c "...print(sorted(PeriodicTask.objects.values_list('name', flat=True)))"`
    自检 **DB 调度表**：条目缺失 = 播种没跑（DB 不可达）或迁移没跑（表不存在）。
 5. `exec celery -A netops beat --scheduler=django_celery_beat.schedulers:DatabaseScheduler

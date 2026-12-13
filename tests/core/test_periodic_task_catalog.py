@@ -95,6 +95,19 @@ def test_catalog_properties_reflect_periodic_task():
     assert row.enabled is False
 
 
+def test_entry_disabled_follows_periodic_task_toggle():
+    from core.taskcatalog import entry_disabled
+
+    # 条目缺失（播种未跑）不视为禁用——不拦截启动钩子
+    assert entry_disabled("dashboard-link-cache") is False
+
+    _seed()
+    assert entry_disabled("dashboard-link-cache") is False
+
+    PeriodicTask.objects.filter(name="dashboard-link-cache").update(enabled=False)
+    assert entry_disabled("dashboard-link-cache") is True
+
+
 def test_prune_crontab_matches_settings():
     _seed()
     prune = PeriodicTask.objects.get(name="inspection-prune")
