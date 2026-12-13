@@ -26,14 +26,26 @@ def _trigger(triggerid, hostid):
 
 
 def test_problems_requests_unconfirmed_only():
-    """未确认过滤走 problem.get 的 acknowledged 参数，由 Zabbix 侧完成。"""
+    """未确认/未抑制/严重级别过滤都走 problem.get 参数，由 Zabbix 侧完成。"""
     zapi = _zapi([])
     with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)):
         result = asyncio.run(queries.problems(groupids=["1"]))
 
     assert result == []
-    assert zapi.problem_get.call_args.kwargs["acknowledged"] is False
-    assert zapi.problem_get.call_args.kwargs["suppressed"] is False
+    kwargs = zapi.problem_get.call_args.kwargs
+    assert kwargs["acknowledged"] is False
+    assert kwargs["suppressed"] is False
+    assert kwargs["severities"] == [2, 3, 4, 5], "默认只取警告(2)及以上"
+
+
+def test_problems_without_severity_filter():
+    """min_severity=None 不过滤严重级别。"""
+    zapi = _zapi([_problem("t1")])
+    with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)):
+        result = asyncio.run(queries.problems(groupids=["1"], min_severity=None))
+
+    assert [row.objectid for row in result] == ["t1"]
+    assert "severities" not in zapi.problem_get.call_args.kwargs
 
 
 def test_problems_keeps_unresolvable_trigger():
