@@ -289,32 +289,26 @@ healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。
 
 默认是 MySQL（官方 `mysql:8.0-oracle` 镜像，要求 8.0.17+），服务定义**直接内建在
 `compose.yml`**，裸 `docker compose up -d` 即可。数据库类型不由环境变量选择；
-换 PostgreSQL 两步：
+换 PostgreSQL 一条命令：
 
 ```bash
-./scripts/switch-db.sh postgresql                              # 改写 envs/common.env 的 DB_ENGINE
-docker compose -f compose.yml -f compose.db.yml up -d          # PG 用覆盖文件启动
+docker compose -f compose.yml -f compose.db.yml up -d
 ```
 
-`compose.db.yml` 是 **PostgreSQL 覆盖文件**：`services.db` 用 `!override` 标签**整体替换**
-compose.yml 里内建的 MySQL 服务。为什么必须整体替换：compose 多文件合并默认只做按键合并——
-`volumes` / `ports` / `secrets` 是异键并集（MySQL 的 `mysql_data` 卷、3306 映射会残留），
-`command` 是标量会被 MySQL 的字符集参数占住，`healthcheck.test` 序列会拼串——逐键覆盖在这些
-键上全部出错，只有 `!override`（compose 2.24+）能干净替换。连库后确认
-`docker compose config` 里 db 只有一套卷 / 端口 / healthcheck。
+`compose.db.yml` 是 **PostgreSQL 覆盖文件**，做两件事：
 
-`./scripts/switch-db.sh` 只负责 **Django 侧**：改写 `envs/common.env` 的 `DB_ENGINE`
-（mysql / postgresql），并静态校验两种引擎的配套——服务定义是否加载 `envs/db.env`、
-`POSTGRES_*` / `MYSQL_*` 的 `_FILE` 嵌套、顶层卷与 secret 声明、`db_user` 凭据内容与
-`DB_USER` 是否一致，最后打印应用侧连接地址（`DB_HOST` / `DB_PORT` 与所选引擎不匹配时告警）。
-它检查根 `.env` 里 4 个数据库键（`DB_IMAGE_POSTGRES` / `DB_IMAGE_MYSQL` /
-`DB_PORT_POSTGRES` / `DB_PORT_MYSQL`）但**不再改写根 `.env`**。`--check` 是只读自检：
-先报当前引擎（给了参数则同时报目标），再逐项给出「数据库键 / 引擎链路 / 内置库」的结论，
-异常逐条列出，有错误退出码 1；切换时同样先检查候选内容，不通过就不落盘。
-脚本不依赖 docker、不连库、不假设库在本地；`--dry-run` 只看 common.env 的 diff。
-
-引擎选择两层分工：**compose 侧**（起哪个库容器）靠 `-f` 文件，**Django 侧**（用哪个驱动连）
-靠 `common.env` 的 `DB_ENGINE`——两者必须配套，`switch-db.sh` + `--check` 就是防错配的。
+1. `services.db` 用 `!override` 标签**整体替换** compose.yml 里内建的 MySQL 服务。
+   为什么必须整体替换：compose 多文件合并默认只做按键合并——`volumes` / `ports` /
+   `secrets` 是异键并集（MySQL 的 `mysql_data` 卷、3306 映射会残留），`command` 是标量
+   会被 MySQL 的字符集参数占住，`healthcheck.test` 序列会拼串——逐键覆盖在这些键上
+   全部出错，只有 `!override`（compose 2.24+）能干净替换。加载后用
+   `docker compose -f compose.yml -f compose.db.yml config` 确认 db 只有一套卷 / 端口 /
+   healthcheck。
+2. 给五个应用进程注 `DB_ENGINE=postgresql`（`environment` 优先于 `env_file`）——
+   Django 驱动与 db 实际引擎**同源**（同在覆盖文件里），不存在「起了 PG 容器、应用却拿
+   MySQL 驱动去连」的错配，也就不需要任何脚本或人工同步。MySQL 模式下 `DB_ENGINE`
+   不设，base 代码默认 mysql。宿主直跑 PG（混合部署）例外：进程不经过 compose，
+   `export DB_ENGINE=postgresql` 后再 `deploy-host.sh`。
 
 两个引擎的卷是**各一套数据卷**（`network-ops-mysqldata` ↔ `network-ops-pgdata`），换引擎等于
 换库，数据不会互通；未引用的卷不会被创建，旧卷留着以便回滚。

@@ -175,8 +175,9 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   **compose 侧不由环境变量选择**：MySQL 定义内建在 `compose.yml`（默认，裸 `docker compose up -d`）；
   PostgreSQL 用 `docker compose -f compose.yml -f compose.db.yml up -d`——覆盖文件里
   `db: !override` **整体替换** db 服务（compose 2.24+；逐键合并会残留 MySQL 的 volumes /
-  ports / command）。Django 侧引擎仍是 `envs/common.env` 的 `DB_ENGINE`，`switch-db.sh`
-  同步改写并做结构自检。驱动 mysqlclient 靠 `dockerfile.venv` 两阶段构建编译。跨库差异（GIN 只在 PG、MySQL 用多值
+  ports / command）。Django 侧引擎与容器绑定：PG 覆盖文件给五个应用进程注
+  `DB_ENGINE=postgresql`（`environment` 优先于 `env_file`），与 db 实际引擎同源、不会错配；
+  宿主直跑 PG 时 `export DB_ENGINE=postgresql`（默认 mysql）。驱动 mysqlclient 靠 `dockerfile.venv` 两阶段构建编译。跨库差异（GIN 只在 PG、MySQL 用多值
   索引、`Service` 唯一键在 MySQL 用函数索引、DDL 不可回滚）见 [`handbook/deploy.md`](handbook/deploy.md)。
 - **`.env` / `envs/*.env` 里含 `$` 或 `#` 的值一律用单引号**（compose 会插值 `$`，`#` 前有空格即
   注释，双引号不保护 `$`）。技能 `docker-compose-behavior`。

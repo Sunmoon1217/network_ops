@@ -94,10 +94,12 @@
 **连接参数统一用 `DB_*`**（`DB_ENGINE` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` / `DB_HOST` /
 `DB_PORT`）：settings 只认这一套名字，两种部署一致。各数据库镜像自己认的 `POSTGRES_*` /
 `MYSQL_*` 在 `envs/common.env` 里用 `${}` 嵌套出来（`DB_NAME → POSTGRES_DB/MYSQL_DATABASE`、
-`DB_USER → MYSQL_USER`），不进 settings。`DB_ENGINE` / `DB_NAME` / `DB_USER` **只在 common.env
-定义一次**（两种部署一致）：`DB_ENGINE` 是 Django 驱动选择（默认 mysql，PG 部署由
-`switch-db.sh` 同步改写）；compose 侧引擎选择不走环境变量——MySQL 内建在 `compose.yml`，
-PostgreSQL 用 `-f compose.db.yml` 覆盖，真实进程环境仍永远优先。
+`DB_USER → MYSQL_USER`），不进 settings。`DB_NAME` / `DB_USER` **只在 common.env
+定义一次**（两种部署一致）；`DB_ENGINE` 不进 env 文件——MySQL 默认（base 代码默认值），
+PG 容器部署由 `compose.db.yml` 给五个应用进程注 `DB_ENGINE=postgresql`（`environment`
+优先于 `env_file`，与 db 实际引擎同源不会错配），PG 宿主直跑 `export DB_ENGINE=postgresql`；
+compose 侧引擎选择同样不走环境变量——MySQL 内建在 `compose.yml`，PostgreSQL 用
+`-f compose.db.yml` 覆盖，真实进程环境仍永远优先。
 
 MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylinux 轮子，宿主直跑要先装
 `pkg-config` 与 `libmariadb-dev`（`uv sync` 才编得出来）；镜像里由 `dockerfile.venv` 的两阶段

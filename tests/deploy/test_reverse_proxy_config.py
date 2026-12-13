@@ -169,10 +169,12 @@ def test_each_service_only_gets_its_own_env_file():
 
 
 def test_db_deployment_independent_vars_live_once_in_common_env():
-    """`DB_ENGINE` / `DB_NAME` / `DB_USER` 与部署方式无关 → 只在 common.env 定义一次，
-    镜像认的名字在同一文件内用 ${} 嵌套；层文件（container/host/db.env）不再重复。"""
+    """`DB_NAME` / `DB_USER` 与部署方式无关 → 只在 common.env 定义一次，
+    镜像认的名字在同一文件内用 ${} 嵌套；层文件（db.env）不再重复。
+    `DB_ENGINE` 不在 common.env：MySQL 默认（base 代码默认值），PG 容器部署由
+    compose.db.yml 的 environment 注入（与 db 实际引擎同源，不会错配）。"""
     common = _env_file("common.env")
-    assert re.search(r"^DB_ENGINE=(postgresql|mysql)$", common, re.M), "DB_ENGINE 必须是显式后端值；切换由 switch-db.sh 同步改写，允许两种后端"
+    assert not re.search(r"^DB_ENGINE=", common, re.M), "DB_ENGINE 不进 common.env：容器侧由 compose.db.yml 注入，宿主侧走 base 默认值 / 进程环境"
     assert "POSTGRES_DB=${DB_NAME}" in common
     assert "MYSQL_DATABASE=${DB_NAME}" in common
     assert "MYSQL_USER=${DB_USER}" in common

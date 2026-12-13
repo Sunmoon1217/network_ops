@@ -69,6 +69,11 @@ worker 的入口脚本不认这些键，注入了也没人读。
 `load_dotenv(common.env)`，自然拿到相对路径。结果：宿主与容器**共用同一份**
 `envs/secrets/*`，凭据轮换一处生效。
 
+数据库引擎同理不在 env 文件里：MySQL 默认（代码默认值，env 不用写）；PG 容器部署由
+`compose.db.yml` 给五个应用进程注 `DB_ENGINE=postgresql`（与 db 容器同源、不会错配）；
+**宿主 app 连 PG**（混合部署的宿主形态）没有 compose 帮忙注入，
+`export DB_ENGINE=postgresql` 后再跑 `deploy-host.sh`。
+
 混合部署（db / redis 容器 + 宿主应用）的操作路径：
 
 ```bash
@@ -143,10 +148,10 @@ migrate 加锁），所以多副本同时启动不会互相竞争；其它后端
 4. **同名配置的优先级**：环境变量覆盖配置文件（`env > conf/*.json > 代码默认`），与
    `load_dotenv(override=False)` 一致；只覆盖顶层单值（路径、TTL 等），数组 / 映射结构
    不做环境变量覆盖。
-5. **`DB_ENGINE` / `DB_NAME` / `DB_USER` 只在 `common.env` 定义一次**（`DB_ENGINE` 是
-   Django 驱动选择，PG 部署由 `switch-db.sh` 同步改写；镜像认的名字在同一文件内 `${}` 嵌套）。
-   compose 侧引擎选择**不走环境变量**：MySQL 内建在 `compose.yml`，PostgreSQL 用
-   `-f compose.db.yml` 覆盖。
+5. **`DB_NAME` / `DB_USER` 只在 `common.env` 定义一次**（镜像认的名字在同一文件内 `${}` 嵌套）。
+   `DB_ENGINE` 不在 env 文件：MySQL 默认（base 代码默认值），PG 容器部署由 `compose.db.yml`
+   给五个应用进程注 `DB_ENGINE=postgresql`（与 db 实际引擎同源），PG 宿主直跑
+   `export DB_ENGINE=postgresql`。compose 侧引擎选择走 `-f compose.db.yml` 覆盖。
 
 ## 这些文件入库吗？
 

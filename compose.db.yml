@@ -3,6 +3,10 @@
 # services.db 用 !override 整体替换 compose.yml 里内建的 MySQL 服务（compose 2.24+）：
 # 多文件合并默认只做按键合并，volumes / ports / healthcheck 会与 MySQL 残留并集，
 # command 也会残留——必须整体替换而不是逐键覆盖。连接参数与凭据路径仍在 envs/db.env。
+#
+# 五个应用进程在此显式注 DB_ENGINE=postgresql（environment 优先于 env_file，盖掉
+# common.env 里可能的值）——引擎选择随本文件走，容器侧永远不会与 db 实际引擎错配；
+# 宿主直跑 PG 由进程环境 / common.env 提供（见 envs/README.md 部署拓扑表）。
 services:
   db: !override
     container_name: netops-db
@@ -27,3 +31,23 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  app:
+    environment:
+      DB_ENGINE: postgresql
+
+  worker:
+    environment:
+      DB_ENGINE: postgresql
+
+  worker-fast:
+    environment:
+      DB_ENGINE: postgresql
+
+  consumer:
+    environment:
+      DB_ENGINE: postgresql
+
+  beat:
+    environment:
+      DB_ENGINE: postgresql
