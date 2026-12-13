@@ -134,6 +134,12 @@ def _as_float(value):
         return None
 
 
+def _pct(value):
+    """CPU/内存百分比统一保留 3 位小数；解析不了返回 None。"""
+    value = _as_float(value)
+    return None if value is None else round(value, 3)
+
+
 async def _collect_group(slug, group_name, sampled_at):
     """一个设备组：数量 / 告警 / CPU / 内存；四类调用并发、失败彼此隔离。"""
     count, probs, cpu, mem = await asyncio.gather(
@@ -159,7 +165,7 @@ async def _collect_group(slug, group_name, sampled_at):
         top = []
         for item in result:
             host = (item.hosts[0].name or item.hosts[0].host) if item.hosts else item.itemid
-            value = _as_float(item.lastvalue)
+            value = _pct(item.lastvalue)
             samples.append(_sample(kind, slug, host, value, metric_key=item.key_ or item.itemid, sampled_at=sampled_at))
             top.append({"label": host, "value": value})
         top.sort(key=lambda row: row["value"] if row["value"] is not None else -1.0, reverse=True)
