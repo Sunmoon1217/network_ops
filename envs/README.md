@@ -33,6 +33,30 @@ worker / worker-fast / consumer / beat:
 （根 `.env` 插值，`./scripts/switch-env.sh` 与 common.env 同步维护）与
 `DJANGO_SECRET_KEY_FILE=/run/secrets/django_secret_key`（盖掉 common.env 里可能的宿主相对路径）。
 
+## 谁读哪些变量（逐服务清单）
+
+`env_file` 是**整份注入**：common.env 里的每个键都会进容器环境，但每个进程只消费其中
+一部分——db 容器环境里躺着一堆 `DJANGO_*` / `CELERY_*` 没人读，是无害的。下表列的是
+**实际被读取的键**；给某个服务加变量前，先对照这张表确认真的有人消费。策略参数
+（`DASHBOARD_*` / `INTEGRATION_PROBE_*` / `MCP_*` 等）由对应任务或接口按
+`handbook/settings.md` 全表消费，不逐行重复。
+
+| 服务 / 进程 | 加载来源 | 实际消费的变量 |
+|---|---|---|
+| **db**（MySQL/PG 二选一） | `common.env` + `db.env`；mysql 模板另注 `DJANGO_ENV` | common.env：`POSTGRES_DB`/`MYSQL_DATABASE`（首启建库）、`MYSQL_USER`（MySQL 建账号，镜像无 `*_FILE` 机制）——即 `DB_NAME`/`DB_USER` 的同文件嵌套。db.env：`DB_USER_FILE`/`DB_PASSWORD_FILE` 嵌套出 `POSTGRES_*_FILE`/`MYSQL_*_FILE`。healthcheck 读 `/run/secrets/*` 与 `POSTGRES_DB`；`mysql_init.sh` 读 `DJANGO_ENV`（prod 跳过测试库授权）、`MYSQL_DATABASE`/`MYSQL_USER`、`DB_PASSWORD_FILE` |
+| **redis** | 无 env_file | 什么都不读（密码若启用只能走环境变量，redis 镜像没有 `*_FILE` 机制） |
+| **app** | `common.env` + `gunicorn.env` + `db.env`；environment 注 `DJANGO_ENV`、`DJANGO_SECRET_KEY_FILE`；secrets ×3 | Django settings 全量：`DJANGO_SECRET_KEY(_FILE)`、`DJANGO_ALLOWED_HOSTS`、`DJANGO_CSRF_TRUSTED_ORIGINS`、`DJANGO_LOG_LEVEL`、`DB_*`（DATABASES）、`REDIS_*`（REDIS_URL：MCP 限流、缓存）、`CONFIG_REPO_PATH`（配置仓库写入）、`DASHBOARD_LINKS_FILE`、`MCP_ENABLED` / `DJANGO_API_DOCS_REQUIRE_LOGIN`（defaults）。entrypoint `app.sh` 另读 `MIGRATE_ON_START` 与 `gunicorn.env` 的 `GUNICORN_*`（**仅此服务**） |
+| **worker** | `common.env` + `db.env`；environment 同 app | 同 app 的 settings 部分（无 `GUNICORN_*`）+ celery 侧 `CELERY_QUEUES`（默认 `celery,access_flow`）、`CELERY_NODENAME`、`CELERY_CONCURRENCY`、`CELERY_MAX_TASKS_PER_CHILD`、`CELERY_LOGLEVEL` |
+| **worker-fast** | 同 worker；environment 另注 `CELERY_QUEUES=fast`、`CELERY_NODENAME` | 同 worker，队列被 environment 覆盖为 fast |
+| **consumer** | `common.env` + `db.env`；environment 同 app | Django settings（`DB_*`、`REDIS_*`：访问流 Stream 消费、`DJANGO_SECRET_KEY(_FILE)` 等）；`access_flow_consumer` 不读 celery 旋钮 |
+| **beat** | `common.env` + `db.env`；environment 同 app | 同 worker + DatabaseScheduler（经 `DB_*` 连库）；启动钩子跑 `seed_periodic_tasks` / `refresh_link_cache` / `collect_dashboard`（消费 `DASHBOARD_*` 等任务变量） |
+| **code-init** | 无 env_file | 不读 envs（只把代码与静态成品铺进命名卷） |
+| **nginx** | 无 env_file | 不读 envs（resolver 由 `nginx/docker-entrypoint.d/05-netops-resolver.sh` 运行时推导；端口映射走根 `.env` 插值） |
+
+两个刻意的设计点：**db.env 排在每个 env_file 组合的最后**，它自带的 `/run/secrets/*`
+路径覆盖 common.env 里宿主侧的相对 `*_FILE`（容器侧一定生效）；`GUNICORN_*` 只进 app——
+worker 的入口脚本不认这些键，注入了也没人读。
+
 ## 本机部署拓扑（写在 common.env，一台机器一种形态）
 
 | 场景 | `DB_HOST` / `REDIS_HOST` | 凭据链 `*_FILE` | `CONFIG_REPO_PATH` / `DASHBOARD_LINKS_FILE` | `DJANGO_ENV` |
