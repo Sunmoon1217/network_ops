@@ -1,7 +1,9 @@
 # settings 分层与环境变量
 
 `DJANGO_SETTINGS_MODULE` 恒为 `netops.settings`（包），环境旋钮只有 **`DJANGO_ENV`**：
-`dev`（默认，不设即此）/ `container` / `prod`，**未知值拒绝启动**（拼错如 `prd` 不静默落 dev）。
+`dev`（默认，不设即此）/ `prod`，**未知值拒绝启动**（拼错如 `prd`、旧分层的 `container`
+都不静默落 dev）。宿主与容器共用同一份 `envs/common.env`（现场值 + 本机部署拓扑），
+档位切换用 `./scripts/switch-env.sh`（同步改写 common.env 与根 `.env`）。
 
 ## 分层依据
 
@@ -10,11 +12,10 @@
    不需要每个环境文件重写一遍读取逻辑。
 2. **环境文件只放「不走环境变量、但必须按环境硬改」的东西**：
    - `dev.py`：空壳，base 即 dev 语义；
-   - `container.py`：两条 host 必填守卫；
    - `prod.py`：`DEBUG=False` 硬覆盖 + 5 项必填守卫。
 3. **覆盖顺序**：`from .base import *` 在前、`from .<env> import *` 在后，
    所以环境文件的少数硬差异（含「守卫即 import 副作用」）胜出。
-4. **防循环导入硬规矩**：`base.py` 与三个环境文件只允许 `from .base import ...`、
+4. **防循环导入硬规矩**：`base.py` 与两个环境文件只允许 `from .base import ...`、
    标准库与 Django 的 import；**禁止** `from netops.settings import ...` / `from . import ...`
    ——反向依赖父包执行结果会在 `__init__` 半初始化时炸（`ModuleNotFoundError` /
    `ImportError: cannot import name`；`BASE_DIR` 那次事故就是这个形态）。
@@ -28,8 +29,9 @@
 
 `settings/defaults.py` 集中放**确实随环境不同**的策略默认值（目前是 `MCP_ENABLED` 与
 `DJANGO_API_DOCS_REQUIRE_LOGIN`），`base.py` 按 `DJANGO_ENV` 选一套，读取顺序是
-`env > defaults.py > 代码兜底`。`compose.yml` 把 `DJANGO_ENV` 显式注入四个应用进程，
-所以生产容器写 `DJANGO_ENV=prod` 就能生效。
+`env > defaults.py > 代码兜底`。`compose.yml` 把 `DJANGO_ENV` 显式注入四个应用进程
+（根 `.env` 插值，`switch-env.sh` 与 common.env 同步维护），所以生产容器与宿主进程
+一样走 `prod` 档、过同一套守卫。
 
 其余旋钮（AccessFlow 阈值、大屏周期、各 HTTP 超时等）的默认值仍写在 base，
 **通常不用写进 `envs/*.env`**；要现场调整时 export 同名变量或在 env 文件里取消注释即可。
@@ -44,18 +46,16 @@
   伪装成「数据库连不上」；
 - 内容 `strip()`，与 postgres 官方 entrypoint 的 `$(cat file)` 行为一致（否则末尾换行
   会变成密码的一部分）；
-- **使用约定**：`*_FILE` 在容器里由 `envs/container.env` 指向 `/run/secrets/*`；宿主机直跑
-  默认不设 `*_FILE`，自然走同名环境变量层，想与容器共用同一份密钥就在 `envs/host.env` 里给
-  **相对路径**（按 `BASE_DIR` 解析）——三个环境的链路统一，不分叉。
+- **使用约定**：容器里由 `envs/db.env` 与 compose `environment` 指向 `/run/secrets/*`；
+  宿主 app（含混合部署）在 `envs/common.env` 凭据链段给**相对路径**（按 `BASE_DIR` 解析）
+  ——宿主与容器共用同一份 `envs/secrets/*`，两种部署的链路统一，不分叉。
 
 ## 宿主直跑的 `.env` 兜底（`load_dotenv`）
 
 `base.py` 顶部（`BASE_DIR` 之后）做一次环境文件兜底，**真实进程环境永远优先**：
 
 1. `NETOPS_SKIP_DOTENV=1` → 全部跳过（`tests/deploy` 用它拿纯净默认值，不吃本机实例）；
-2. `load_dotenv(envs/common.env)`；
-3. `DJANGO_ENV != container` 时再 `load_dotenv(envs/host.env)`——容器里代码卷也带着 `envs/`，
-   不做这一步区分会把宿主的 `DB_HOST=127.0.0.1` 泄进容器。
+2. `load_dotenv(envs/common.env)`——只有这一个文件（现场值 + 本机部署拓扑 + `DJANGO_ENV`）。
 
 `load_dotenv` 全程 `override=False`，所以 compose `env_file` 注入的值与手工 `export` 都赢过文件。
 目录约定与逐文件职责见 [`envs/README.md`](../envs/README.md)。
@@ -68,12 +68,12 @@
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `DJANGO_SECRET_KEY` | 内置开发期密钥 | 生产必须注入（`prod.py` 查原始值，不吃 fallback） |
+| `DJANGO_SECRET_KEY` / `DJANGO_SECRET_KEY_FILE` | 内置开发期密钥 | 走凭据链；生产必须给出其一（`prod.py` 查原始值，不吃 fallback）。密钥文件 `envs/secrets/django_secret_key`，生成与轮换见 `envs/secrets/README.md` |
 | `DJANGO_DEBUG` | `1` | `0/false/no` 收紧；prod 硬覆盖为 `False`，此变量无效 |
 | `DJANGO_ALLOWED_HOSTS` | `*` | 逗号分隔；nginx 用 `proxy_set_header Host $http_host` 透传原样 Host（含端口），Django 校验时剥端口再比对，所以必须放行；prod 必填且不许 `*` |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | 空 | 正常拓扑留空（Origin 天然等于当前 host）。只在「浏览器看到的来源 ≠ 转给 Django 的 Host」时才需要（外层 LB 改写 Host、TLS 提前终结）；值带 scheme，逗号分隔 |
 | `DJANGO_LOG_LEVEL` | `INFO` | 业务命名空间（`core/ingest/assets/analysis/docs/llmtools/netops`）的日志级别，见下方 `LOGGING` |
-| `DJANGO_API_DOCS_REQUIRE_LOGIN` | dev/container 关、prod 开 | 控制 `/api/schema/*` 是否收紧成 `IsAuthenticated`；默认值在 `settings/defaults.py`，env 可覆盖 |
+| `DJANGO_API_DOCS_REQUIRE_LOGIN` | dev 开、prod 关 | 控制 `/api/schema/*` 是否收紧成 `IsAuthenticated`；默认值在 `settings/defaults.py`，env 可覆盖 |
 
 ### 数据库 / Redis
 
@@ -83,9 +83,9 @@
 | `DB_NAME` | `netops` | 库名 |
 | `DB_USER` / `DB_USER_FILE` | `netops` | 走凭据链 |
 | `DB_PASSWORD` / `DB_PASSWORD_FILE` | `netops_password` | 走凭据链；prod 必须给出其一 |
-| `DB_HOST` | `127.0.0.1` | 容器注入 `db`；container / prod 必填 |
-| `DB_PORT` | `5432`（MySQL 下 `3306`） | 容器内固定为后端默认端口 |
-| `REDIS_HOST` | `127.0.0.1` | 容器注入 `redis`；container / prod 必填 |
+| `DB_HOST` | `127.0.0.1` | 本机拓扑写在 `common.env`：全容器 `db`、宿主 app `127.0.0.1`；prod 必填 |
+| `DB_PORT` | `5432`（MySQL 下 `3306`） | 容器内固定为后端默认端口；宿主 app 且映射端口 ≠ 默认值时显式写 |
+| `REDIS_HOST` | `127.0.0.1` | 本机拓扑写在 `common.env`：全容器 `redis`、宿主 app `127.0.0.1`；prod 必填 |
 | `REDIS_PORT` / `REDIS_DB` | `6379` / `0` | |
 | `REDIS_PASSWORD` | 空 | 非空时拼进 `REDIS_URL`；redis 官方镜像没有 `*_FILE` 机制，密码只走环境变量 |
 
@@ -149,7 +149,7 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `MCP_ENABLED` | dev/container 开、prod 关 | `0` = 不 import `llmtools`、不建 MCP 子应用、不装 lifespan 钩子，`/mcp` 明确回 404（**不能**交给 Django，SPA 兜底会返回 `index.html`）。默认值在 `settings/defaults.py`，env 可覆盖。见 [`llmtools.md`](llmtools.md) |
+| `MCP_ENABLED` | dev 开、prod 关 | `0` = 不 import `llmtools`、不建 MCP 子应用、不装 lifespan 钩子，`/mcp` 明确回 404（**不能**交给 Django，SPA 兜底会返回 `index.html`）。默认值在 `settings/defaults.py`，env 可覆盖。见 [`llmtools.md`](llmtools.md) |
 | `MCP_RATE_LIMIT_PER_MINUTE` | `60` | 匿名出口的护栏：按客户端 IP 的分钟固定窗口，`0` = 不限流；Redis 不可用时**放行**（只告警）。身份口径见 `netops/mcp.py` 模块注释 |
 
 ### 运行时运营旋钮：数据库提供（`core.RuntimeSetting`）
@@ -207,14 +207,13 @@ Dify 的 dataset_id 与分段参数，存 `params` JSON）原样保留。
 | 环境 | 硬覆盖 | 守卫（缺即 `ImproperlyConfigured`） |
 |------|--------|-----------------------------------|
 | `dev` | 无 | 无 |
-| `container` | 无 | `DB_HOST`、`REDIS_HOST` 必须由 `envs/container.env` 注入 |
-| `prod` | `DEBUG = False` | `DJANGO_SECRET_KEY`、`DJANGO_ALLOWED_HOSTS`（非空且不含 `*`）、`DB_HOST`、`DB_PASSWORD(_FILE)`、`REDIS_HOST` |
+| `prod` | `DEBUG = False` | `DJANGO_SECRET_KEY(_FILE)`、`DJANGO_ALLOWED_HOSTS`（非空且不含 `*`）、`DB_HOST`、`DB_PASSWORD(_FILE)`、`REDIS_HOST` |
 
 两条设计取舍：
 
-- **container 守卫存在的理由是「发现得早」**：base 里 `HOST` 默认 `127.0.0.1`，
-  而 Django 的数据库连接是惰性的——env_file 少一行不会在启动时报错，要到首个请求才
-  `connection refused`，故障发现晚一拍。守卫让它启动即拒。
+- **宿主与容器共用同一套守卫**：档位只看 `DJANGO_ENV`，不分部署形态——容器生产与宿主生产
+  过同一关（旧 `container` 档的两条 host 守卫已并入 prod 守卫；旧值 `DJANGO_ENV=container`
+  直接拒绝启动，逼迁移到 dev / prod 两档）。
 - **守卫一次报全**：缺几个就一条消息列出几个，不做「修一个、再启动、又缺一个」的挤牙膏式失败。
 
 守卫与分发矩阵由 `tests/deploy/test_settings_environments.py` 守。
@@ -242,6 +241,6 @@ WARNING 以上，INFO 全被静默丢弃。常驻的 consumer 运行期输出全
 `REST_FRAMEWORK.DEFAULT_SCHEMA_CLASS` 指向 `drf_spectacular.openapi.AutoSchema`；
 `SPECTACULAR_SETTINGS` 的 UI 资源一律 `SIDECAR`（内网不通外网，随 `collectstatic` 进
 `/static/` 由 nginx 直出），`SERVE_INCLUDE_SCHEMA=False`；权限取 `API_DOCS_PERMISSION`
-（dev/container 默认 `AllowAny`、prod 默认 `IsAuthenticated`，见 `settings/defaults.py`；
+（dev 默认 `AllowAny`、prod 默认 `IsAuthenticated`，见 `settings/defaults.py`；
 env 设 `DJANGO_API_DOCS_REQUIRE_LOGIN` 可覆盖）。
 路由见 [`api.md`](api.md)。

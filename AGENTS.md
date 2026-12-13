@@ -35,7 +35,7 @@ Excel 导入 / 人工维护）与信息查询（跨类型检索 / 关系 / 详�
 
 ```
 network_ops/
-├── netops/          # settings/（base 集中 env 动态项 + dev/container/prod）、urls、asgi、lifespan、views、schema（外部 DTO 基类）
+├── netops/          # settings/（base 集中 env 动态项 + dev/prod）、urls、asgi、lifespan、views、schema（外部 DTO 基类）
 ├── apps/
 │   ├── core/        # 用户与认证、Task/Stage、外部连接实例（integrations/）、Git 配置仓库、运维命令
 │   ├── assets/      # 网络域模型（models/ 包，__init__ 只做 re-export）+ 序列化器 + API
@@ -47,7 +47,7 @@ network_ops/
 ├── frontend/        # Vue 3 + TS + Vite 双入口；src/{shared,netops,dashboard} 三层，dist/ 由 nginx 直出
 ├── nginx/           # 反向代理（静态直出 + API/MCP 代理 + 启动时 resolver 推导）
 ├── entrypoint/      # 容器入口脚本（code_init / app / worker / consumer / beat）+ README（容器化构建手册）
-├── envs/            # common.env 共享 + container/host 差异 + gunicorn.env + secrets/（凭据，不入库）
+├── envs/            # common.env 唯一维护点（现场值 + 本机部署拓扑 + DJANGO_ENV）+ db.env/gunicorn.env + secrets/（凭据，不入库）
 ├── conf/            # 链路种子 links.json 的可选位置（不入库，缺失时 migrate_links_to_db 跳过）；运行时只读挂 /etc/netops/conf
 ├── handbook/        # 设计说明（索引 handbook/README.md）；不入镜像
 ├── scripts/         # deploy-host.sh + switch-branch / setup-git-hooks
@@ -115,11 +115,13 @@ cd frontend && pnpm install
 ```
 
 数据库 **PostgreSQL**，配置走环境变量（全表见 [`handbook/settings.md`](handbook/settings.md)）。
-配置三处：根 `.env` 只给 compose 插值；`envs/*.env` 是容器与宿主**共用的一套**（`common` 共享 +
-`container`/`host` 差异 + `gunicorn` 旋钮，celery 旋钮在 `common`）；`envs/secrets/*` 凭据只读挂载（见 `envs/README.md`）。
-宿主直跑时 `base.py` 自己 `load_dotenv(envs/common.env)`，非 container 再叠 `envs/host.env`
+配置三处：根 `.env` 只给 compose 插值；`envs/*.env` 是容器与宿主**共用的一套**
+（`common.env` 唯一维护点：现场值 + 本机部署拓扑 + `DJANGO_ENV` 档位；`db.env` 仅容器凭据包装；
+`gunicorn` 旋钮单独一份，celery 旋钮在 `common`）；`envs/secrets/*` 凭据只读挂载（见 `envs/README.md`）。
+宿主直跑时 `base.py` 自己 `load_dotenv(envs/common.env)`
 （`override=False`，真实进程环境变量永远优先；`NETOPS_SKIP_DOTENV=1` 全跳过）。
-凭据链 `*_FILE > 同名环境变量 > 默认值`，容器里 `*_FILE` 指向 `/run/secrets/*`。
+凭据链 `*_FILE > 同名环境变量 > 默认值`，容器里 `*_FILE` 指向 `/run/secrets/*`、
+宿主 app 在 common.env 写 `envs/secrets/*` 相对路径（同一份文件）。
 
 ## 常用命令
 
@@ -162,10 +164,10 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
 - **新需求先查路线图**：接到新需求 / 想加新功能，先对照 [`handbook/roadmap.md`](handbook/roadmap.md)
   判断是否属于既有规划（四阶段 T1–T18 或 MCP 工具域路线）——属于则按对应任务实施并回写状态，
   不属于再确认是否偏离蓝图定位（资产与关系的权威源 + 运营流程起点），避免脱离规划随意加功能。
-- **settings 分层**：可被环境变量影响的配置**只在 `base.py` 定义一遍**；三个环境文件只放硬差异
-  （`dev.py` 空壳；`container.py` 两条 host 必填守卫；`prod.py` `DEBUG=False` 硬覆盖 + 5 项守卫）。
-  环境旋钮唯一 `DJANGO_ENV`（不设 → dev，白名单，拼错拒启动），`DJANGO_SETTINGS_MODULE` 恒为
-  `netops.settings`。`base.py` 与三个环境文件**禁止** `from netops.settings import ...` /
+- **settings 分层**：可被环境变量影响的配置**只在 `base.py` 定义一遍**；两个环境文件只放硬差异
+  （`dev.py` 空壳；`prod.py` `DEBUG=False` 硬覆盖 + 5 项守卫）。
+  环境旋钮唯一 `DJANGO_ENV`（不设 → dev，白名单 dev/prod，拼错拒启动；`switch-env.sh` 切换），
+  `DJANGO_SETTINGS_MODULE` 恒为 `netops.settings`。`base.py` 与两个环境文件**禁止** `from netops.settings import ...` /
   `from . import ...`（半初始化时会炸）。细节：[`handbook/settings.md`](handbook/settings.md)。
 - **数据库后端二选一**：连接参数统一 `DB_*`（`DB_ENGINE` / `DB_NAME` / `DB_USER` / `DB_HOST` /
   `DB_PORT`，默认 PG、其它 ENGINE 值拒启动）；镜像认的 `POSTGRES_*` / `MYSQL_*` 由

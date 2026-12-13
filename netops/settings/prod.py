@@ -1,6 +1,6 @@
 """生产环境（DJANGO_ENV=prod）：DEBUG 硬覆盖 + 关键 env 必填守卫（fail loud）。
 
-与 dev/container 的区别不是「读不读环境变量」，而是缺了会怎样：那两个缺配置有可用默认值，
+与 dev 的区别不是「读不读环境变量」，而是缺了会怎样：dev 缺配置有可用默认值，
 prod 没有——配错就在 import 本文件时炸。守卫查 os.environ 原始值（base 的读取带默认值兜底），
 否则「没设置」会被兜底掩盖。守卫清单见 handbook/settings.md。
 """
@@ -18,8 +18,8 @@ DEBUG = False
 # 不做「修一轮、再启动、又报下一个」的挤牙膏式失败。
 _errors: list[str] = []
 
-if not os.environ.get("DJANGO_SECRET_KEY"):
-    _errors.append("DJANGO_SECRET_KEY —— 稳定密钥（各环境一个，泄漏即轮换）")
+if not (os.environ.get("DJANGO_SECRET_KEY_FILE") or os.environ.get("DJANGO_SECRET_KEY")):
+    _errors.append("DJANGO_SECRET_KEY(_FILE) —— 稳定密钥（各环境一个，泄漏即轮换；文件走 envs/secrets/）")
 
 # base 对未设置时默认 `*`，这里用 default="" 重算来区分「设了空」与「设了 *」：
 # 未设置 → [] → 记错；设空 → [] → 记错；设 `*` → 下面第二条记错。

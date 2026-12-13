@@ -1,5 +1,5 @@
-"""开发环境（宿主直跑）：无覆盖——base 就是本环境的语义，DJANGO_ENV 不设即分发到这里。
+"""开发环境：无覆盖——base 就是本环境的语义，DJANGO_ENV 不设即分发到这里。
 
-宿主机直跑不使用 *_FILE（那是容器 secrets 的机制）：base 会 load_dotenv 补进
-envs/common.env + envs/host.env，共享值改 common.env 一处即可。
+base 会 load_dotenv 补进 envs/common.env（现场值 + 本机部署拓扑 + 凭据 *_FILE 路径），
+日常改值只动这一个文件；容器侧由 compose env_file 读同一份。
 """

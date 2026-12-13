@@ -248,7 +248,7 @@ check_chain() {
     grep -qF 'service: ${DB_SERVICE:-mysql}' "$ROOT/compose.yml" \
         || cfg_error "compose.yml 的 db 服务应写 service: \${DB_SERVICE:-mysql}"
 
-    for other in container host db gunicorn celery; do
+    for other in db gunicorn; do
         if grep -qE '^[[:space:]]*DB_ENGINE=' "$ROOT/envs/$other.env" 2>/dev/null; then
             warn "envs/$other.env 里出现 DB_ENGINE=，会干扰 common.env 的唯一连接点，建议删掉"
         fi
@@ -268,48 +268,37 @@ check_config() {
     check_internal_db "$1" "$2"
 }
 
-# 连接地址：切换后端不会改 DB_HOST / DB_PORT，提示清楚库在哪里
+# 连接地址：切换后端不会改 DB_HOST / DB_PORT，提示清楚库在哪里（单一来源 common.env）
 show_endpoints() {
-    local target="$1" c_host c_port h_host h_port volume
-    c_host="$(read_key "$ROOT/envs/container.env" DB_HOST)"
-    c_port="$(read_key "$ROOT/envs/container.env" DB_PORT)"
-    h_host="$(read_key "$ROOT/envs/host.env" DB_HOST)"
-    h_port="$(read_key "$ROOT/envs/host.env" DB_PORT)"
+    local target="$1" host port volume explicit_port
+    host="$(read_key "$ROOT/envs/common.env" DB_HOST)"
+    port="$(read_key "$ROOT/envs/common.env" DB_PORT)"
 
-    if [ -z "$c_host" ]; then c_host=db; fi
-    if [ -z "$c_port" ]; then c_port="$(default_port "$target")"; fi
-    if [ -z "$h_host" ]; then h_host=127.0.0.1; fi
-    if [ -z "$h_port" ]; then h_port="$(default_port "$target")"; fi
+    if [ -z "$host" ]; then host=db; fi
+    if [ -z "$port" ]; then port="$(default_port "$target")"; fi
 
-    if [ "$c_host" = db ]; then
+    if [ "$host" = db ]; then
         case "$target" in
             mysql) volume=network-ops-mysqldata ;;
             postgresql) volume=network-ops-pgdata ;;
         esac
-        info "容器连库 : $c_host:$c_port（内置 db 服务，数据卷 $volume）"
+        info "应用连库 : $host:$port（内置 db 服务，数据卷 $volume）"
     else
-        info "容器连库 : $c_host:$c_port（外部库，与本机数据卷无关）"
+        info "应用连库 : $host:$port（外部库或宿主本机，与本机数据卷无关）"
     fi
-    info "宿主连库 : $h_host:$h_port（envs/host.env；进程环境可覆盖）"
 
     # 显式写了 DB_PORT 时，切后端不会跟着改端口——最常见的连错库来源
-    local explicit_port
-    explicit_port="$(read_key "$ROOT/envs/container.env" DB_PORT)"
+    explicit_port="$(read_key "$ROOT/envs/common.env" DB_PORT)"
     [ -z "$explicit_port" ] || case "$explicit_port" in
         "$(default_port "$target")") ;;
-        *) warn "envs/container.env 显式写了 DB_PORT=$explicit_port，与 ${target} 默认端口不一致，切换后端不会改它" ;;
-    esac
-    explicit_port="$(read_key "$ROOT/envs/host.env" DB_PORT)"
-    [ -z "$explicit_port" ] || case "$explicit_port" in
-        "$(default_port "$target")") ;;
-        *) warn "envs/host.env 显式写了 DB_PORT=$explicit_port，与 ${target} 默认端口不一致" ;;
+        *) warn "envs/common.env 显式写了 DB_PORT=$explicit_port，与 ${target} 默认端口不一致，切换后端不会改它" ;;
     esac
 
-    if [ "$c_host" != db ] && [ "$target" = mysql ]; then
-        warn "目标是 MySQL 而容器连的是外部库 $c_host：确认那台库是 MySQL 8.0.17+，且里面是 MySQL 的表"
+    if [ "$host" != db ] && [ "$target" = mysql ]; then
+        warn "目标是 MySQL 而应用连的是外部库 $host：确认那台库是 MySQL 8.0.17+，且里面是 MySQL 的表"
     fi
-    if [ "$c_host" != db ] && [ "$target" = postgresql ]; then
-        warn "目标是 PostgreSQL 而容器连的是外部库 $c_host：确认那台库是 PostgreSQL"
+    if [ "$host" != db ] && [ "$target" = postgresql ]; then
+        warn "目标是 PostgreSQL 而应用连的是外部库 $host：确认那台库是 PostgreSQL"
     fi
 }
 
@@ -319,7 +308,7 @@ report() {
     info ""
     info "后端     : $target"
     info "镜像     : $image（仅内置 db 服务使用）"
-    info "部署     : docker compose up -d        # 应用按 container.env 的 DB_HOST 连库"
+    info "部署     : docker compose up -d        # 应用按 common.env 的 DB_HOST 连库"
     info "宿主直跑 : ./scripts/deploy-host.sh deploy（common.env 默认值已同步为 $target；进程环境仍可覆盖）"
     info "回滚     : ./scripts/switch-db.sh <另一个后端>    # 内置库的旧卷仍在，外部库不受影响"
     show_endpoints "$target"

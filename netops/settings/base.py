@@ -15,14 +15,15 @@ from .defaults import ENV_DEFAULTS
 BASE_DIR = Path(__file__).parent.parent.parent.resolve()
 ENVS_DIR = BASE_DIR / "envs"
 
-# env 文件分层与 override=False / NETOPS_SKIP_DOTENV 的语义见 envs/README.md 与 handbook/settings.md。
+# env 文件只有 common.env 一份（现场值 + 本机部署拓扑），宿主 load_dotenv 与容器 env_file 共读；
+# 语义见 envs/README.md 与 handbook/settings.md。
 if os.environ.get("NETOPS_SKIP_DOTENV") != "1":
     load_dotenv(ENVS_DIR / "common.env")
-    if os.environ.get("DJANGO_ENV", "dev") != "container":
-        load_dotenv(ENVS_DIR / "host.env")
 
-# pymysql 是 mysql 可选项（pyproject 的 mysql extra），默认 PG 引擎用不到，按 DB_ENGINE 按需导入
-if os.environ.get("DB_ENGINE", "postgresql").strip().lower() == "mysql":
+# pymysql 是 mysql 可选项（pyproject 的 mysql extra），默认引擎就是 mysql（见下方 DB_ENGINE），
+# 按 DB_ENGINE 按需导入；默认值必须与 DB_ENGINE 一致，否则全新 clone（无 envs 实例）会跳过
+# 安装却在选择引擎时撞 MySQLdb 缺失。
+if os.environ.get("DB_ENGINE", "mysql").strip().lower() == "mysql":
     import pymysql
 
     pymysql.install_as_MySQLdb()
@@ -65,8 +66,8 @@ def _env_or_file(name: str, default: str = "") -> str:
     return os.environ.get(name, default)
 
 
-# 密钥：未设置时沿用开发期密钥；生产必须注入（prod.py 查原始值）。
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or "django-insecure-bua49zfleexo##5iy2q^dm@880a5kdvh5q6%1zss&p#xe1y13$"
+# 密钥走统一凭据链（DJANGO_SECRET_KEY_FILE > 同名环境变量 > 开发兜底）；生产必须给出前两者之一（prod.py 查原始值）。
+SECRET_KEY = _env_or_file("DJANGO_SECRET_KEY", "django-insecure-bua49zfleexo##5iy2q^dm@880a5kdvh5q6%1zss&p#xe1y13$")
 
 # 默认开；prod.py 硬覆盖为 False。
 DEBUG = _env_bool("DJANGO_DEBUG", True)

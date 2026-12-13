@@ -1,6 +1,7 @@
 #!/bin/bash
-# 生成 docker secrets 文件到 envs/secrets/（db_user / db_password）。
-# 默认沿用 .env 的值（避免已有数据卷密码被改）；--random 生成随机密码，--force 覆盖。
+# 生成 secrets 文件到 envs/secrets/（db_user / db_password / django_secret_key）。
+# db 凭据默认沿用 .env 的值（避免已有数据卷密码被改）；--random 生成随机密码；
+# django_secret_key 没有「沿用旧值」语义：缺文件即生成随机密钥，已存在则跳过（保持稳定）。--force 覆盖。
 # 凭据语义与轮换注意见 envs/secrets/README.md 与 handbook/deploy.md。
 
 set -eu
@@ -13,12 +14,12 @@ FORCE=0
 
 usage() {
     cat <<'EOF'
-生成 docker secrets 文件（db_user / db_password）
+生成 secrets 文件（db_user / db_password / django_secret_key）
 
 用法：
-  bash envs/secrets/generate.sh            # 默认：沿用 .env 里现有的 DB_USER / DB_PASSWORD
-  bash envs/secrets/generate.sh --random   # 生成随机强密码（只适用于全新的数据卷）
-  bash envs/secrets/generate.sh --force    # 覆盖已存在的文件
+  bash envs/secrets/generate.sh            # 默认：db 凭据沿用 .env 现有值；django_secret_key 缺失时生成
+  bash envs/secrets/generate.sh --random   # db 凭据生成随机强密码（只适用于全新的数据卷）
+  bash envs/secrets/generate.sh --force    # 覆盖已存在的文件（django_secret_key 换新即全员 session 失效）
 EOF
 }
 
@@ -46,8 +47,8 @@ env_value() {
 }
 
 random_secret() {
-    # 只取字母数字：避免各类 cfg/URL 里再出现转义问题
-    tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 32
+    # 只取字母数字：避免各类 cfg/URL 里再出现转义问题；长度作第一个参数（默认 32）
+    tr -dc 'A-Za-z0-9' < /dev/urandom | head -c "${1:-32}"
 }
 
 write_secret() {
@@ -80,6 +81,7 @@ fi
 
 write_secret db_user "$user"
 write_secret db_password "$password"
+write_secret django_secret_key "$(random_secret 50)"
 
 cat <<'EOF'
 

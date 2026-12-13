@@ -36,8 +36,9 @@ services:
     env_file:
       - envs/common.env
       - envs/db.env
-      # 只为把 DJANGO_ENV 带进来（初始化脚本据此判断 prod 不授权测试库）
-      - envs/container.env
+    # 初始化脚本据此判断 prod 不授权测试库（根 .env 插值，与五个应用进程同源）
+    environment:
+      DJANGO_ENV: ${DJANGO_ENV:-dev}
     secrets:
       - db_password
     volumes:
