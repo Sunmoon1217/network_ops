@@ -1,7 +1,7 @@
-"""settings 的分发与守卫：DJANGO_ENV 白名单、base 的 env 动态链、container/prod 守卫。
+"""settings 的分发与守卫：DJANGO_ENV 白名单（dev / prod）、base 的 env 动态链、prod 守卫。
 
 架构（见 netops/settings/）：env 动态项在 base 只定义一遍；环境文件只放不走环境变量的
-硬差异与守卫——dev 空壳、container 两条 host 必填守卫、prod DEBUG=False + 5 个必填守卫。
+硬差异与守卫——dev 空壳、prod DEBUG=False + 5 个必填守卫。
 因此所有用例都走**分发**（purge 包与环境子模块 → 设 DJANGO_ENV → 重新 import 包），
 而不是直 import 环境模块——环境文件在新架构下不是自包含配置，只是覆盖层。
 """
@@ -28,6 +28,7 @@ _MANAGED_KEYS = (
     "DJANGO_LOG_LEVEL",
     "DB_ENGINE",
     *PROD_REQUIRED,
+    "DJANGO_SECRET_KEY_FILE",
     "DB_PASSWORD_FILE",
     "DB_USER",
     "DB_NAME",
@@ -76,43 +77,25 @@ def test_dev_is_default(monkeypatch):
     assert m.CELERY_BROKER_URL == m.REDIS_URL
 
 
-def test_container_overrides_via_injection(monkeypatch):
-    """container 的差异靠 env 注入表达：HOST=db/redis 覆盖 base 的本机默认。"""
-    m = _dispatch(monkeypatch, "container", DB_HOST="db", REDIS_HOST="redis")
+def test_topology_via_env_injection(monkeypatch):
+    """部署拓扑靠 env 注入表达（common.env 按本机形态填）：HOST=db/redis 覆盖 base 的本机默认。"""
+    m = _dispatch(monkeypatch, DB_HOST="db", REDIS_HOST="redis")
     assert m.DATABASES["default"]["HOST"] == "db"  # 注入值胜过 base 默认
     assert m.REDIS_HOST == "redis"
     assert m.DEBUG is True  # 未设 DJANGO_DEBUG 时默认开
 
 
 def test_django_debug_env_dynamic(monkeypatch):
-    """DJANGO_DEBUG 是 base 的 env 动态项：container 分发下设 0 即关闭。"""
-    m = _dispatch(monkeypatch, "container", DB_HOST="db", REDIS_HOST="redis", DJANGO_DEBUG="0")
+    """DJANGO_DEBUG 是 base 的 env 动态项：dev 分发下设 0 即关闭。"""
+    m = _dispatch(monkeypatch, DJANGO_DEBUG="0")
     assert m.DEBUG is False
 
 
-@pytest.mark.parametrize("missing", ["DB_HOST", "REDIS_HOST"])
-def test_container_rejects_missing_host(monkeypatch, missing):
-    """container 守卫：两个 host 由 env_file 注入，缺一个启动即拒（不退 base 默认）。"""
-    hosts = {"DB_HOST": "db", "REDIS_HOST": "redis"}
-    hosts.pop(missing)
-    with pytest.raises(ImproperlyConfigured, match=missing):
-        _dispatch(monkeypatch, "container", **hosts)
-
-
-def test_container_reports_all_missing_at_once(monkeypatch):
-    """缺多个一次报全：两个 host 都缺时只抛一条，且同时点名两个键。"""
-    with pytest.raises(ImproperlyConfigured) as exc:
-        _dispatch(monkeypatch, "container")
-    message = str(exc.value)
-    assert "DB_HOST" in message
-    assert "REDIS_HOST" in message
-    assert "共 2 个" in message
-
-
-def test_unknown_django_env_rejected(monkeypatch):
-    """白名单：未知 DJANGO_ENV（拼错如 prd）拒绝启动，不许静默落 dev。"""
-    with pytest.raises(ImproperlyConfigured, match="未知 DJANGO_ENV='prd'"):
-        _dispatch(monkeypatch, "prd")
+@pytest.mark.parametrize("bad_env", ["prd", "container"])
+def test_unknown_django_env_rejected(monkeypatch, bad_env):
+    """白名单：未知 DJANGO_ENV（拼错如 prd；旧分层的 container）拒绝启动，不许静默落 dev。"""
+    with pytest.raises(ImproperlyConfigured, match=f"未知 DJANGO_ENV='{bad_env}'"):
+        _dispatch(monkeypatch, bad_env)
 
 
 # 数据库后端：DB_ENGINE 只换 ENGINE 与默认端口，连接参数统一用 DB_*
@@ -184,6 +167,19 @@ def test_prod_reports_all_missing_at_once(monkeypatch):
     assert "共 5 项" in message
 
 
+def test_prod_secret_key_via_file(monkeypatch, tmp_path):
+    """SECRET_KEY 走统一凭据链：prod 下 DJANGO_SECRET_KEY_FILE 指向的文件内容生效（strip 尾换行）。"""
+    secret = tmp_path / "django_secret_key"
+    secret.write_text("from-file\n", encoding="utf-8")
+    m = _dispatch(
+        monkeypatch,
+        "prod",
+        **{k: v for k, v in PROD_REQUIRED.items() if k != "DJANGO_SECRET_KEY"},
+        DJANGO_SECRET_KEY_FILE=str(secret),
+    )
+    assert m.SECRET_KEY == "from-file"
+
+
 def test_prod_loads_when_complete(monkeypatch):
     """环境齐全时 prod 正常分发：DEBUG=False、注入值全部生效。"""
     m = _dispatch(monkeypatch, "prod", **PROD_REQUIRED)
@@ -215,6 +211,19 @@ def test_credential_chain_file_env_default(monkeypatch, tmp_path):
 
     m = _dispatch(monkeypatch)  # 都不设 → base 默认值
     assert m.DATABASES["default"]["PASSWORD"] == "netops_password"
+
+    # DJANGO_SECRET_KEY 同一条链：FILE 优先，其次环境变量，最后开发兜底
+    key_file = tmp_path / "django_secret_key"
+    key_file.write_text("from-file\n", encoding="utf-8")
+
+    m = _dispatch(monkeypatch, DJANGO_SECRET_KEY_FILE=str(key_file))
+    assert m.SECRET_KEY == "from-file"
+
+    m = _dispatch(monkeypatch, DJANGO_SECRET_KEY="from-env")
+    assert m.SECRET_KEY == "from-env"
+
+    m = _dispatch(monkeypatch)
+    assert m.SECRET_KEY.startswith("django-insecure-")
 
 
 # 业务日志：INFO 必须有 handler，且输出到 stderr（宿主日志重定向 / docker logs 收这条流）

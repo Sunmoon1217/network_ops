@@ -13,19 +13,15 @@ from typing import TypedDict
 
 
 class EnvDefaults(TypedDict):
-    """一套环境默认值；新增项时同步 dev / container / prod 三份。"""
+    """一套环境默认值；新增项时同步 dev / prod 两份。"""
 
     DJANGO_API_DOCS_REQUIRE_LOGIN: bool
     MCP_ENABLED: bool
 
 
 ENV_DEFAULTS: dict[str, EnvDefaults] = {
-    # 开发与容器：内网默认放开（schema 只暴露接口元数据；MCP 出口匿名）
+    # 开发：内网默认放开（schema 只暴露接口元数据；MCP 出口匿名）
     "dev": {
-        "DJANGO_API_DOCS_REQUIRE_LOGIN": False,
-        "MCP_ENABLED": True,
-    },
-    "container": {
         "DJANGO_API_DOCS_REQUIRE_LOGIN": False,
         "MCP_ENABLED": True,
     },

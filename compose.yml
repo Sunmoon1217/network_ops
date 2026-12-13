@@ -6,14 +6,17 @@ name: network_ops
 x-secrets: &db-secrets
   - db_user
   - db_password
+  - django_secret_key
 
 # 四个应用进程共用 venv 镜像，代码由 code-init 铺进 code 卷（跨沙箱只传镜像）。
 x-app-base: &app-base
   image: ${VENV_IMAGE:-network-ops-venv:latest}
   init: true
-  # environment 优先于 env_file，可盖掉 envs/container.env 的同名值
+  # environment 优先于 env_file：DJANGO_ENV 由根 .env 插值（./scripts/switch-env.sh 同步两处），
+  # DJANGO_SECRET_KEY_FILE 盖掉 common.env 里可能的宿主相对路径（容器只认 /run/secrets/*）
   environment:
-    DJANGO_ENV: ${DJANGO_ENV:-container}
+    DJANGO_ENV: ${DJANGO_ENV:-dev}
+    DJANGO_SECRET_KEY_FILE: /run/secrets/django_secret_key
 
 services:
   # 初始化代码卷（一次性）：从 code 镜像复制代码到命名卷
@@ -29,11 +32,37 @@ services:
     networks:
       - internal
 
-  # 数据库后端由根 .env 的 DB_SERVICE 选模板（compose.db.yml）；最终只有一个 db 服务
+  # 默认数据库 MySQL：定义直接内建，数据库类型不再由环境变量选择。
+  # PostgreSQL：docker compose -f compose.yml -f compose.db.yml 启动（override 文件用
+  # !override 整体替换本服务，避免 volumes/ports/healthcheck 与 MySQL 残留合并）。
+  # 需要环境 DJANGO_ENV：mysql_init.sh 据此判断 prod 跳过测试库授权
   db:
-    extends:
-      file: compose.db.yml
-      service: ${DB_SERVICE:-mysql}
+    container_name: netops-db
+    image: ${DB_IMAGE_MYSQL:-mysql:8.0-oracle}
+    restart: unless-stopped
+    init: true
+    # 显式钉住字符集与排序规则（大小写不敏感的唯一键差异在配置里可见）
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    environment:
+      DJANGO_ENV: ${DJANGO_ENV:-dev}
+    # db 自包含：库名 / 账号 / 凭据路径全在 db.env，不加载 common.env
+    env_file:
+      - envs/db.env
+    secrets:
+      - db_password
+    volumes:
+      - mysql_data:/var/lib/mysql
+      # 首次初始化时授予测试库权限；已有数据卷需手动执行，见 entrypoint/mysql_init.sh
+      - ./entrypoint/mysql_init.sh:/docker-entrypoint-initdb.d/01-grant-test-db.sh:ro
+    ports:
+      - "${DB_PORT_MYSQL:-3306}:3306"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$(cat /run/secrets/db_password)\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   redis:
     image: redis:8.8.0
@@ -62,7 +91,6 @@ services:
       - envs/common.env
       - envs/gunicorn.env
       - envs/db.env
-      - envs/container.env
     secrets: *db-secrets
     volumes:
       - code:/app:ro
@@ -88,7 +116,6 @@ services:
     env_file:
       - envs/common.env
       - envs/db.env
-      - envs/container.env
     secrets: *db-secrets
     volumes_from:
       - app:ro
@@ -106,13 +133,12 @@ services:
     restart: unless-stopped
     entrypoint: ["/app/entrypoint/worker.sh"]
     environment:
-      DJANGO_ENV: ${DJANGO_ENV:-container}
+      DJANGO_ENV: ${DJANGO_ENV:-dev}
       CELERY_QUEUES: fast
       CELERY_NODENAME: worker-fast
     env_file:
       - envs/common.env
       - envs/db.env
-      - envs/container.env
     secrets: *db-secrets
     volumes_from:
       - app:ro
@@ -132,7 +158,6 @@ services:
     env_file:
       - envs/common.env
       - envs/db.env
-      - envs/container.env
     secrets: *db-secrets
     volumes_from:
       - app:ro
@@ -151,7 +176,6 @@ services:
     env_file:
       - envs/common.env
       - envs/db.env
-      - envs/container.env
     secrets: *db-secrets
     volumes_from:
       - app:ro
@@ -195,7 +219,7 @@ networks:
     driver: bridge
 
 volumes:
-  # 两个后端各一套数据卷（extends 模板里只引用其中一个；未引用到的不会被创建）
+  # 两个引擎各一套数据卷（PG 覆盖文件只引用 postgres_data；未引用到的不会被创建）
   postgres_data:
     driver: local
     name: network-ops-pgdata
@@ -229,3 +253,5 @@ secrets:
     file: ${DB_USER_SECRET_FILE:-./envs/secrets/db_user}
   db_password:
     file: ${DB_PASSWORD_SECRET_FILE:-./envs/secrets/db_password}
+  django_secret_key:
+    file: ${DJANGO_SECRET_KEY_SECRET_FILE:-./envs/secrets/django_secret_key}

@@ -120,17 +120,19 @@ def test_app_and_worker_share_the_django_runtime_env_file():
 
     当前注入方：app / worker（celery 双队列）/ worker-fast（fast 队列心跳消费者）/
     consumer（访问流单写者消费者）/ beat（大屏链路缓存调度）——新增服务时这个计数要跟着加。
-    db 只读 envs/db.env（数据库连接参数），不读 common/container。
+    db 由 extends 引入，读 common.env（库名/账号）+ db.env（凭据路径）。
     """
     compose = COMPOSE_FILE.read_text(encoding="utf-8")
-    db_templates = COMPOSE_DB_FILE.read_text(encoding="utf-8")
     common_env = _env_file("common.env")
 
     assert "DJANGO_CSRF_TRUSTED_ORIGINS=" in common_env
+    # 五个应用进程注入 common.env；db 服务自包含（库名/账号/凭据全在 db.env），不读 common.env
     assert compose.count("- envs/common.env") == 5
-    # db 的两个模板也要读 common.env（库名/账号在里面），外加只给容器的 db.env
-    assert db_templates.count("- envs/common.env") == 2
-    assert db_templates.count("- envs/db.env") == 2
+    assert compose.count("- envs/db.env") == 6
+    # PostgreSQL 覆盖文件（compose.db.yml 的 !override db）同样只读 db.env
+    db_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
+    assert "- envs/common.env" not in db_override
+    assert "- envs/db.env" in db_override
 
 
 def test_each_service_only_gets_its_own_env_file():
@@ -149,36 +151,46 @@ def test_each_service_only_gets_its_own_env_file():
     worker_block = compose.split("  worker:")[1].split("  consumer:")[0]
     assert "- envs/gunicorn.env" in app_block
     assert "- envs/gunicorn.env" not in worker_block
-    # 两个服务共用 common.env（Django 运行时）与 container.env（容器差异层，排最后）
+    # 两个服务共用 common.env（Django 运行时 + 本机部署拓扑，env 合并后的唯一分层）
     assert "- envs/common.env" in app_block
     assert "- envs/common.env" in worker_block
-    assert "- envs/container.env" in app_block
-    assert "- envs/container.env" in worker_block
+    # 旧分层文件已并入 common.env：compose 不再引用
+    assert "- envs/container.env" not in compose
+    assert "- envs/host.env" not in compose
     # 四个应用进程都加载 db.env（数据库连接只在那一份里维护）
     assert "- envs/db.env" in app_block
     assert "- envs/db.env" in worker_block
-    # db 由 extends 引入，只读 db.env；gunicorn 的服务级旋钮不许串进去
-    db_templates = COMPOSE_DB_FILE.read_text(encoding="utf-8")
-    assert db_templates.count("- envs/db.env") == 2
-    for service_key in ("  postgresql:", "  mysql:"):
-        db_block = db_templates.split(service_key)[1].split("\n\n")[0]
-        assert "- envs/common.env" in db_block, service_key
-        assert "- envs/db.env" in db_block, service_key
-        assert "- envs/gunicorn.env" not in db_block, service_key
+    # db（mysql 内建在 compose.yml）与 PostgreSQL 覆盖都不吃 gunicorn 旋钮
+    mysql_db_block = compose.split("  db:")[1].split("  redis:")[0]
+    pg_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
+    for block, name in ((mysql_db_block, "compose.yml 的 db"), (pg_override, "compose.db.yml 的 db")):
+        assert "- envs/db.env" in block, name
+        # db 自包含：库名/账号/凭据都在 db.env，不读 common.env
+        assert "- envs/common.env" not in block, name
+        assert "- envs/gunicorn.env" not in block, name
 
 
-def test_db_deployment_independent_vars_live_once_in_common_env():
-    """`DB_ENGINE` / `DB_NAME` / `DB_USER` 与部署方式无关 → 只在 common.env 定义一次，
-    镜像认的名字在同一文件内用 ${} 嵌套；层文件（container/host/db.env）不再重复。"""
+def test_db_vars_live_once_in_db_env():
+    """库名 / 账号 / 凭据路径收敛在 db.env（自包含：db 服务只加载它），common.env 不再重复；
+    `DB_ENGINE` 是 common.env 的显式后端值（MySQL 默认，PG 部署人工改为 postgresql
+    配合 -f compose.db.yml）——镜像认的名字在 db.env 同文件内 ${} 嵌套。"""
     common = _env_file("common.env")
-    assert re.search(r"^DB_ENGINE=\$\{DB_SERVICE:-(postgresql|mysql)\}$", common, re.M), "DB_ENGINE 必须用 ${DB_SERVICE:-<后端>} 形式；默认值由 switch-db.sh 同步，允许两种后端"
-    assert "POSTGRES_DB=${DB_NAME}" in common
-    assert "MYSQL_DATABASE=${DB_NAME}" in common
-    assert "MYSQL_USER=${DB_USER}" in common
+    for key in ("DB_NAME", "DB_USER", "POSTGRES_DB", "MYSQL_DATABASE", "MYSQL_USER"):
+        assert not re.search(rf"^{key}=", common, re.M), f"{key} 不进 common.env（DB 变量收敛在 db.env）"
+    assert re.search(r"^DB_ENGINE=(postgresql|mysql)$", common, re.M), "DB_ENGINE 必须是显式后端值（PG 部署人工改 postgresql，配合 -f compose.db.yml）"
 
-    for name in ("container.env", "host.env", "db.env"):
-        for line in _env_file(name).splitlines():
-            assert not line.startswith(("DB_ENGINE=", "DB_NAME=", "DB_USER=")), f"{name}: {line}"
+    db_env = _env_file("db.env")
+    for line in db_env.splitlines():
+        assert not line.startswith(("DB_ENGINE=", "DB_HOST=", "DB_PORT=")), f"db.env 不放拓扑项: {line}"
+    assert "DB_NAME=netops" in db_env
+    assert "DB_USER=netops" in db_env
+    assert "POSTGRES_DB=${DB_NAME}" in db_env
+    assert "MYSQL_DATABASE=${DB_NAME}" in db_env
+    assert "MYSQL_USER=${DB_USER}" in db_env
+
+    # 旧分层模板已删除（部署本地的实例残留由 switch-env.sh --check 警告迁移）
+    for name in ("container.env", "host.env"):
+        assert not (settings.BASE_DIR / "envs" / "example" / name).exists()
 
 
 def test_db_credentials_come_from_secrets_not_plaintext_env():
@@ -196,30 +208,37 @@ def test_db_credentials_come_from_secrets_not_plaintext_env():
     assert "POSTGRES_USER_FILE=${DB_USER_FILE}" in db_env
     assert "POSTGRES_PASSWORD_FILE=${DB_PASSWORD_FILE}" in db_env
     assert "MYSQL_PASSWORD_FILE=${DB_PASSWORD_FILE}" in db_env
-    # 容器差异层不再掺和数据库连接（它同时注入四个应用进程）
-    container_env = _env_file("container.env")
-    assert "DB_USER_FILE=" not in container_env
-    assert "DB_PASSWORD_FILE=" not in container_env
+    # common.env 里不允许出现明文密码（DB_USER 是账号名，不算密钥）：密码只允许 *_FILE。
+    # DJANGO_SECRET_KEY 的明文行只允许出现在部署实例（旧代码兼容的过渡期写法），
+    # 入库模板一律不给：生产用 DJANGO_SECRET_KEY_FILE 指向 envs/secrets/django_secret_key。
+    common = _env_file("common.env")
+    assert not re.search(r"^DB_PASSWORD=", common, re.M), "明文密码不进 env 文件，用 DB_PASSWORD_FILE 指向 envs/secrets/*"
+    template_common = (settings.BASE_DIR / "envs" / "example" / "common.env").read_text(encoding="utf-8")
+    assert not re.search(r"^DB_PASSWORD=", template_common, re.M)
+    assert not re.search(r"^DJANGO_SECRET_KEY=", template_common, re.M), "模板不给明文密钥，用 DJANGO_SECRET_KEY_FILE"
 
     # compose 只声明数据库 secret，挂给全部需要数据库的服务（新增服务时跟着加）；
     # db 本身由 extends 引入，凭据在 compose.db.yml 的模板里显式列出（锚点不能跨文件）
     assert "file: ${DB_USER_SECRET_FILE:-./envs/secrets/db_user}" in compose
     assert "file: ${DB_PASSWORD_SECRET_FILE:-./envs/secrets/db_password}" in compose
+    assert "file: ${DJANGO_SECRET_KEY_SECRET_FILE:-./envs/secrets/django_secret_key}" in compose
     assert compose.count("secrets: *db-secrets") == 5
     anchor_block = compose.split("x-secrets: &db-secrets")[1].split("\n\n")[0]
-    assert "- db_user" in anchor_block and "- db_password" in anchor_block
+    assert "- db_user" in anchor_block and "- db_password" in anchor_block and "- django_secret_key" in anchor_block
+    # Django 密钥走同一凭据链：全容器由 x-app-base.environment 注入 /run/secrets/* 路径
+    assert "DJANGO_SECRET_KEY_FILE: /run/secrets/django_secret_key" in compose
     # 阿里云 AK/SK 已改由数据库维护：compose 与 env 文件里都不再有相关变量
     for name in ("prod_ak", "prod_sk", "test_ak", "test_sk"):
         assert name not in compose
-    assert "ALIYUN_" not in _env_file("container.env")
-    assert "ALIYUN_" not in _env_file("host.env")
+    assert "ALIYUN_" not in _env_file("common.env")
 
-    # 两个数据库模板都要拿到凭据：PG 用 user+password，MySQL 的用户名走环境变量、只挂 password
-    db_templates = COMPOSE_DB_FILE.read_text(encoding="utf-8")
-    pg_block = db_templates.split("  postgresql:")[1].split("\n\n")[0]
-    mysql_block = db_templates.split("  mysql:")[1]
-    assert "- db_user" in pg_block and "- db_password" in pg_block
+    # 两种引擎都要拿到凭据：PG 用 user+password（compose.db.yml 的 !override 覆盖块），
+    # MySQL 的用户名走环境变量（common.env 的 MYSQL_USER 嵌套）、只挂 password（compose.yml 内建块）
+    db_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
+    mysql_block = compose.split("  db:")[1].split("  redis:")[0]
+    assert "- db_user" in db_override and "- db_password" in db_override
     assert "- db_password" in mysql_block
+    assert "db: !override" in db_override
 
     # 不再有从 .env 插值的明文凭据，也没有直接写死的明文变量
     assert "${DB_PASSWORD:-" not in compose
@@ -251,9 +270,9 @@ def test_env_or_file_prefers_the_secret_file(tmp_path, monkeypatch):
 
 
 def test_env_or_file_resolves_relative_path_against_base_dir(monkeypatch):
-    """host.env 里的相对 `*_FILE` 按 BASE_DIR 解析——宿主与容器共用同一份密钥文件。
+    """common.env 凭据链段里的相对 `*_FILE` 按 BASE_DIR 解析——宿主与容器共用同一份密钥文件。
 
-    容器内是绝对路径 /run/secrets/*，不受影响；宿主在 envs/host.env 里写
+    容器内是绝对路径 /run/secrets/*，不受影响；宿主在 envs/common.env 里写
     envs/secrets/…（相对路径）即可读同一份 envs/secrets/*，不用再 export 明文。
     """
     from netops import settings as project_settings
@@ -264,6 +283,27 @@ def test_env_or_file_resolves_relative_path_against_base_dir(monkeypatch):
     try:
         monkeypatch.setenv("DB_PASSWORD_FILE", "tmp/pytest-relative-secret")
         assert project_settings._env_or_file("DB_PASSWORD", "default") == "s3cret"
+    finally:
+        secret.unlink(missing_ok=True)
+
+
+def test_env_or_file_prefers_envs_secrets_for_run_secrets_paths(monkeypatch):
+    """db.env 的凭据路径是容器语义 /run/secrets/*：settings 双位置解析——
+    envs/secrets/<同名> 存在则**优先**（宿主直跑），否则用原路径（容器 secrets）；
+    两处都缺直接报错（不静默回退默认密码）。"""
+    from django.core.exceptions import ImproperlyConfigured
+
+    from netops import settings as project_settings
+
+    secret = project_settings.BASE_DIR / "envs" / "secrets" / "pytest-db-password"
+    secret.write_text("from-envs\n", encoding="utf-8")
+    try:
+        monkeypatch.setenv("DB_PASSWORD_FILE", "/run/secrets/pytest-db-password")
+        assert project_settings._env_or_file("DB_PASSWORD", "default") == "from-envs"
+
+        secret.unlink()
+        with pytest.raises(ImproperlyConfigured, match="envs/secrets"):
+            project_settings._env_or_file("DB_PASSWORD", "default")
     finally:
         secret.unlink(missing_ok=True)
 

@@ -1,6 +1,6 @@
 # 部署与容器化
 
-compose 起 **db（MySQL 或 PostgreSQL/TimescaleDB，由根 `.env` 的 `DB_SERVICE` 选）/ redis /
+compose 起 **db（MySQL 内建默认；PostgreSQL/TimescaleDB 用 `-f compose.db.yml` 覆盖）/ redis /
 code-init（一次性）/ app / worker / worker-fast / consumer / beat / nginx**，
 nginx 是统一入口。本文档收「部署侧的硬要求与代价」；构建顺序、分层取舍、`uv sync` 参数、
 冒烟清单契约见 `entrypoint/README.md`。第三方软件的实测行为（compose 插值、挂载属主、容器里
@@ -115,14 +115,15 @@ docker compose exec app python scripts/purge_configs.py --all --purge-repo --yes
 - `docker compose run --rm app python manage.py migrate`（换整条）
 - worker 的 `entrypoint: ["/bin/sh","-c"]` + `command:`（`exec celery ...`）
 
-**环境分发在 compose 层**：`x-app-base.environment` 注入 `DJANGO_ENV: ${DJANGO_ENV:-container}`，
-五个应用进程共用；生产容器在根 `.env` 写 `DJANGO_ENV=prod` 即切到 `settings/prod.py`
-（`DEBUG` 硬关 + 5 项守卫）。`environment` 的优先级高于 `env_file`，所以能盖掉
-`envs/container.env` 里的同名值。
+**环境分发在 compose 层**：`x-app-base.environment` 注入 `DJANGO_ENV: ${DJANGO_ENV:-dev}`，
+五个应用进程共用；生产容器与宿主进程一样走 `DJANGO_ENV=prod`（`./scripts/switch-env.sh prod`
+同步改写根 `.env` 与 `envs/common.env`）即切到 `settings/prod.py`（`DEBUG` 硬关 + 5 项守卫）。
+`environment` 的优先级高于 `env_file`，所以还能注入 `DJANGO_SECRET_KEY_FILE=/run/secrets/django_secret_key`
+盖掉 common.env 里可能的宿主相对路径。
 
 **gunicorn 可调参数在 `envs/gunicorn.env`**（app 用
-`env_file: [envs/common.env, envs/gunicorn.env, envs/db.env, envs/container.env]`；worker 只有
-`common.env` + `db.env` + `container.env`，**拿不到**这些旋钮）：`GUNICORN_WORKERS` /
+`env_file: [envs/common.env, envs/gunicorn.env, envs/db.env]`；worker 只有
+`common.env` + `db.env`，**拿不到**这些旋钮）：`GUNICORN_WORKERS` /
 `GUNICORN_TIMEOUT` / `GUNICORN_GRACEFUL_TIMEOUT` / `GUNICORN_KEEP_ALIVE` /
 `GUNICORN_MAX_REQUESTS` / `GUNICORN_MAX_REQUESTS_JITTER` / `GUNICORN_LOG_LEVEL`（空值/未设置
 取默认，写 `0` 就是 0）；**默认值只在 entrypoint 写一份**。改 env 文件后
@@ -204,7 +205,7 @@ queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysi
    （依据 `MigrationExecutor.migration_plan(loader.graph.leaf_nodes())`），已是最新就打印一行
    跳过。**并发由数据库命名锁（PG advisory / MySQL `GET_LOCK`）串行化**，多副本同时启动不会
    互相竞争——为什么必须自己加锁、PgBouncer transaction pooling 的禁忌：技能
-   `django-drf-gotchas` 第 2 节。开关 `envs/container.env` 的 `MIGRATE_ON_START`（默认 1；设 0
+   `django-drf-gotchas` 第 2 节。开关 `envs/common.env` 的 `MIGRATE_ON_START`（默认 1；设 0
    交给外部流水线或人工）；迁移失败 `set -e` 直接退出，**不会**带着过期表结构起 gunicorn；
 3. **零配置建管理员** `ensure_superuser`：不占环境变量、不进 compose、不用 secret（进了环境
    变量就会出现在 `docker inspect` / `/proc/1/environ` 里）。判定只看数据库：**一个超管都没有**
@@ -228,15 +229,29 @@ Redis 里的 `access_flow:heartbeat` 键，TTL 300s；beat 额外等 `redis: ser
 app 的 `depends_on: code-init: service_completed_successfully` 是为了**等代码卷铺完**；
 worker / worker-fast / consumer 只是 `app: service_started`；beat 等 `code-init` 完成 + `redis: service_healthy`。
 
+## 部署形态：全容器 / 宿主 app / 混合
+
+一台服务器只按一种形态部署，`envs/common.env` 的「部署拓扑」段按本机形态填
+（详细对照表见 [`envs/README.md`](../envs/README.md)）：
+
+- **全容器**：`docker compose up -d` 起全套；拓扑段填 `DB_HOST=db` / `REDIS_HOST=redis`、
+  `CONFIG_REPO_PATH=/configs`、`DASHBOARD_LINKS_FILE=/etc/netops/conf/links.json`，
+  凭据链 `*_FILE` 不写（容器侧由 `db.env` 与 compose secrets 提供 `/run/secrets/*`）。
+- **宿主 app**：五个应用进程用 `./scripts/deploy-host.sh` 直跑；拓扑段填 `127.0.0.1`，
+  凭据链打开 `envs/secrets/*` 相对路径（与容器共用同一份密钥文件）。
+- **混合（db / redis 容器 + 宿主应用）**：`docker compose up -d db redis` 只起基础设施，
+  其余同宿主 app。nginx / 静态不走 compose 的 nginx 服务（依赖 code 卷 + static 卷），
+  宿主侧由 gunicorn 直接对外或宿主 nginx 托管 `www/`。
+
 ## 环境变量与凭据
 
 按「谁读」分三处（完整表格见 `envs/README.md`）：根 `.env` 只给 compose 插值；`envs/*.env`
-按服务 `env_file` 注入（容器）；`envs/secrets/*` 只读挂载给凭据。三条规则：**compose 的
+按服务 `env_file` 注入（容器），宿主直跑读同一份 `common.env`、由 `base.py` 的 `load_dotenv`
+兜底（见 [`settings.md`](settings.md)）；`envs/secrets/*` 只读挂载给凭据。三条规则：**compose 的
 `${VAR}` 只读根 `.env`**、`environment:` 优先于 `env_file`、多个 `env_file` **后面的覆盖前面
-的**（所以 `container.env` 排最后，容器差异一定生效）。宿主直跑读同一份 `common.env` +
-`host.env`，由 `base.py` 的 `load_dotenv` 兜底（见 [`settings.md`](settings.md)）。
-链路清单已迁数据库（`ingest` 链路采集目标表）；`DASHBOARD_LINKS_FILE` 只指种子文件，写在
-`envs/container.env`（`/etc/netops/conf/links.json`），宿主直跑用默认的 `conf/links.json`
+的**（所以 `db.env` 排最后，容器侧的 `/run/secrets/*` 凭据路径一定生效）。
+链路清单已迁数据库（`ingest` 链路采集目标表）；`DASHBOARD_LINKS_FILE` 只指种子文件，
+全容器部署写在 `common.env`（`/etc/netops/conf/links.json`），宿主 app 用默认的 `conf/links.json`
 （相对 `BASE_DIR`）——`manage.py migrate_links_to_db` 用它做首次同步，之后 admin 维护。
 
 命令已在 `entrypoint/*.sh` 里拼好，compose 里没有需要 `$$` 转义的 shell 字符串；`$$` 只出现在
@@ -247,16 +262,19 @@ healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。
 `secrets:` 只读挂到 `/run/secrets/*`。阿里云 AK/SK 已改由数据库条目维护（后台「外部连接配置」）。
 数据库连接参数集中在 **`envs/db.env`** 一份文件里，compose 直接用 `env_file` 加载它：
 
-- `envs/common.env` 里定义部署无关的 `DB_ENGINE` / `DB_NAME` / `DB_USER`，并在同一文件内嵌套出
-  `POSTGRES_DB=${DB_NAME}`、`MYSQL_DATABASE=${DB_NAME}`、`MYSQL_USER=${DB_USER}`；
-  `envs/db.env` 只补容器特有的凭据路径并嵌套 `POSTGRES_USER_FILE=${DB_USER_FILE}`、
-  `MYSQL_PASSWORD_FILE=${DB_PASSWORD_FILE}`；`DB_HOST=db` 在 `container.env`（mysql 模板也加载该文件，但只为 `DJANGO_ENV`，不使用 `DB_HOST`）。
-  这是 **env_file 自身的插值**（Compose 加载时展开）：`DB_ENGINE` 的右侧 `DB_SERVICE` 来自
-  根 `.env`，而 `DB_NAME` / `DB_USER` 与镜像名同文件定义，与部署方式无关的这三项只在
-  `common.env` 出现一次；
-- 五个应用进程与 db 容器都 `env_file: envs/db.env`：应用只认 `DB_*`（settings 的 `_env_or_file()`
-  读 `*_FILE`），db 镜像各取自己那份 `POSTGRES_*` / `MYSQL_*`，对方的变量被忽略；
-- `envs/container.env` 不放数据库连接；mysql 模板加载它只为 `DJANGO_ENV`（初始化脚本判断生产），db 容器不使用其中的 `DB_HOST` / `REDIS_HOST`。
+- `envs/db.env` 是**自包含的数据库层**（db 服务只加载它，Django 进程也读）：`DB_NAME` /
+  `DB_USER` 与凭据路径 `/run/secrets/*`，并在同一文件内嵌套出 `POSTGRES_DB=${DB_NAME}`、
+  `MYSQL_DATABASE=${DB_NAME}`、`MYSQL_USER=${DB_USER}`、`POSTGRES_USER_FILE=${DB_USER_FILE}`、
+  `MYSQL_PASSWORD_FILE=${DB_PASSWORD_FILE}`；`DB_HOST` 是本机拓扑项，写在 `common.env`
+  （全容器 `db`、宿主 app `127.0.0.1`）。
+  这是 **env_file 自身的插值**（Compose 加载时展开）：镜像认的名字（`POSTGRES_DB` 等）靠
+  db.env 同文件内的 `${DB_NAME}` / `${DB_USER}` 嵌套出来，与部署方式无关的这些项只在
+  `db.env` 出现一次；
+- 五个应用进程与 db 容器都加载 `envs/db.env`：应用只认 `DB_*`（settings 的 `_env_or_file()`
+  读 `*_FILE`，宿主直跑自动优先落到 `envs/secrets/<同名>`），db 镜像各取自己那份
+  `POSTGRES_*` / `MYSQL_*`，对方的变量被忽略；
+- compose.yml 内建的 mysql 服务经 `environment: DJANGO_ENV: ${DJANGO_ENV:-dev}` 拿到档位（初始化脚本判断生产），
+  db 容器不读 `DB_HOST` / `REDIS_HOST`。
 
 **两条别改回去**：
 
@@ -270,57 +288,37 @@ healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。
 
 ## MySQL 后端（默认部署形态）
 
-默认是 MySQL（官方 `mysql:8.0-oracle` 镜像，要求 8.0.17+）。换 PostgreSQL 用
-`./scripts/switch-db.sh postgresql` 一次改两处，不用改 compose、也不用多带 `-f`：
+默认是 MySQL（官方 `mysql:8.0-oracle` 镜像，要求 8.0.17+），服务定义**直接内建在
+`compose.yml`**，裸 `docker compose up -d` 即可。数据库类型不由环境变量选择；
+换 PostgreSQL 两处（缺一会以驱动不匹配报错）：
 
-```dotenv
-# 根 .env
-DB_SERVICE=postgresql      # mysql（默认）/ postgresql
-# envs/common.env（宿主直跑的兜底默认值，由脚本同步改写）
-DB_ENGINE=${DB_SERVICE:-postgresql}
+```bash
+# envs/common.env：DB_ENGINE=postgresql
+docker compose -f compose.yml -f compose.db.yml up -d
 ```
 
-脚本同步改写 `.env` 的 `DB_SERVICE` 与 `envs/common.env` 里 `${DB_SERVICE:-默认值}` 的默认值，
-静态校验「`DB_SERVICE` → `DB_ENGINE`」这条链路：容器侧由根 `.env` 插值决定驱动、默认值不参与；
-宿主侧不读根 `.env`，取的正是这个默认值。另外核对**内置 db 服务的配套**——模板是否加载
-`envs/db.env`、`POSTGRES_*` / `MYSQL_*` 的 `_FILE` 嵌套、顶层卷与 secret 声明、`db_user` 凭据内容与
-`DB_USER` 是否一致，最后打印容器 / 宿主各自的连接地址（`DB_HOST` / `DB_PORT` 与所选后端不匹配时告警）。
+`compose.db.yml` 是 **PostgreSQL 覆盖文件**，做两件事：
 
-同一脚本还负责 `.env` 里 5 个数据库键（`DB_SERVICE` / `DB_IMAGE_POSTGRES` / `DB_IMAGE_MYSQL` /
-`DB_PORT_POSTGRES` / `DB_PORT_MYSQL`）的检查。`--check` 是只读自检：先报当前后端（给了后端参数
-则同时报目标），再逐项给出「数据库键 / 后端链路 / 内置库」的结论与容器 / 宿主连接地址，异常逐条列出，
-有错误退出码 1；切换时同样先检查两个文件的候选内容，不通过就不落盘。无参数运行只打印用法。
+1. `services.db` 用 `!override` 标签**整体替换** compose.yml 里内建的 MySQL 服务。
+   为什么必须整体替换：compose 多文件合并默认只做按键合并——`volumes` / `ports` /
+   `secrets` 是异键并集（MySQL 的 `mysql_data` 卷、3306 映射会残留），`command` 是标量
+   会被 MySQL 的字符集参数占住，`healthcheck.test` 序列会拼串——逐键覆盖在这些键上
+   全部出错，只有 `!override`（compose 2.24+）能干净替换。加载后用
+   `docker compose -f compose.yml -f compose.db.yml config` 确认 db 只有一套卷 / 端口 /
+   healthcheck。
+2. `DB_ENGINE` 不在覆盖文件里：它只在 `envs/common.env` 定义一次（显式后端值，宿主与
+   容器进程读同一份）。PG 部署前人工把它改为 `postgresql`——这是与 `-f` 配套的第二件事，
+   忘改会在连库时以驱动不匹配报错。
 
-脚本不依赖 docker、不连库、不假设库在本地；`--dry-run` 只看两个文件的 diff。它不负责部署；
-宿主直跑不读根 `.env`，但默认值已同步，直接 `./scripts/deploy-host.sh deploy` 即可
-（进程环境仍可覆盖）。
-
-`compose.yml` 里的 `db` 服务用 **`extends`** 引入 `compose.db.yml` 的同名模板：
-
-```yaml
-db:
-  extends:
-    file: compose.db.yml
-    service: ${DB_SERVICE:-mysql}
-```
-
-模板文件里只有 `postgresql` / `mysql` 两份**服务定义**，不是两个服务——最终模型里 `db` 只有一个，
-`up -d` 不会把两个库都起起来。五个应用进程的 `DB_ENGINE` 由 `x-db-env` 锚点跟随同一个
-`${DB_SERVICE}` 决定（写在 `envs/common.env` 的 `DB_ENGINE` 里）；库名/账号也在 common.env，
-宿主直跑读同一份。
-
-三条硬约束（都是 `extends` 的语义，实测过）：
-
-1. **`compose.db.yml` 不能再用 `-f` 传**——一旦当 `-f` 传，两个模板会变成真实服务，两个库都会起；
-2. 顶层 `volumes:` / `secrets:` **不继承**，`compose.yml` 里必须声明两套卷（未引用的不会被创建）；
-3. `depends_on` / `links` / `volumes_from` **不继承**，模板里不要写。
+两个引擎的卷是**各一套数据卷**（`network-ops-mysqldata` ↔ `network-ops-pgdata`），换引擎等于
+换库，数据不会互通；未引用的卷不会被创建，旧卷留着以便回滚。
 
 官方 mysql 镜像**没有 `MYSQL_USER_FILE`**：用户名走 `MYSQL_USER`（不是秘密），密码走
-`envs/secrets/db_password`（root 复用同一份，不新增轮换流程）。两个后端共用
+`envs/secrets/db_password`（root 复用同一份，不新增轮换流程）。两个引擎共用
 `envs/secrets/db_user` / `db_password`。
 
 **测试库权限**：官方镜像在**首次初始化**（数据目录为空）时执行 `/docker-entrypoint-initdb.d/`
-下的脚本；`compose.db.yml` 的 mysql 模板挂入了 `entrypoint/mysql_init.sh`，按 `MYSQL_DATABASE` /
+下的脚本；compose.yml 内建的 mysql 服务挂入了 `entrypoint/mysql_init.sh`，按 `MYSQL_DATABASE` /
 `MYSQL_USER` 给应用账号授予 `test_<库名>%` 的全部权限。MySQL 的库级权限按**库名模式**存在
 `mysql.db`，不绑定库对象，所以 Django 每次测试 DROP/CREATE `test_<库名>`（xdist 再加 `_gwN`）
 都不需要重新授权。数据卷已存在（初始化脚本不会重跑）时手动执行一次：
@@ -336,7 +334,7 @@ docker compose exec -u root db sh /docker-entrypoint-initdb.d/01-grant-test-db.s
 前提是 `partial_revokes=OFF`（MySQL 8 默认），否则 `_` / `%` 会被当成字面量。
 
 `DJANGO_ENV=prod` 时脚本**直接跳过**（不授予 `CREATE/DROP test_*`），手动 exec 也一样；
-判断用白名单 `dev|container`，未设置或拼错一律跳过（宁可不授权，也不在 prod 放权）。
+判断用白名单 `dev`，未设置或拼错一律跳过（宁可不授权，也不在 prod 放权）。
 
 **不能复用 PG 的数据卷**：换后端等于换一套库（`network-ops-pgdata` ↔ `network-ops-mysqldata`），
 数据不会互通。

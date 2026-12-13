@@ -57,7 +57,7 @@ network_ops/
 ├── handbook/        # 领域手册 + design/（设计提案）+ roadmap.md
 ├── nginx/           # 反向代理（静态直出 + /api、/mcp 代理）
 ├── entrypoint/      # 容器入口脚本 + 容器化构建手册（entrypoint/README.md）
-├── envs/            # 配置分层（common / container / host / db）+ gunicorn / celery + secrets/（密钥，不入库）
+├── envs/            # 配置分层（common 唯一维护点 / db）+ gunicorn + secrets/（密钥，不入库）
 ├── dockerfile.base / dockerfile.venv / dockerfile.code / compose.yml
 └── pyproject.toml / uv.lock
 ```
@@ -80,8 +80,8 @@ uv run python manage.py runserver
 cd frontend && pnpm install && pnpm dev
 ```
 
-宿主机直跑由 `netops/settings/base.py` 自动 `load_dotenv(envs/common.env)`（非 container 再叠
-`envs/host.env`），凭据见 `envs/secrets/`；完整说明在 `envs/README.md`。
+宿主机直跑由 `netops/settings/base.py` 自动 `load_dotenv(envs/common.env)`，凭据见 `envs/secrets/`；
+完整说明在 `envs/README.md`。
 
 ### 常用运维命令
 
@@ -133,8 +133,9 @@ uv run pytest tests/mcp/                          # 工具测试：mcp.Client �
 
 ```bash
 cp .env.example .env            # 按需改宿主端口 / 镜像
-cp envs/example/*.env envs/     # 配置实例（common / container / host / db / gunicorn）
-bash envs/secrets/generate.sh   # 生成数据库凭据（默认沿用旧值）
+cp envs/example/*.env envs/     # 配置实例（common / db / gunicorn）
+bash envs/secrets/generate.sh   # 生成数据库凭据与 django_secret_key（db 凭据默认沿用旧值）
+./scripts/switch-env.sh prod    # 生产切 prod 档（dev 保持 dev）；--check 自检必填项
 mkdir -p data                   # data 是唯一的 bind 挂载点
 docker compose up -d --build    # 构建顺序见 entrypoint/README.md
 docker compose up -d code-init  # 换代码镜像后必须重跑（app 挂的是 code 卷）

@@ -1,6 +1,6 @@
 """settings 包入口：base 打底 → 按 DJANGO_ENV 白名单选环境文件。
 
-DJANGO_ENV 只有 dev / container / prod，未知值拒绝启动；覆盖顺序与守卫矩阵见 handbook/settings.md。
+DJANGO_ENV 只有 dev / prod，未知值拒绝启动；覆盖顺序与守卫矩阵见 handbook/settings.md。
 这里还把 BASE_DIR 与 apps/ 插进 sys.path，让 llmtools 与各域以顶层包出现。
 """
 
@@ -17,12 +17,10 @@ from .base import _env_list, _env_or_file  # noqa: F401
 _ENV = os.environ.get("DJANGO_ENV", "dev")
 if _ENV == "dev":
     from .dev import *
-elif _ENV == "container":
-    from .container import *
 elif _ENV == "prod":
     from .prod import *
 else:
-    raise ImproperlyConfigured(f"未知 DJANGO_ENV={_ENV!r}，可选 dev / container / prod")
+    raise ImproperlyConfigured(f"未知 DJANGO_ENV={_ENV!r}，可选 dev / prod")
 
 APPS_DIR = BASE_DIR / "apps"
 # 显式补根目录，避免出口层可用性依赖 CWD（gunicorn --chdir、从别处跑 pytest）。

@@ -4,16 +4,16 @@
 
 set -eu
 
-# 环境类型：初始化阶段由 env_file 注入；手动 exec 不继承容器环境，回退读 PID 1 的 environ。
-# 只允许 dev / container，其余（prod、未设置、拼错）一律跳过——宁可不授权，也不在 prod 放权。
+# 环境类型：初始化阶段由 compose environment 注入；手动 exec 不继承容器环境，回退读 PID 1 的 environ。
+# 只允许 dev，其余（prod、未设置、拼错）一律跳过——宁可不授权，也不在 prod 放权。
 env_kind="${DJANGO_ENV:-}"
 if [ -z "$env_kind" ] && [ -r /proc/1/environ ]; then
     env_kind=$(tr '\0' '\n' < /proc/1/environ 2>/dev/null | sed -n 's/^DJANGO_ENV=//p' | tail -n 1)
 fi
 case "$env_kind" in
-    dev|container) ;;
+    dev) ;;
     *)
-        echo "DJANGO_ENV=${env_kind:-<unset>} 不是 dev/container，跳过测试库授权" >&2
+        echo "DJANGO_ENV=${env_kind:-<unset>} 不是 dev，跳过测试库授权" >&2
         exit 0
         ;;
 esac

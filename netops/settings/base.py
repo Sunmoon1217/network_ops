@@ -15,14 +15,16 @@ from .defaults import ENV_DEFAULTS
 BASE_DIR = Path(__file__).parent.parent.parent.resolve()
 ENVS_DIR = BASE_DIR / "envs"
 
-# env 文件分层与 override=False / NETOPS_SKIP_DOTENV 的语义见 envs/README.md 与 handbook/settings.md。
+# env 文件两份：common.env（现场值 + 本机部署拓扑）、db.env（库名 / 账号 / 凭据路径，自包含）；
+# 宿主 load_dotenv 与容器 env_file 共读，语义见 envs/README.md 与 handbook/settings.md。
 if os.environ.get("NETOPS_SKIP_DOTENV") != "1":
     load_dotenv(ENVS_DIR / "common.env")
-    if os.environ.get("DJANGO_ENV", "dev") != "container":
-        load_dotenv(ENVS_DIR / "host.env")
+    load_dotenv(ENVS_DIR / "db.env")
 
-# pymysql 是 mysql 可选项（pyproject 的 mysql extra），默认 PG 引擎用不到，按 DB_ENGINE 按需导入
-if os.environ.get("DB_ENGINE", "postgresql").strip().lower() == "mysql":
+# pymysql 是 mysql 可选项（pyproject 的 mysql extra），默认引擎就是 mysql（见下方 DB_ENGINE），
+# 按 DB_ENGINE 按需导入；默认值必须与 DB_ENGINE 一致，否则全新 clone（无 envs 实例）会跳过
+# 安装却在选择引擎时撞 MySQLdb 缺失。
+if os.environ.get("DB_ENGINE", "mysql").strip().lower() == "mysql":
     import pymysql
 
     pymysql.install_as_MySQLdb()
@@ -48,8 +50,11 @@ def _env_list(name: str, default: str = "") -> list[str]:
 def _env_or_file(name: str, default: str = "") -> str:
     """读配置值：`<NAME>_FILE` 文件 > 同名环境变量 > default。
 
-    文件存在但读不出来时抛 ImproperlyConfigured（不静默回退）；内容 strip()。
-    相对路径按 BASE_DIR 解析，容器里是 /run/secrets/*。详见 handbook/settings.md「凭据链」。
+    `*_FILE` 指到 /run/secrets/* 时做双位置解析：envs/secrets/<同名> 存在则**优先**
+    （宿主直跑），否则用原路径（容器 secrets）；两处都读不到抛 ImproperlyConfigured
+    （不静默回退默认值）。其余路径（含相对路径，按 BASE_DIR 解析）原样读。
+    内容 strip()，与 postgres 官方 entrypoint 的 $(cat file) 行为一致。
+    详见 handbook/settings.md「凭据链」。
     """
     from django.core.exceptions import ImproperlyConfigured
 
@@ -58,15 +63,22 @@ def _env_or_file(name: str, default: str = "") -> str:
         file = Path(path)
         if not file.is_absolute():
             file = BASE_DIR / file
+        searched = None
+        if str(file) == f"/run/secrets/{file.name}":
+            host_file = ENVS_DIR / "secrets" / file.name
+            searched = f"/run/secrets/{file.name} 或 {host_file}"
+            if host_file.is_file():
+                file = host_file
         try:
             return file.read_text(encoding="utf-8").strip()
         except OSError as exc:
-            raise ImproperlyConfigured(f"{name}_FILE={path} 读取失败：{exc}") from exc
+            hint = f"（宿主应存在 envs/secrets/{file.name}，或 bash envs/secrets/generate.sh 生成）" if searched else ""
+            raise ImproperlyConfigured(f"{name}_FILE={path} 读取失败{hint}：{exc}") from exc
     return os.environ.get(name, default)
 
 
-# 密钥：未设置时沿用开发期密钥；生产必须注入（prod.py 查原始值）。
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or "django-insecure-bua49zfleexo##5iy2q^dm@880a5kdvh5q6%1zss&p#xe1y13$"
+# 密钥走统一凭据链（DJANGO_SECRET_KEY_FILE > 同名环境变量 > 开发兜底）；生产必须给出前两者之一（prod.py 查原始值）。
+SECRET_KEY = _env_or_file("DJANGO_SECRET_KEY", "django-insecure-bua49zfleexo##5iy2q^dm@880a5kdvh5q6%1zss&p#xe1y13$")
 
 # 默认开；prod.py 硬覆盖为 False。
 DEBUG = _env_bool("DJANGO_DEBUG", True)
