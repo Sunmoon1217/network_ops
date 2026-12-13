@@ -22,15 +22,15 @@ client ──▶ nginx ───────┤
 产物的源头是**宿主机**，流程是「宿主机构建 → COPY 进 code 镜像 → `code-init` 铺进命名卷 → nginx」：
 
 1. 宿主机上执行 `cd frontend && pnpm build` 与 `uv run python manage.py collectstatic --noinput`；
-2. `dockerfile.code` 把 `frontend/dist` 与 `www` **COPY 进 code 镜像**
+2. `docker/dockerfile.code` 把 `frontend/dist` 与 `www` **COPY 进 code 镜像**
    （`.dockerignore` 特意放开了这两个目录），落点是 `/opt/netops/http`（`dist`）与
    `/opt/netops/http/static`（`www`）；
-3. `code-init` 一次性容器（`entrypoint/code_init.sh`）把它们复制**另一份**到命名卷
+3. `code-init` 一次性容器（`docker/entrypoint/code_init.sh`）把它们复制**另一份**到命名卷
    `network-ops-static`（**一个**卷，按 URL 前缀布局）；
 4. nginx 只读挂载这**一个**卷。
 
 镜像里因此**没有任何 node/npm/pnpm**，构建也只需秒级。代价是构建前必须先在宿主机
-把成品构建出来——`dockerfile.code` 里有断言，`frontend/dist` 缺 `index.html` / `dashboard.html`
+把成品构建出来——`docker/dockerfile.code` 里有断言，`frontend/dist` 缺 `index.html` / `dashboard.html`
 （Vite 双入口）或 `www` 为空都会直接构建失败。
 
 ### 为什么必须用卷
@@ -44,7 +44,7 @@ nginx 是独立容器，**读不到 app 容器镜像里的文件**。Docker 里�
 
 而卷挂在有内容的目录上会**遮住镜像里的同名目录**，Docker 又只在卷首次创建时用镜像内容播种一次——重建镜像后旧卷不会更新，表现就是「镜像里产物是新的，页面还是旧的」。
 
-所以卷的内容**不依赖镜像播种**：`code-init` 每次起容器都先把卷清空再铺（`entrypoint/code_init.sh`），内容唯一来源就是这份复制，不存在「播种过一次就不更新」的歧义。复制是**权威**的（先清空再铺），所以上一版带 hash 的遗留资源也不会堆在卷里。
+所以卷的内容**不依赖镜像播种**：`code-init` 每次起容器都先把卷清空再铺（`docker/entrypoint/code_init.sh`），内容唯一来源就是这份复制，不存在「播种过一次就不更新」的歧义。复制是**权威**的（先清空再铺），所以上一版带 hash 的遗留资源也不会堆在卷里。
 
 卷内的目录布局**按 URL 前缀设计**，这样 nginx 一个 `root` 就能覆盖全部静态请求：
 
@@ -104,7 +104,7 @@ nginx 只加载 `/etc/nginx/conf.d/*.conf`，故 `.disabled` 后缀的文件不�
 静态 → `network-ops-static` 的 `/static`（`dist` → 卷根，`static/` → 卷内 `static/`），
 之后 app / worker / consumer 以 `/app:ro`、nginx 以 `/usr/share/nginx/html:ro` 使用。
 
-`network-ops-static` 属于**可丢弃数据**：删掉卷后 `docker compose up -d code-init` 会从镜像重新铺出来（宿主机 `./data` 那份则必须保留）。
+`network-ops-static` 属于**可丢弃数据**：删掉卷后 `docker compose -f docker/compose.yml up -d code-init` 会从镜像重新铺出来（宿主机 `./data` 那份则必须保留）。
 
 ## 使用方法
 
@@ -114,16 +114,16 @@ cd frontend && pnpm build && cd ..
 uv run python manage.py collectstatic --noinput
 
 # 首次构建镜像并启动全套（db / redis / app / worker / nginx）
-docker compose up -d --build
+docker compose -f docker/compose.yml up -d --build
 
 # 数据库迁移不用手跑：app 容器启动时只在「有未应用的迁移」时才执行
 # （manage.py migrate_if_needed，多副本由数据库自带的命名锁串行化）。
 # 想人工放行就设 MIGRATE_ON_START=0 再执行：
-docker compose run --rm app python manage.py migrate
+docker compose -f docker/compose.yml run --rm app python manage.py migrate
 
 # 管理员不用手建：app 启动时若「一个超级用户都没有」会创建 admin，随机初始密码打印在
-# 启动日志里（docker compose logs app | grep 初始密码）。也可以手工执行：
-docker compose run --rm app python manage.py createsuperuser
+# 启动日志里（docker compose -f docker/compose.yml logs app | grep 初始密码）。也可以手工执行：
+docker compose -f docker/compose.yml run --rm app python manage.py createsuperuser
 ```
 
 访问 <http://localhost>（端口可用 `NGINX_PORT` 覆盖），根路径会 302 到独立大屏；
@@ -186,8 +186,8 @@ entrypoint 在启动 nginx 之前执行（`docker logs nginx` 里能看到 `Laun
   原样留在配置里，而 `nginx -t` 竟然仍然通过**（实测过），故障要等真正转发时才暴露；它还要求
   输出目录已存在且可写，否则静默跳过（所以还得再挂个 `tmpfs`）。相比之下这个脚本失败即响。
 
-> 验证：`docker compose exec nginx cat /etc/nginx/netops/resolver.conf`，应与容器
-> `/etc/resolv.conf` 里的 `nameserver` 一致；`docker compose exec nginx nginx -T | grep resolver`
+> 验证：`docker compose -f docker/compose.yml exec nginx cat /etc/nginx/netops/resolver.conf`，应与容器
+> `/etc/resolv.conf` 里的 `nameserver` 一致；`docker compose -f docker/compose.yml exec nginx nginx -T | grep resolver`
 > 确认已生效。注意 `/etc/nginx/netops/` 是容器内目录（每次启动重新生成），不需要持久化。
 
 > 若要让 nginx 指向**宿主机**上直接跑的 Django（不用 app 容器）：把 `$netops_upstream` 改成 `host.docker.internal:8000`，并给 nginx 服务加回
@@ -245,7 +245,7 @@ bash nginx/gen-self-signed-cert.sh
 mv nginx/conf.d/netops-ssl.conf.disabled nginx/conf.d/netops-ssl.conf
 
 # 3. 重载
-docker compose restart nginx
+docker compose -f docker/compose.yml restart nginx
 ```
 
 访问 <https://localhost>（端口可用 `NGINX_SSL_PORT` 覆盖）。
@@ -284,27 +284,27 @@ Vite 构建产物的文件名带内容 hash（如 `accounts-CLRZcrUY.js`），�
 | `NGINX_SSL_PORT` | `443` | HTTPS 映射端口 |
 
 app 容器的 gunicorn 可调参数走 `GUNICORN_*` 环境变量（`envs/gunicorn.env` 由 compose 的
-`env_file` 注入 app 容器 → `entrypoint/app.sh` 的 shell 插值，见文末「说明」），
+`env_file` 注入 app 容器 → `docker/entrypoint/app.sh` 的 shell 插值，见文末「说明」），
 不在这里读。
 
 ## 常用运维命令
 
 ```bash
 # 校验配置语法（改完配置先跑）
-docker compose exec nginx nginx -t
+docker compose -f docker/compose.yml exec nginx nginx -t
 
 # 重载配置（不中断连接）
-docker compose exec nginx nginx -s reload
+docker compose -f docker/compose.yml exec nginx nginx -s reload
 
 # 查看日志
-docker compose logs -f nginx
+docker compose -f docker/compose.yml logs -f nginx
 
 # 查看访问日志
-docker compose exec nginx tail -f /var/log/nginx/netops.access.log
+docker compose -f docker/compose.yml exec nginx tail -f /var/log/nginx/netops.access.log
 
 # 确认静态产物已经同步进卷
-docker compose exec nginx ls /usr/share/nginx/html
-docker compose exec nginx ls /usr/share/nginx/html/static | head
+docker compose -f docker/compose.yml exec nginx ls /usr/share/nginx/html
+docker compose -f docker/compose.yml exec nginx ls /usr/share/nginx/html/static | head
 ```
 
 ## 发版流程
@@ -315,10 +315,10 @@ cd frontend && pnpm build && cd ..
 uv run python manage.py collectstatic --noinput
 
 # 2. 重建 app/worker/nginx（镜像里换成新成品，容器启动时同步进卷）
-docker compose up -d --build app worker nginx
+docker compose -f docker/compose.yml up -d --build app worker nginx
 
 # 有数据库变更时（app 容器下一次启动会自己按需迁移，这条只是不想等重启时的做法）
-docker compose run --rm app python manage.py migrate
+docker compose -f docker/compose.yml run --rm app python manage.py migrate
 ```
 
 app 容器启动时会把新产物同步进那个静态卷，nginx 无需重启即可读到
@@ -329,19 +329,19 @@ app 容器启动时会把新产物同步进那个静态卷，nginx 无需重启�
 - **上传大小**：`100m`，用于设备 Excel 导入。
 - **超时**：`proxy_read_timeout 300s`，因路径追踪、配置解析等操作较慢。
 - **关闭缓冲**：`/api/` 关闭 `proxy_buffering`，便于流式响应。
-- **gunicorn 调参**：常用参数（`GUNICORN_WORKERS` / `GUNICORN_TIMEOUT` / `GUNICORN_KEEP_ALIVE` / `GUNICORN_MAX_REQUESTS` / `GUNICORN_LOG_LEVEL` …）在 `envs/gunicorn.env` 里设，compose 的 app 服务把 `envs/gunicorn.env`（连同 `envs/common.env` 与 `envs/container.env`）经 `env_file` 注入容器（同名时 `environment:` 优先），`entrypoint/app.sh` 再用 shell 插值（`${GUNICORN_WORKERS:-1}` 等，默认值就写在那一份）拼出整条 gunicorn 命令，改完 `docker compose up -d app` 生效（不必重建镜像，compose 里也没有 command 要改）。一次性临时调参仍可覆盖：`docker compose run --rm app --workers 4`（追加在默认命令之后，gunicorn 对同名选项是后者胜）；传整条命令则原样执行。**`--bind` 没有环境变量、也不在这里覆盖**：它与本目录 `conf.d` 里的 upstream（现在是 `app:8000`）耦合，改端口必须同步改 nginx 配置；而且 gunicorn 的 `--bind` 是 append 语义，追加一个只会多一个监听、覆盖不掉。要换地址就整条命令替换。
-- **同一个镜像的多种用法**：每个服务走各自入口脚本（`entrypoint/{app,worker,consumer,beat}.sh`），静态产物只由 `code-init` 铺一次，worker / consumer / beat 都不挂 `network-ops-static`；`docker compose run --rm app python manage.py migrate` 是一次性容器（`app.sh` 按参数决定跑默认命令还是整条命令）。
+- **gunicorn 调参**：常用参数（`GUNICORN_WORKERS` / `GUNICORN_TIMEOUT` / `GUNICORN_KEEP_ALIVE` / `GUNICORN_MAX_REQUESTS` / `GUNICORN_LOG_LEVEL` …）在 `envs/gunicorn.env` 里设，compose 的 app 服务把 `envs/gunicorn.env`（连同 `envs/common.env` 与 `envs/container.env`）经 `env_file` 注入容器（同名时 `environment:` 优先），`docker/entrypoint/app.sh` 再用 shell 插值（`${GUNICORN_WORKERS:-1}` 等，默认值就写在那一份）拼出整条 gunicorn 命令，改完 `docker compose -f docker/compose.yml up -d app` 生效（不必重建镜像，compose 里也没有 command 要改）。一次性临时调参仍可覆盖：`docker compose -f docker/compose.yml run --rm app --workers 4`（追加在默认命令之后，gunicorn 对同名选项是后者胜）；传整条命令则原样执行。**`--bind` 没有环境变量、也不在这里覆盖**：它与本目录 `conf.d` 里的 upstream（现在是 `app:8000`）耦合，改端口必须同步改 nginx 配置；而且 gunicorn 的 `--bind` 是 append 语义，追加一个只会多一个监听、覆盖不掉。要换地址就整条命令替换。
+- **同一个镜像的多种用法**：每个服务走各自入口脚本（`docker/entrypoint/{app,worker,consumer,beat}.sh`），静态产物只由 `code-init` 铺一次，worker / consumer / beat 都不挂 `network-ops-static`；`docker compose -f docker/compose.yml run --rm app python manage.py migrate` 是一次性容器（`app.sh` 按参数决定跑默认命令还是整条命令）。
 
 ## 排查
 
 | 现象 | 原因与处理 |
 |------|-----------|
-| 首页 404 / 空白 | 静态卷为空：`docker compose up -d --build app` 重建并同步；或看 app 日志里 entrypoint 是否报错 |
+| 首页 404 / 空白 | 静态卷为空：`docker compose -f docker/compose.yml up -d --build app` 重建并同步；或看 app 日志里 entrypoint 是否报错 |
 | admin 后台无样式 | 卷里 `static/` 没拿到产物，同上 |
-| 页面还是旧版本 | 两步都要做：宿主机 `pnpm build` 重新构建成品，再 `docker compose up -d --build app`（产物是 COPY 进镜像的，少了前一步镜像里就是旧文件） |
-| `502 Bad Gateway` | app 容器没起来或未通过健康检查：`docker compose ps`、`docker compose logs app` |
+| 页面还是旧版本 | 两步都要做：宿主机 `pnpm build` 重新构建成品，再 `docker compose -f docker/compose.yml up -d --build app`（产物是 COPY 进镜像的，少了前一步镜像里就是旧文件） |
+| `502 Bad Gateway` | app 容器没起来或未通过健康检查：`docker compose -f docker/compose.yml ps`、`docker compose -f docker/compose.yml logs app` |
 | 后台登录 403 `Origin checking failed - http://localhost:8000 ...` | nginx 把端口丢了（用了 `$host`）：Host 必须是 `$http_host`，见上文「Host 必须透传端口」 |
 | 重建 app 后一直 502 | 说明 upstream 被写回了 `upstream` 块（启动时只解析一次）；本配置用变量形式可避免，检查是否被改回 |
 | 接口返回 html 而非 JSON | 请求被 SPA 兜底，检查 location 匹配顺序 |
-| 修改配置未生效 | 执行 `docker compose exec nginx nginx -s reload` |
+| 修改配置未生效 | 执行 `docker compose -f docker/compose.yml exec nginx nginx -s reload` |
 | HTTPS 启动失败 | 证书缺失，运行 `bash nginx/gen-self-signed-cert.sh` |

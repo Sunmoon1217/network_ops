@@ -1,6 +1,6 @@
 #!/bin/bash
 # 服务器直接部署（宿主直跑）：五个进程与 compose 的 app / worker / worker-fast / consumer / beat 一一对应，
-# 启动命令与 entrypoint/*.sh 保持一致。用法见下方 case，进程语义与旋钮见 handbook/deploy.md。
+# 启动命令与 docker/entrypoint/*.sh 保持一致。用法见下方 case，进程语义与旋钮见 handbook/deploy.md。
 # 不导出业务 env：settings/base.py 自己 load_dotenv（进程环境永远优先）。
 
 set -euo pipefail
@@ -173,7 +173,7 @@ status_service() {
 
 # 命令封装：与容器入口一一对应，用 exec 顶替子 shell（见 start_service）。
 cmd_app() {
-    # 命令与 entrypoint/app.sh 一致：硬要求（worker-class / bind）写死，旋钮取 envs/gunicorn.env
+    # 命令与 docker/entrypoint/app.sh 一致：硬要求（worker-class / bind）写死，旋钮取 envs/gunicorn.env
     exec uv run gunicorn netops.asgi:application \
         --worker-class uvicorn_worker.UvicornWorker \
         --bind "$GUNICORN_BIND" \
@@ -187,7 +187,7 @@ cmd_app() {
 }
 
 cmd_worker() {
-    # 命令与 entrypoint/worker.sh 一致：队列由 CELERY_QUEUES 决定（默认主队列+access_flow），
+    # 命令与 docker/entrypoint/worker.sh 一致：队列由 CELERY_QUEUES 决定（默认主队列+access_flow），
     # 并发默认 2，子进程按任务数轮换；-n 节点名与 worker-fast 区分（同机双进程默认同名）
     exec uv run celery -A netops worker \
         -n "${CELERY_NODENAME:-worker@%h}" \
@@ -209,12 +209,12 @@ cmd_worker_fast() {
 }
 
 cmd_consumer() {
-    # 命令与 entrypoint/consumer.sh 一致：单写者，只跑一个实例
+    # 命令与 docker/entrypoint/consumer.sh 一致：单写者，只跑一个实例
     exec uv run python manage.py access_flow_consumer
 }
 
 cmd_beat() {
-    # 与 entrypoint/beat.sh 一致：先播种调度、刷链路缓存、补投一次采集，再自检调度表并起 DatabaseScheduler。
+    # 与 docker/entrypoint/beat.sh 一致：先播种调度、刷链路缓存、补投一次采集，再自检调度表并起 DatabaseScheduler。
     uv run python manage.py seed_periodic_tasks || echo "警告：调度播种失败，beat 继续启动（沿用 DB 现有条目）" >&2
     uv run python manage.py refresh_link_cache || echo "警告：启动时链路缓存刷新失败，beat 继续启动" >&2
     uv run python manage.py collect_dashboard || echo "警告：启动时大屏采集投递失败，beat 继续启动" >&2

@@ -41,7 +41,7 @@ db 凭据默认沿用 `.env` 的值，是为了让**已有部署**平滑迁移�
 
 - 权限：脚本用 `umask 077` + `chmod 600`，文件默认只有当前用户可读写。
 - 容器侧指向这三个文件的 `*_FILE` 路径：db 凭据在 `envs/db.env`（`/run/secrets/*`）；
-  `DJANGO_SECRET_KEY_FILE` 在 `compose.yml` 的 `x-app-base.environment`（`environment`
+  `DJANGO_SECRET_KEY_FILE` 在 `docker/compose.yml` 的 `x-app-base.environment`（`environment`
   优先于 `env_file`，盖掉 `common.env` 里可能的宿主相对路径）。宿主 app / 混合部署在
   `envs/common.env` 的凭据链段写**相对路径**——见 `envs/README.md`。
 - 路径可改：compose 里 `secrets.*.file` 用的是 `${DB_USER_SECRET_FILE:-./envs/secrets/db_user}`

@@ -72,6 +72,6 @@ def test_nginx_routes_dashboard_entry_separately():
 @pytest.mark.parametrize("dockerfile_name", ["dockerfile", "dockerfile.code"])
 def test_image_build_rejects_dist_without_dashboard_entry(dockerfile_name):
     """镜像构建要校验两个入口都在：只 COPY 了 index.html 的旧 dist 会让大屏 404。"""
-    text = (settings.BASE_DIR / dockerfile_name).read_text(encoding="utf-8")
+    text = (settings.BASE_DIR / "docker" / dockerfile_name).read_text(encoding="utf-8")
 
     assert re.search(r"\[ ! -f \S*/dashboard\.html \]", text)

@@ -414,7 +414,7 @@ LtmProfile / LtmIRule / LtmPersist 走「Saver 调用序列化器」路径（`Ba
 （configs / assets / analysis / core），**所以它不在任何 app 里**：挂在 ingest 时是
 `ingest → analysis` 的反向依赖，只能靠「运维工具例外」豁免；挪到 `scripts/` 后脱离依赖矩阵，
 豁免自然取消。代价是调用方式从 `manage.py` 变成脚本（容器里同理：
-`docker compose exec app python scripts/purge_configs.py ...`）。
+`docker compose -f docker/compose.yml exec app python scripts/purge_configs.py ...`）。
 
 **ARP/MAC 也会被清**（2026-11-16 行为变化）：`ArpMac` 已改为继承 `ConfigBase` 并随家族迁入
 configs，因此进入枚举集合。ARP/MAC 是可再生的设备运行数据，被清可接受；契约测试

@@ -50,12 +50,14 @@ envs/
 README.md
 AGENTS.md
 
-# 容器编排与容器文件自身（COPY . . 时不需要）
-compose.yml
-docker-compose.yml
+# 容器编排文件自身（COPY . . 时不需要；docker/entrypoint/ 是构建输入，必须留在上下文里）
+docker/compose.yml
+docker/compose.db.yml
+docker/.env
+docker/.example.env
+docker/dockerfile
+docker/dockerfile.*
 docker-compose.override.yml
-dockerfile*
-Dockerfile*
 .dockerignore
 
 # 跨会话知识库（软链指向 ~/.dsh/skills，与镜像无关）

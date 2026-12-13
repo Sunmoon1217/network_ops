@@ -18,7 +18,7 @@ Excel 导入 / 人工维护）与信息查询（跨类型检索 / 关系 / 详�
   `ingest/collectors/` 接 Zabbix / Autotask 给总览大屏供数；大屏供数域（模型 / 写库 /
   免认证读接口）与巡检域都在 `ingest`。
 - 前端：Vite **双入口**（`index.html` 主站 / `dashboard.html` 大屏），构建产物可由 Django 直接托管（开发调试）。
-- 生产：`docker compose` 起 db / redis / code-init（一次性把代码与静态成品铺进命名卷）/ app / worker /
+- 生产：`docker compose -f docker/compose.yml` 起 db / redis / code-init（一次性把代码与静态成品铺进命名卷）/ app / worker /
   worker-fast / consumer / beat / nginx；nginx 统一入口（静态直出，`/api`、`/mcp` 反代 app）。
   宿主直跑 `scripts/deploy-host.sh`，与容器共用 `envs/*.env`。
 
@@ -46,7 +46,7 @@ network_ops/
 ├── llmtools/        # MCP 工具子系统（根目录包、非 app）：server / registry / query / entities / tools / domains
 ├── frontend/        # Vue 3 + TS + Vite 双入口；src/{shared,netops,dashboard} 三层，dist/ 由 nginx 直出
 ├── nginx/           # 反向代理（静态直出 + API/MCP 代理 + 启动时 resolver 推导）
-├── entrypoint/      # 容器入口脚本（code_init / app / worker / consumer / beat）+ README（容器化构建手册）
+├── docker/          # 容器编排与镜像：compose.yml（+ compose.db.yml PG 覆盖）/ dockerfile{,.base,.venv,.code} / entrypoint/（容器入口脚本 + 容器化构建手册）/ .env 插值文件
 ├── envs/            # common.env 唯一维护点（现场值 + 本机部署拓扑 + DJANGO_ENV）+ db.env/gunicorn.env + secrets/（凭据，不入库）
 ├── conf/            # 链路种子 links.json 的可选位置（不入库，缺失时 migrate_links_to_db 跳过）；运行时只读挂 /etc/netops/conf
 ├── handbook/        # 设计说明（索引 handbook/README.md）；不入镜像
@@ -54,8 +54,6 @@ network_ops/
 ├── tests/           # 按应用分目录，pytest testpaths 指向此处
 ├── typings/         # 第三方库存根（zabbix_utils 等；pyrefly 的 site-packages-path）
 ├── data/            # 运行期数据（不入库）：config_repo、configs（Excel 源）、run/logs
-├── dockerfile*      # .base（系统依赖）/ .venv（uv sync）/ .code（源码+静态成品）/ 传统 dockerfile（备选）
-├── compose.yml      # db(MySQL 默认内建；PG 用 -f compose.db.yml 覆盖) / redis / code-init / app / worker / worker-fast / consumer / beat / nginx
 └── pyproject.toml   # 依赖、pytest、ruff、pyrefly 配置
 ```
 
@@ -115,7 +113,7 @@ cd frontend && pnpm install
 ```
 
 数据库 **PostgreSQL**，配置走环境变量（全表见 [`handbook/settings.md`](handbook/settings.md)）。
-配置三处：根 `.env` 只给 compose 插值；`envs/*.env` 是容器与宿主**共用的一套**
+配置三处：`docker/.env` 只给 compose 插值；`envs/*.env` 是容器与宿主**共用的一套**
 （`common.env` 唯一维护点：现场值 + 本机部署拓扑 + `DJANGO_ENV` 档位；`db.env` 自包含数据库层——
 库名 / 账号 / `/run/secrets/*` 凭据路径，db 服务只加载它；
 `gunicorn` 旋钮单独一份，celery 旋钮在 `common`）；`envs/secrets/*` 凭据只读挂载（见 `envs/README.md`）。
@@ -144,7 +142,7 @@ uv run python manage.py rebuild_access_flows --device <H> [--sync]
 pnpm dev | build | type-check
 
 # 容器（换代码镜像后必须先重跑 code-init：app 挂的是 code 卷，不是镜像里的 /app）
-docker compose up -d code-init && docker compose up -d
+docker compose -f docker/compose.yml up -d code-init && docker compose -f docker/compose.yml up -d
 
 # 质量
 uv run pytest                                 # 单进程；排查单个文件时用它
@@ -175,11 +173,12 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   （镜像认的 `POSTGRES_*` / `MYSQL_*` 同文件 `${}` 嵌套；db 服务只加载它，Django 进程
   由 base 补读）；`_env_or_file` 对 `/run/secrets/*` 做**双位置解析**（`envs/secrets/<同名>`
   优先——宿主直跑，否则原路径——容器 secrets），宿主与容器共用同一份 `envs/secrets/*`。
-  **compose 侧不由环境变量选择**：MySQL 定义内建在 `compose.yml`（默认，裸 `docker compose up -d`）；
-  PostgreSQL 用 `docker compose -f compose.yml -f compose.db.yml up -d`——覆盖文件里
+  **compose 侧不由环境变量选择**：MySQL 定义内建在 `docker/compose.yml`（默认，裸
+  `docker compose -f docker/compose.yml up -d`）；
+  PostgreSQL 用 `docker compose -f docker/compose.yml -f docker/compose.db.yml up -d`——覆盖文件里
   `db: !override` **整体替换** db 服务（compose 2.24+；逐键合并会残留 MySQL 的 volumes /
   ports / command）。Django 侧引擎只在 common.env：`DB_ENGINE` 显式后端值（MySQL 默认，
-  PG 部署人工改 postgresql），宿主与容器进程读同一份。驱动 mysqlclient 靠 `dockerfile.venv` 两阶段构建编译。跨库差异（GIN 只在 PG、MySQL 用多值
+  PG 部署人工改 postgresql），宿主与容器进程读同一份。驱动 mysqlclient 靠 `docker/dockerfile.venv` 两阶段构建编译。跨库差异（GIN 只在 PG、MySQL 用多值
   索引、`Service` 唯一键在 MySQL 用函数索引、DDL 不可回滚）见 [`handbook/deploy.md`](handbook/deploy.md)。
 - **`.env` / `envs/*.env` 里含 `$` 或 `#` 的值一律用单引号**（compose 会插值 `$`，`#` 前有空格即
   注释，双引号不保护 `$`）。技能 `docker-compose-behavior`。

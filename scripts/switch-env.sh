@@ -1,12 +1,12 @@
 #!/bin/bash
-# 切换环境档位（dev / prod）：同步改写 envs/common.env 与根 .env 的 DJANGO_ENV 行
+# 切换环境档位（dev / prod）：同步改写 envs/common.env 与 docker/.env 的 DJANGO_ENV 行
 # （宿主 load_dotenv 与 compose 插值两个来源，杜绝漂移），并做只读自检。
 # 切 prod 时校验必填配置（SECRET_KEY / ALLOWED_HOSTS / DB / Redis / 凭据文件），
 # 检查不通过不落盘。守卫矩阵见 handbook/settings.md；部署形态见 envs/README.md。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ENV_FILE="$ROOT/.env"
+ENV_FILE="$ROOT/docker/.env"
 COMMON_FILE="$ROOT/envs/common.env"
 TMP=""
 COMMON_TMP=""
@@ -27,7 +27,7 @@ die() { printf '错误: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'EOF'
 用法:
-  ./scripts/switch-env.sh dev | prod        # 同步改写 envs/common.env 与根 .env 的 DJANGO_ENV
+  ./scripts/switch-env.sh dev | prod        # 同步改写 envs/common.env 与 docker/.env 的 DJANGO_ENV
   ./scripts/switch-env.sh prod --dry-run    # 只显示两个文件的改动与校验结果，不写文件
   ./scripts/switch-env.sh --check           # 只读自检：档位、prod 必填项、旧文件残留
 
@@ -113,7 +113,7 @@ check_prod_required() {
 }
 
 rewrite_django_env() {
-    # 只替换 DJANGO_ENV= 行的值；根 .env 没有该行就补一行（compose 插值 ${DJANGO_ENV:-dev} 用）
+    # 只替换 DJANGO_ENV= 行的值；docker/.env 没有该行就补一行（compose 插值 ${DJANGO_ENV:-dev} 用）
     sed -i -E "s|^([[:space:]]*DJANGO_ENV=)[^#[:space:]]*(.*)$|\1${target}\2|" "$1"
     if ! grep -qE "^[[:space:]]*DJANGO_ENV=" "$1"; then
         printf '\n# settings 环境档位（./scripts/switch-env.sh 维护）：dev / prod\nDJANGO_ENV=%s\n' "$target" >> "$1"
@@ -151,7 +151,7 @@ main() {
         backend="$(normalize "$backend")"   # 拼错/旧值（如 container）直接拒绝并提示
 
         info "当前档位 : DJANGO_ENV=$current（common.env）"
-        [ -f "$ENV_FILE" ] && info "根 .env  : DJANGO_ENV=$(read_key "$ENV_FILE" DJANGO_ENV)（compose 插值用）"
+        [ -f "$ENV_FILE" ] && info "docker/.env: DJANGO_ENV=$(read_key "$ENV_FILE" DJANGO_ENV)（compose 插值用）"
 
         check_legacy_files
 
@@ -176,10 +176,10 @@ main() {
         return 0
     fi
 
-    [ -f "$ENV_FILE" ] || die ".env 不存在：先 cp .example.env .env 再按需修改"
+    [ -f "$ENV_FILE" ] || die "docker/.env 不存在：先 cp docker/.example.env docker/.env 再按需修改"
 
     # 候选文件：检查通过才落盘
-    TMP="$(mktemp "$ROOT/.env.tmp.XXXXXX")"
+    TMP="$(mktemp "$ROOT/docker/.env.tmp.XXXXXX")"
     COMMON_TMP="$(mktemp "$ROOT/common.env.tmp.XXXXXX")"
     cp "$ENV_FILE" "$TMP"
     cp "$COMMON_FILE" "$COMMON_TMP"
@@ -215,7 +215,7 @@ main() {
     info ""
     info "已写入 $ENV_FILE 与 $COMMON_FILE（DJANGO_ENV=$target）"
     if [ "$target" = "prod" ]; then
-        info "宿主部署：./scripts/deploy-host.sh deploy；容器部署：docker compose up -d code-init && docker compose up -d"
+        info "宿主部署：./scripts/deploy-host.sh deploy；容器部署：docker compose -f docker/compose.yml up -d code-init && docker compose -f docker/compose.yml up -d"
     fi
 }
 

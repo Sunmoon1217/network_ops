@@ -3,7 +3,7 @@
 `DJANGO_SETTINGS_MODULE` 恒为 `netops.settings`（包），环境旋钮只有 **`DJANGO_ENV`**：
 `dev`（默认，不设即此）/ `prod`，**未知值拒绝启动**（拼错如 `prd`、旧分层的 `container`
 都不静默落 dev）。宿主与容器共用同一份 `envs/common.env`（现场值 + 本机部署拓扑），
-档位切换用 `./scripts/switch-env.sh`（同步改写 common.env 与根 `.env`）。
+档位切换用 `./scripts/switch-env.sh`（同步改写 common.env 与 `docker/.env`）。
 
 ## 分层依据
 
@@ -29,8 +29,8 @@
 
 `settings/defaults.py` 集中放**确实随环境不同**的策略默认值（目前是 `MCP_ENABLED` 与
 `DJANGO_API_DOCS_REQUIRE_LOGIN`），`base.py` 按 `DJANGO_ENV` 选一套，读取顺序是
-`env > defaults.py > 代码兜底`。`compose.yml` 把 `DJANGO_ENV` 显式注入四个应用进程
-（根 `.env` 插值，`switch-env.sh` 与 common.env 同步维护），所以生产容器与宿主进程
+`env > defaults.py > 代码兜底`。`docker/compose.yml` 把 `DJANGO_ENV` 显式注入四个应用进程
+（`docker/.env` 插值，`switch-env.sh` 与 common.env 同步维护），所以生产容器与宿主进程
 一样走 `prod` 档、过同一套守卫。
 
 其余旋钮（AccessFlow 阈值、大屏周期、各 HTTP 超时等）的默认值仍写在 base，
@@ -99,11 +99,11 @@
 `DB_USER → MYSQL_USER`），不进 settings。`DB_NAME` / `DB_USER` / `DB_USER_FILE` /
 `DB_PASSWORD_FILE` **只在 db.env 定义一次**（自包含，db 服务只加载它）；`DB_ENGINE`
 **只在 common.env 定义一次**（显式后端值：MySQL 默认，PG 部署人工改 postgresql，宿主与
-容器进程读同一份）；compose 侧引擎选择不走环境变量——MySQL 内建在 `compose.yml`，
-PostgreSQL 用 `-f compose.db.yml` 覆盖，真实进程环境仍永远优先。
+容器进程读同一份）；compose 侧引擎选择不走环境变量——MySQL 内建在 `docker/compose.yml`，
+PostgreSQL 用 `-f docker/compose.db.yml` 覆盖，真实进程环境仍永远优先。
 
 MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylinux 轮子，宿主直跑要先装
-`pkg-config` 与 `libmariadb-dev`（`uv sync` 才编得出来）；镜像里由 `dockerfile.venv` 的两阶段
+`pkg-config` 与 `libmariadb-dev`（`uv sync` 才编得出来）；镜像里由 `docker/dockerfile.venv` 的两阶段
 构建解决，运行阶段只保留 `libmariadb3`。跨库差异清单见 [`deploy.md`](deploy.md) 的「MySQL 后端」。
 
 两个 `HOST` 的默认值写 `127.0.0.1` 而不是 `localhost`：Windows 上 `localhost` 优先解析成

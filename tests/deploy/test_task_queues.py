@@ -11,9 +11,9 @@ from django.conf import settings
 
 from analysis.monitor.queue import queue_names
 
-WORKER_SH = settings.BASE_DIR / "entrypoint" / "worker.sh"
+WORKER_SH = settings.BASE_DIR / "docker" / "entrypoint" / "worker.sh"
 DEPLOY_HOST_SH = settings.BASE_DIR / "scripts" / "deploy-host.sh"
-COMPOSE_YML = settings.BASE_DIR / "compose.yml"
+COMPOSE_YML = settings.BASE_DIR / "docker" / "compose.yml"
 
 FAST_ROUTES = {
     settings.INTEGRATION_PROBE_TASK,

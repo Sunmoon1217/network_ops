@@ -23,10 +23,10 @@ from django.conf import settings
 from django.test import Client
 
 NGINX_CONF_DIR = settings.BASE_DIR / "nginx" / "conf.d"
-# compose 文件已由 docker-compose.yml 改名为 compose.yml（2776e46）
-COMPOSE_FILE = settings.BASE_DIR / "compose.yml"
-# 数据库后端模板（只被 compose.yml 的 db extends，不当 -f 传）
-COMPOSE_DB_FILE = settings.BASE_DIR / "compose.db.yml"
+# compose 文件在 docker/ 子目录（曾为根目录 docker-compose.yml → docker/compose.yml，2776e46）
+COMPOSE_FILE = settings.BASE_DIR / "docker" / "compose.yml"
+# 数据库后端模板（只被 docker/compose.yml 的 db extends，不当 -f 传）
+COMPOSE_DB_FILE = settings.BASE_DIR / "docker" / "compose.db.yml"
 
 
 def _env_file(name: str) -> str:
@@ -127,12 +127,12 @@ def test_app_and_worker_share_the_django_runtime_env_file():
 
     assert "DJANGO_CSRF_TRUSTED_ORIGINS=" in common_env
     # 五个应用进程注入 common.env；db 服务自包含（库名/账号/凭据全在 db.env），不读 common.env
-    assert compose.count("- envs/common.env") == 5
-    assert compose.count("- envs/db.env") == 6
-    # PostgreSQL 覆盖文件（compose.db.yml 的 !override db）同样只读 db.env
+    assert compose.count("- ../envs/common.env") == 5
+    assert compose.count("- ../envs/db.env") == 6
+    # PostgreSQL 覆盖文件（docker/compose.db.yml 的 !override db）同样只读 db.env
     db_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
-    assert "- envs/common.env" not in db_override
-    assert "- envs/db.env" in db_override
+    assert "- ../envs/common.env" not in db_override
+    assert "- ../envs/db.env" in db_override
 
 
 def test_each_service_only_gets_its_own_env_file():
@@ -143,41 +143,41 @@ def test_each_service_only_gets_its_own_env_file():
     assert _env_file("common.env").count("CELERY_LOGLEVEL=") == 1
     # celery.env 已并入 common.env：模板删除、compose 也不再引用（本地残留实例会被忽略）
     assert not (settings.BASE_DIR / "envs" / "example" / "celery.env").exists()
-    assert "- envs/celery.env" not in compose
+    assert "- ../envs/celery.env" not in compose
 
     app_block = compose.split("  worker:")[0]
     # worker 块切到下一个服务为止：后面还有 consumer（访问流单写者消费者），
     # 跨着切会让「串味」断言被别的服务满足（假绿）
     worker_block = compose.split("  worker:")[1].split("  consumer:")[0]
-    assert "- envs/gunicorn.env" in app_block
-    assert "- envs/gunicorn.env" not in worker_block
+    assert "- ../envs/gunicorn.env" in app_block
+    assert "- ../envs/gunicorn.env" not in worker_block
     # 两个服务共用 common.env（Django 运行时 + 本机部署拓扑，env 合并后的唯一分层）
-    assert "- envs/common.env" in app_block
-    assert "- envs/common.env" in worker_block
+    assert "- ../envs/common.env" in app_block
+    assert "- ../envs/common.env" in worker_block
     # 旧分层文件已并入 common.env：compose 不再引用
-    assert "- envs/container.env" not in compose
-    assert "- envs/host.env" not in compose
+    assert "- ../envs/container.env" not in compose
+    assert "- ../envs/host.env" not in compose
     # 四个应用进程都加载 db.env（数据库连接只在那一份里维护）
-    assert "- envs/db.env" in app_block
-    assert "- envs/db.env" in worker_block
-    # db（mysql 内建在 compose.yml）与 PostgreSQL 覆盖都不吃 gunicorn 旋钮
+    assert "- ../envs/db.env" in app_block
+    assert "- ../envs/db.env" in worker_block
+    # db（mysql 内建在 docker/compose.yml）与 PostgreSQL 覆盖都不吃 gunicorn 旋钮
     mysql_db_block = compose.split("  db:")[1].split("  redis:")[0]
     pg_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
-    for block, name in ((mysql_db_block, "compose.yml 的 db"), (pg_override, "compose.db.yml 的 db")):
-        assert "- envs/db.env" in block, name
+    for block, name in ((mysql_db_block, "docker/compose.yml 的 db"), (pg_override, "docker/compose.db.yml 的 db")):
+        assert "- ../envs/db.env" in block, name
         # db 自包含：库名/账号/凭据都在 db.env，不读 common.env
-        assert "- envs/common.env" not in block, name
-        assert "- envs/gunicorn.env" not in block, name
+        assert "- ../envs/common.env" not in block, name
+        assert "- ../envs/gunicorn.env" not in block, name
 
 
 def test_db_vars_live_once_in_db_env():
     """库名 / 账号 / 凭据路径收敛在 db.env（自包含：db 服务只加载它），common.env 不再重复；
     `DB_ENGINE` 是 common.env 的显式后端值（MySQL 默认，PG 部署人工改为 postgresql
-    配合 -f compose.db.yml）——镜像认的名字在 db.env 同文件内 ${} 嵌套。"""
+    配合 -f docker/compose.db.yml）——镜像认的名字在 db.env 同文件内 ${} 嵌套。"""
     common = _env_file("common.env")
     for key in ("DB_NAME", "DB_USER", "POSTGRES_DB", "MYSQL_DATABASE", "MYSQL_USER"):
         assert not re.search(rf"^{key}=", common, re.M), f"{key} 不进 common.env（DB 变量收敛在 db.env）"
-    assert re.search(r"^DB_ENGINE=(postgresql|mysql)$", common, re.M), "DB_ENGINE 必须是显式后端值（PG 部署人工改 postgresql，配合 -f compose.db.yml）"
+    assert re.search(r"^DB_ENGINE=(postgresql|mysql)$", common, re.M), "DB_ENGINE 必须是显式后端值（PG 部署人工改 postgresql，配合 -f docker/compose.db.yml）"
 
     db_env = _env_file("db.env")
     for line in db_env.splitlines():
@@ -218,10 +218,10 @@ def test_db_credentials_come_from_secrets_not_plaintext_env():
     assert not re.search(r"^DJANGO_SECRET_KEY=", template_common, re.M), "模板不给明文密钥，用 DJANGO_SECRET_KEY_FILE"
 
     # compose 只声明数据库 secret，挂给全部需要数据库的服务（新增服务时跟着加）；
-    # db 本身由 extends 引入，凭据在 compose.db.yml 的模板里显式列出（锚点不能跨文件）
-    assert "file: ${DB_USER_SECRET_FILE:-./envs/secrets/db_user}" in compose
-    assert "file: ${DB_PASSWORD_SECRET_FILE:-./envs/secrets/db_password}" in compose
-    assert "file: ${DJANGO_SECRET_KEY_SECRET_FILE:-./envs/secrets/django_secret_key}" in compose
+    # db 本身由 extends 引入，凭据在 docker/compose.db.yml 的模板里显式列出（锚点不能跨文件）
+    assert "file: ${DB_USER_SECRET_FILE:-../envs/secrets/db_user}" in compose
+    assert "file: ${DB_PASSWORD_SECRET_FILE:-../envs/secrets/db_password}" in compose
+    assert "file: ${DJANGO_SECRET_KEY_SECRET_FILE:-../envs/secrets/django_secret_key}" in compose
     assert compose.count("secrets: *db-secrets") == 5
     anchor_block = compose.split("x-secrets: &db-secrets")[1].split("\n\n")[0]
     assert "- db_user" in anchor_block and "- db_password" in anchor_block and "- django_secret_key" in anchor_block
@@ -232,8 +232,8 @@ def test_db_credentials_come_from_secrets_not_plaintext_env():
         assert name not in compose
     assert "ALIYUN_" not in _env_file("common.env")
 
-    # 两种引擎都要拿到凭据：PG 用 user+password（compose.db.yml 的 !override 覆盖块），
-    # MySQL 的用户名走环境变量（common.env 的 MYSQL_USER 嵌套）、只挂 password（compose.yml 内建块）
+    # 两种引擎都要拿到凭据：PG 用 user+password（docker/compose.db.yml 的 !override 覆盖块），
+    # MySQL 的用户名走环境变量（common.env 的 MYSQL_USER 嵌套）、只挂 password（docker/compose.yml 内建块）
     db_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
     mysql_block = compose.split("  db:")[1].split("  redis:")[0]
     assert "- db_user" in db_override and "- db_password" in db_override

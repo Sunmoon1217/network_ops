@@ -9,7 +9,7 @@ django_celery_beat 的表里）。
 
 from django.conf import settings
 
-BEAT_SH = settings.BASE_DIR / "entrypoint" / "beat.sh"
+BEAT_SH = settings.BASE_DIR / "docker" / "entrypoint" / "beat.sh"
 DEPLOY_HOST_SH = settings.BASE_DIR / "scripts" / "deploy-host.sh"
 
 DATABASE_SCHEDULER = "--scheduler=django_celery_beat.schedulers:DatabaseScheduler"
