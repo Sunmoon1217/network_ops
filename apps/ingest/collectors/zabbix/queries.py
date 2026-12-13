@@ -158,20 +158,26 @@ async def problems(
     host: str | None = None,
     hostids: list[str] | None = None,
     limit: int | None = None,
+    min_severity: int | None = 2,
 ) -> list[ZAPIProblem]:
-    """取当前问题（触发器类），并**一次性**补齐各自的触发器与主机。
+    """取当前问题（触发器类）：只返回**未确认**、**未被抑制**且**严重级别达标**的告警。
 
     主机组优先于主机；四者皆空或名称解析不到时抛 ``ValueError``，避免空
-    ``groupids`` / ``hostids`` 导致全量查询。取不到触发器的问题仍保留，字段为 None。
+    ``groupids`` / ``hostids`` 导致全量查询。未确认 / 非维护期 / 严重级别分别走
+    ``problem.get`` 的 ``acknowledged`` / ``suppressed`` / ``severities`` 参数，
+    由 Zabbix 侧过滤。``min_severity`` 默认 2（警告及以上），None 表示不过滤。
+    取不到触发器的问题仍保留，字段为 None。
     """
     params: dict[str, Any] = dict(await _resolve_scope(group=group, groupids=groupids, host=host, hostids=hostids))
     if not params:
         raise ValueError("需提供主机组或主机（名称或ID），无法获取问题列表")
     if limit is not None:
         params["limit"] = limit
+    if min_severity is not None:
+        params["severities"] = list(range(min_severity, 6))  # 严重级别 0-5：未分类/信息/警告/一般/高/灾难
 
     zapi = await get_zapi()
-    rows = await zapi.problem_get(**params)
+    rows = await zapi.problem_get(acknowledged=False, suppressed=False, **params)
     triggers = await _trigger_map(sorted({row.objectid for row in rows})) if rows else {}
 
     resolved: list[ZAPIProblem] = []
