@@ -153,8 +153,25 @@ payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s）
 - `refresh_link_cache` 是唯一同步入口（Celery 任务 / 管理命令 / beat 启动钩子共用）：
   `SET dashboard:link:series`，`ex=DASHBOARD_LINK_CACHE_TTL`（运行时参数，默认 600s，
   **应大于刷新周期**——Zabbix 抖动时旧值还能继续服务）。
-- payload 形状：`{**meta, "window_hours", "refreshed_at", "points": [{"time": "HH:MM",
-  "data": {scope: {subject: 峰值}}}]}`。
+- payload 形状：`{**meta, "window_hours", "refreshed_at", "health"（健康度汇总，见下）,
+  "points": [{"time": "HH:MM", "data": {scope: {subject: 峰值}}}]}`。
+
+### 链路健康度（采集侧随缓存算好，前端只展示）
+
+健康度 = 1 - (使用率 > 90% 的采样值个数 / 全部采样值个数)，分母即「链路数量 × 每个
+链路的指标数量」——每个链路每个 3 分钟桶一个 max 合并值（进出方向多监控项已取 max），
+所以每个链路的指标数就是它有数值样本的桶数，各链路可以不相等，总量按 Σ 分链路求和。
+聚合在**写缓存时**由 `_health_summary`（`collectors/link_cache.py`，阈值常量
+`HEALTH_THRESHOLD=90`）算进 `payload["health"]`，不随 points 走前端重算：
+
+- 形状：`{health, over, total, links, by_type}`——总量 + 有数值样本的链路数 +
+  按 `link_type` 分组；`by_type` 覆盖 enabled target 的全部类型，无样本的类型
+  `total=0`、`health=null`（前端显示 `--`）。
+- 读接口经 `_link_meta` 原样透传给前端 `meta.health`；缓存空壳 `health=null`
+  （「还没采到过」）；健康度随窗口长度变化（窗口越长分母越大）。
+- 消费：`Dashboard.vue` 状态栏「链路健康度」卡片显示总量（副文案「N 条链路 ·
+  超阈值采样 x/y」，分档 ≥95% ok / ≥85% warn / 其余 danger）；`Bandwidth.vue`
+  总览卡片按 `by_type[slug].health` 显示分类型健康度。
 
 两个运行时参数存 `core.RuntimeSetting`（admin「运行时参数」可改，下一轮刷新生效）：
 窗口 `DASHBOARD_LINK_WINDOW_HOURS=3`、TTL `DASHBOARD_LINK_CACHE_TTL=600`
@@ -235,8 +252,8 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 
 | Widget | 数据 | 说明 |
 |--------|------|------|
-| `Dashboard.vue` | statusbar + inspection + 带宽峰值 | 状态栏卡片 + 全屏缩放；阈值 85% danger / 70% warn |
-| `Bandwidth.vue` | `getLinkSeries()` | 链路折线（核心，见下） |
+| `Dashboard.vue` | statusbar + inspection + 链路健康度 | 状态栏卡片 + 全屏缩放；健康度 ≥95% ok / ≥85% warn / 其余 danger |
+| `Bandwidth.vue` | `getLinkSeries()` | 链路折线 + 分类型健康度总览（核心，见下） |
 | `DeviceStatus.vue` | `panel=devicestatus` | 5 组设备 gauge + TOP5 弹层 |
 | `Inspection.vue` | `panel=inspection, group=device` | 每日巡检概览 + 峰值 TOP5 |
 | `SlbOverview.vue` | `panel=slb, group=slb` | SLB 实例 / 监听数 |

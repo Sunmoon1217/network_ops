@@ -34,6 +34,45 @@ logger = getLogger(__name__)
 # 采样按 3 分钟对齐（与旧采集器 _aligned_now 的口径一致）
 BUCKET_SECONDS = 180
 
+# 健康度阈值：使用率超过该百分比（%）的采样记为不健康（口径见 handbook/dashboard.md「链路健康度」）
+HEALTH_THRESHOLD = 90
+
+
+def _health_summary(buckets: dict[int, dict[str, dict[str, float]]], config: LinkConfig) -> dict[str, Any]:
+    """健康度汇总：1 - (使用率 > 阈值的采样数 / 全部采样数)，总量 + 按 link_type 分组。
+
+    每个链路每个桶一个 max 合并值（进出方向多监控项已取 max），分母即「链路数量 ×
+    每个链路的指标数量」，各链路的桶数可以不等，总量按 Σ 分链路求和；``by_type``
+    覆盖 enabled target 的全部类型（无样本的类型 total=0、health=None，前端显示 --）。
+    """
+    type_of = {(target.scope, target.subject): target.link_type for target in config.enabled_targets()}
+    by_type: dict[str, list[int]] = {link_type: [0, 0] for link_type in set(type_of.values())}
+    over = total = 0
+    links: set[tuple[str, str]] = set()
+    for bucket in buckets.values():
+        for scope, subjects in bucket.items():
+            for subject, value in subjects.items():
+                slot = by_type.get(type_of.get((scope, subject), ""))
+                if slot is None:
+                    continue
+                links.add((scope, subject))
+                total += 1
+                slot[1] += 1
+                if value > HEALTH_THRESHOLD:
+                    over += 1
+                    slot[0] += 1
+
+    def ratio(bad: int, count: int) -> float | None:
+        return round(1 - bad / count, 4) if count else None
+
+    return {
+        "health": ratio(over, total),
+        "over": over,
+        "total": total,
+        "links": len(links),
+        "by_type": {key: {"health": ratio(o, t), "over": o, "total": t} for key, (o, t) in sorted(by_type.items())},
+    }
+
 
 class LinkCollectionError(RuntimeError):
     """全部链路采集失败（一条都没成）。
@@ -105,6 +144,7 @@ async def build_link_payload(
         **config.meta(),
         "window_hours": hours,
         "refreshed_at": current.isoformat(),
+        "health": _health_summary(buckets, config),
         "points": [{"time": _time_label(bucket), "data": buckets[bucket]} for bucket in sorted(buckets)],
     }
 
@@ -156,4 +196,4 @@ def empty_link_payload() -> dict[str, Any]:
     读接口用它保证前端永远拿得到 panels / scopes / targets，冷启动时能画出空图框；
     ``refreshed_at=None`` 表示「还没采到过」，前端据此提示数据未更新。
     """
-    return {**_static_link_meta(), "points": [], "refreshed_at": None}
+    return {**_static_link_meta(), "points": [], "health": None, "refreshed_at": None}

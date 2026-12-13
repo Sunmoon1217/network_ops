@@ -53,11 +53,26 @@ export interface LinkTargetMeta {
   enabled: boolean
 }
 
+/** 链路健康度统计：超阈值（使用率 > 90%）采样占比换算，over / total 是对应采样数。 */
+export interface LinkHealthStats {
+  health: number | null
+  over: number
+  total: number
+}
+
+/** 链路健康度汇总（后端随缓存算好下发）：总量 + 按 link_type 分组。 */
+export interface LinkHealthSummary extends LinkHealthStats {
+  links: number
+  by_type: Record<string, LinkHealthStats>
+}
+
 /** 链路 linechart 的 meta：停用过滤靠 targets；面板与 scope 分组由前端自有。 */
 export interface DashboardLinkMeta {
   targets: LinkTargetMeta[]
   window_hours: number | null
   refreshed_at: string | null
+  /** 采集侧随缓存算好的健康度汇总；缓存空壳（还没采到过）为 null。 */
+  health: LinkHealthSummary | null
 }
 
 /** getLinkSeries() 的返回：数据行 + 展示配置。 */

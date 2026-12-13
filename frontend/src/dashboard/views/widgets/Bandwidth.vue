@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { getLinkSeries } from '@/api/dashboard'
-import type { ChartDataGroup, LinkChartMeta, LinkPoint, LinkTargetMeta, LinkTypeMeta } from '@dashboard/types'
+import type { ChartDataGroup, LinkChartMeta, LinkHealthSummary, LinkPoint, LinkTargetMeta, LinkTypeMeta } from '@dashboard/types'
 import LineCharts from '@dashboard/ui/LineCharts.vue'
 import { useInterval } from '@dashboard/utils/timer'
 
@@ -31,6 +31,7 @@ const SCOPE_LABELS: Record<string, string> = Object.fromEntries(
 
 const points = ref<LinkPoint[]>([])
 const targets = ref<LinkTargetMeta[]>([])
+const healthSummary = ref<LinkHealthSummary | null>(null)
 const loadError = ref('')
 const refreshedAt = ref<string | null>(null)
 const timeAxis = computed(() => points.value.map((point) => point.time))
@@ -72,12 +73,18 @@ const subjectCount = computed(() => {
   return subjects.size
 })
 
-// 总览卡片按 LINK_TYPES 顺序统计 enabled 的链路数；meta 未到时回退到空（不显示伪零）
-const typeCounts = computed<Array<{ slug: string; label: string; count: number }>>(() => {
+// 总览卡片按 LINK_TYPES 顺序统计 enabled 的链路数与健康度；meta 未到时回退到空（不显示伪零）
+const typeCounts = computed<Array<{ slug: string; label: string; count: number; health: number | null }>>(() => {
   if (!targets.value.length) return []
   const grouped: Record<string, number> = {}
   for (const t of targets.value.filter((item) => item.enabled)) grouped[t.link_type] = (grouped[t.link_type] ?? 0) + 1
-  return LINK_TYPES.map(({ slug, label }) => ({ slug, label, count: grouped[slug] ?? 0 }))
+  // 分类型健康度来自后端随缓存下发的 health.by_type；该类型无样本时为 undefined → --
+  return LINK_TYPES.map(({ slug, label }) => ({
+    slug,
+    label,
+    count: grouped[slug] ?? 0,
+    health: healthSummary.value?.by_type[slug]?.health ?? null,
+  }))
 })
 const totalLinks = computed(() => typeCounts.value.reduce((sum, s) => sum + s.count, 0))
 
@@ -111,6 +118,7 @@ const fetchLinks = async () => {
     if (meta) {
       targets.value = meta.targets
       refreshedAt.value = meta.refreshed_at
+      healthSummary.value = meta.health
     }
     const next = rows
       .filter((row) => row.name.startsWith('bandwidth-'))
@@ -148,6 +156,10 @@ onMounted(() => {
       <div class="stats-list">
         <article v-for="s in typeCounts" :key="s.slug" class="stats-card">
           <div class="stats-head"><span>{{ s.label }}</span><strong>{{ s.count }}</strong></div>
+          <div class="stats-meta">
+            <span>健康度</span>
+            <span>{{ s.health === null ? '--' : (s.health * 100).toFixed(1) + '%' }}</span>
+          </div>
         </article>
         <!-- meta 还没到时不渲染伪零卡片，保持骨架安静 -->
       </div>

@@ -49,6 +49,7 @@ def test_link_linechart_reads_cache_and_returns_meta(monkeypatch):
         "window_hours": 3,
         "refreshed_at": "2026-11-11T10:00:00+00:00",
         "targets": [{"scope": "ipv4", "subject": "zjbgp", "label": "中金BGP", "link_type": "internet", "enabled": True}],
+        "health": {"health": 1.0, "over": 0, "total": 1, "links": 1, "by_type": {}},
         "points": [{"time": "18:00", "data": {"ipv4": {"zjbgp": 12.3}}}],
     }
     monkeypatch.setattr("ingest.api.dashboard.read_link_cache", lambda: payload)
@@ -59,6 +60,7 @@ def test_link_linechart_reads_cache_and_returns_meta(monkeypatch):
         "targets": payload["targets"],
         "window_hours": 3,
         "refreshed_at": payload["refreshed_at"],
+        "health": payload["health"],
     }
     row = [item for item in body["result"] if item["group"] == "linechart"][0]
     assert row["name"] == "bandwidth-18:00"
@@ -103,4 +105,4 @@ def test_link_linechart_without_link_config_returns_empty(monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["result"] == []
-    assert body["meta"] == {"targets": [], "window_hours": None, "refreshed_at": None}
+    assert body["meta"] == {"targets": [], "window_hours": None, "refreshed_at": None, "health": None}
