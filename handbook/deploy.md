@@ -290,9 +290,10 @@ healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。
 
 默认是 MySQL（官方 `mysql:8.0-oracle` 镜像，要求 8.0.17+），服务定义**直接内建在
 `compose.yml`**，裸 `docker compose up -d` 即可。数据库类型不由环境变量选择；
-换 PostgreSQL 一条命令：
+换 PostgreSQL 两处（缺一会以驱动不匹配报错）：
 
 ```bash
+# envs/common.env：DB_ENGINE=postgresql
 docker compose -f compose.yml -f compose.db.yml up -d
 ```
 
@@ -305,11 +306,9 @@ docker compose -f compose.yml -f compose.db.yml up -d
    全部出错，只有 `!override`（compose 2.24+）能干净替换。加载后用
    `docker compose -f compose.yml -f compose.db.yml config` 确认 db 只有一套卷 / 端口 /
    healthcheck。
-2. 给五个应用进程注 `DB_ENGINE=postgresql`（`environment` 优先于 `env_file`）——
-   Django 驱动与 db 实际引擎**同源**（同在覆盖文件里），不存在「起了 PG 容器、应用却拿
-   MySQL 驱动去连」的错配，也就不需要任何脚本或人工同步。MySQL 模式下 `DB_ENGINE`
-   不设，base 代码默认 mysql。宿主直跑 PG（混合部署）例外：进程不经过 compose，
-   `export DB_ENGINE=postgresql` 后再 `deploy-host.sh`。
+2. `DB_ENGINE` 不在覆盖文件里：它只在 `envs/common.env` 定义一次（显式后端值，宿主与
+   容器进程读同一份）。PG 部署前人工把它改为 `postgresql`——这是与 `-f` 配套的第二件事，
+   忘改会在连库时以驱动不匹配报错。
 
 两个引擎的卷是**各一套数据卷**（`network-ops-mysqldata` ↔ `network-ops-pgdata`），换引擎等于
 换库，数据不会互通；未引用的卷不会被创建，旧卷留着以便回滚。

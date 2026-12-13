@@ -67,10 +67,9 @@ worker / worker-fast / consumer / beat:
 的双位置解析自动优先落到 `envs/secrets/<同名>`——宿主与容器**共用同一份** `envs/secrets/*`，
 凭据轮换一处生效，env 文件里不用为两种部署写两套路径。
 
-数据库引擎同理不在 env 文件里：MySQL 默认（代码默认值，env 不用写）；PG 容器部署由
-`compose.db.yml` 给五个应用进程注 `DB_ENGINE=postgresql`（与 db 容器同源、不会错配）；
-**宿主 app 连 PG**（混合部署的宿主形态）没有 compose 帮忙注入，
-`export DB_ENGINE=postgresql` 后再跑 `deploy-host.sh`。
+数据库引擎只有一处：`common.env` 的 `DB_ENGINE`（MySQL 默认；PG 部署人工改为
+`postgresql`，宿主直跑与容器进程读同一份，无需 export）。它与 `-f compose.db.yml`
+是 PG 部署的两件事——前者选驱动、后者换库容器，忘了改前者会在连库时以驱动不匹配报错。
 
 混合部署（db / redis 容器 + 宿主应用）的操作路径：
 
@@ -149,9 +148,8 @@ migrate 加锁），所以多副本同时启动不会互相竞争；其它后端
    `load_dotenv(override=False)` 一致；只覆盖顶层单值（路径、TTL 等），数组 / 映射结构
    不做环境变量覆盖。
 5. **库名 / 账号 / 凭据路径只在 `db.env` 定义一次**（镜像认的名字在同一文件内 `${}` 嵌套；
-   db 服务自包含，不加载 common.env）。`DB_ENGINE` 同样不在 env 文件：MySQL 默认（base
-   代码默认值），PG 容器部署由 `compose.db.yml` 给五个应用进程注 `DB_ENGINE=postgresql`
-   （与 db 实际引擎同源），PG 宿主直跑 `export DB_ENGINE=postgresql`。
+   db 服务自包含，不加载 common.env）。`DB_ENGINE` 只在 `common.env` 定义一次
+   （显式后端值：MySQL 默认，PG 部署人工改 postgresql，宿主与容器进程读同一份）。
 
 ## 这些文件入库吗？
 

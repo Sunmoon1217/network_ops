@@ -171,14 +171,13 @@ def test_each_service_only_gets_its_own_env_file():
 
 
 def test_db_vars_live_once_in_db_env():
-    """库名 / 账号 / 凭据路径收敛在 db.env（自包含：db 服务只加载它），common.env 不再有 DB 变量；
-    镜像认的名字在 db.env 同文件内 ${} 嵌套。`DB_ENGINE` 同样不在 env 文件：MySQL 默认（base
-    代码默认值），PG 容器部署由 compose.db.yml 的 environment 注入（与 db 实际引擎同源）。"""
+    """库名 / 账号 / 凭据路径收敛在 db.env（自包含：db 服务只加载它），common.env 不再重复；
+    `DB_ENGINE` 是 common.env 的显式后端值（MySQL 默认，PG 部署人工改为 postgresql
+    配合 -f compose.db.yml）——镜像认的名字在 db.env 同文件内 ${} 嵌套。"""
     common = _env_file("common.env")
     for key in ("DB_NAME", "DB_USER", "POSTGRES_DB", "MYSQL_DATABASE", "MYSQL_USER"):
         assert not re.search(rf"^{key}=", common, re.M), f"{key} 不进 common.env（DB 变量收敛在 db.env）"
-    template_common = (settings.BASE_DIR / "envs" / "example" / "common.env").read_text(encoding="utf-8")
-    assert not re.search(r"^DB_ENGINE=", template_common, re.M), "DB_ENGINE 不进模板 common.env：容器侧由 compose.db.yml 注入，宿主侧走 base 默认值 / 进程环境"
+    assert re.search(r"^DB_ENGINE=(postgresql|mysql)$", common, re.M), "DB_ENGINE 必须是显式后端值（PG 部署人工改 postgresql，配合 -f compose.db.yml）"
 
     db_env = _env_file("db.env")
     for line in db_env.splitlines():
