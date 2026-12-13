@@ -56,6 +56,12 @@ Vite 打的是 `index.html`（主站，挂载点 `#app`）与 `dashboard.html`�
 | nginx 直出（`nginx/conf.d/netops.conf`） | `location = /dashboard.html` 显式返回并设 `no-cache`（入口 html 引用带 hash 的 assets，缓存会让发版不生效）；`location = /dashboard` 与 `= /dashboard/` 内部重定向回 `dashboard.html`；`location /` 的 `try_files` 仍只兜主站 `/index.html` |
 | Django 托管（`netops/urls.py` + `netops/views.py`，宿主直跑 / 只暴露 443 时） | 兜底前的 `path("dashboard.html")` 与 `re_path(r"^dashboard/?$")` 交给 `views.vue_dashboard`；`vue_index` 仍只回主站 `index.html` |
 
+`/static/`（collectstatic → `www/`）在宿主直跑由 **whitenoise 中间件**兜底（`base.py` MIDDLEWARE
+紧跟 SecurityMiddleware，`urls.py` 不再有 DEBUG 门控的 static 路由），存储后端用
+`whitenoise.storage.CompressedStaticFilesStorage`（collectstatic 时预压缩，不建 manifest）。
+容器部署下 nginx 仍直出 `/static/`、不代理到 app，whitenoise 对该链路无感知；
+`/assets/*`（前端 dist）无论哪种部署都由 `views.serve_frontend_assets` 兜底。
+
 漏掉任意一边，症状都是「打开大屏却是主站登录页 / 一片空白」：拿到的是 `index.html`，页面里
 没有 `#dashboard`。`pnpm dev` 由 `dashboardEntryPlugin` 把 `/dashboard` 归一到
 `dashboard.html`（Vite 自带的 SPA fallback 原本会改写成 `/index.html`）；两个 Dockerfile

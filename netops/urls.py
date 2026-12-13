@@ -1,5 +1,3 @@
-from django.conf import settings
-from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path, re_path
 from django.views.generic import RedirectView
@@ -40,6 +38,3 @@ SPA_EXCLUDE_PREFIXES = ("admin", "api", "static", "assets", "media")
 urlpatterns += [
     re_path(r"^(?!(?:%s)(?:/|$)).*$" % "|".join(SPA_EXCLUDE_PREFIXES), views.vue_index),
 ]
-
-if settings.DEBUG:
-    urlpatterns += static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)
