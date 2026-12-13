@@ -267,6 +267,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -322,6 +323,11 @@ USE_TZ = True
 STATIC_URL = "/static/"
 FRONTEND = BASE_DIR / "frontend" / "dist"
 STATIC_ROOT = BASE_DIR / "www"
+# collectstatic 时预压缩（gzip/brotli），whitenoise 按客户端能力下发；不用 Manifest 存储（缺文件即炸）
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
+}
 
 MAILERS = {
     "default": {
