@@ -106,3 +106,6 @@ network_ops-archive-*
 
 # 内网配置
 conf/*
+
+# 离线交付 wheel 目录（scripts/export_wheels.py 产物，随交付包携带、不入库）
+wheels/

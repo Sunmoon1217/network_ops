@@ -367,6 +367,30 @@ MySQL 侧要求 **8.0.17+**（多值索引；函数索引只要 8.0.13，Django 
 的处理：停止 app → `DROP DATABASE netops` → 重建空库 → 重跑 `migrate_if_needed`；MySQL 只面向
 新部署，不接受从 PG 迁移数据。
 
+## 离线交付（RHEL 7.9 wheel 目录）
+
+内网服务器（RHEL 7.9，glibc 2.17）无法访问 PyPI 时，Python 依赖用
+`uv run python scripts/export_wheels.py` 预生成 wheel 目录随源码一起交付：
+
+- **平台钉死 manylinux2014**（glibc 2.17 基线）。开发机上裸跑 `pip download` 会按本机
+  glibc 挑 `manylinux_2_28+` 的 wheel，到 RHEL 7.9 跑不起来；脚本用 `--platform
+  manylinux2014_x86_64 --platform manylinux_2_17_x86_64 --platform any --python-version
+  3.12 --implementation cp --abi cp312/abi3/none` 显式钉标签。`pyproject.toml` 的
+  `environments` 已把本项目锁死为单平台（linux x86_64 py3.12），wheel 导出集确定。
+- **`uv sync --frozen --offline --find-links` 不可用**（2026-12 实测）：lock 记录的是
+  远程 registry URL，`--frozen` 按 lock 逐字取包，即使本地 wheel 完全一致也不回退
+  find-links。交付侧安装走 `requirements.lock.txt + --no-index --find-links`：
+  `python3.12 -m pip install --no-index --find-links wheels/ -r wheels/requirements.lock.txt`。
+- **sdist-only 包第二通道**：`aliyun-log-python-sdk` / `aliyun-python-sdk-asapi` 没有
+  PyPI wheel，脚本按 lock hash 校验下载 sdist、本地构建纯 wheel（平台无关），并把构建
+  产物的 sha256 补录进 `requirements.lock.txt`（sdist 下载本身过了 `--require-hashes`，
+  链路可信；交付侧 hash 校验继续生效）。pip wheel 的 zip 时间戳每次构建都不同，
+  所以已有产物跳过重建保证 hash 稳定——依赖变更后清空 `wheels/` 重导出。
+- **终检**：脚本自检每个二进制 wheel 的平台标签里必须存在 glibc <= 2.17 的档位
+  （复合标签如 `manylinux1+2_28` 按最低档位算）且 requirements 里每个包都有 wheel。
+- 产物 `wheels/`（约 46MB，103 个 wheel + requirements.lock.txt）不入库，随交付包携带。
+  目标机需自带 glibc 2.17 构建的 CPython 3.12。脚本支持 `--out` / `--check-only`。
+
 ## 镜像
 
 `pyproject.toml` / `uv.lock` 变了必须重建 `docker/dockerfile.venv`（不是 base），否则运行期才报
