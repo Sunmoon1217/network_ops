@@ -13,8 +13,8 @@ services:
     image: ${DB_IMAGE_POSTGRES:-timescale/timescaledb:2.27.1-pg16}
     restart: unless-stopped
     init: true
+    # db 自包含：库名 / 账号 / 凭据路径全在 db.env，不加载 common.env
     env_file:
-      - envs/common.env
       - envs/db.env
     secrets:
       - db_user

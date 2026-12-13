@@ -45,8 +45,8 @@ services:
     command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
     environment:
       DJANGO_ENV: ${DJANGO_ENV:-dev}
+    # db 自包含：库名 / 账号 / 凭据路径全在 db.env，不加载 common.env
     env_file:
-      - envs/common.env
       - envs/db.env
     secrets:
       - db_password

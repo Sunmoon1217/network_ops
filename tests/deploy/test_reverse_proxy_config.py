@@ -126,11 +126,12 @@ def test_app_and_worker_share_the_django_runtime_env_file():
     common_env = _env_file("common.env")
 
     assert "DJANGO_CSRF_TRUSTED_ORIGINS=" in common_env
-    # 五个应用进程 + 内建 MySQL db 服务都注入 common.env
-    assert compose.count("- envs/common.env") == 6
-    # PostgreSQL 覆盖文件（compose.db.yml 的 !override db）同样读 common.env + db.env
+    # 五个应用进程注入 common.env；db 服务自包含（库名/账号/凭据全在 db.env），不读 common.env
+    assert compose.count("- envs/common.env") == 5
+    assert compose.count("- envs/db.env") == 6
+    # PostgreSQL 覆盖文件（compose.db.yml 的 !override db）同样只读 db.env
     db_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
-    assert "- envs/common.env" in db_override
+    assert "- envs/common.env" not in db_override
     assert "- envs/db.env" in db_override
 
 
@@ -163,25 +164,30 @@ def test_each_service_only_gets_its_own_env_file():
     mysql_db_block = compose.split("  db:")[1].split("  redis:")[0]
     pg_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
     for block, name in ((mysql_db_block, "compose.yml 的 db"), (pg_override, "compose.db.yml 的 db")):
-        assert "- envs/common.env" in block, name
         assert "- envs/db.env" in block, name
+        # db 自包含：库名/账号/凭据都在 db.env，不读 common.env
+        assert "- envs/common.env" not in block, name
         assert "- envs/gunicorn.env" not in block, name
 
 
-def test_db_deployment_independent_vars_live_once_in_common_env():
-    """`DB_NAME` / `DB_USER` 与部署方式无关 → 只在 common.env 定义一次，
-    镜像认的名字在同一文件内用 ${} 嵌套；层文件（db.env）不再重复。
-    `DB_ENGINE` 不在 common.env：MySQL 默认（base 代码默认值），PG 容器部署由
-    compose.db.yml 的 environment 注入（与 db 实际引擎同源，不会错配）。"""
+def test_db_vars_live_once_in_db_env():
+    """库名 / 账号 / 凭据路径收敛在 db.env（自包含：db 服务只加载它），common.env 不再有 DB 变量；
+    镜像认的名字在 db.env 同文件内 ${} 嵌套。`DB_ENGINE` 同样不在 env 文件：MySQL 默认（base
+    代码默认值），PG 容器部署由 compose.db.yml 的 environment 注入（与 db 实际引擎同源）。"""
     common = _env_file("common.env")
-    assert not re.search(r"^DB_ENGINE=", common, re.M), "DB_ENGINE 不进 common.env：容器侧由 compose.db.yml 注入，宿主侧走 base 默认值 / 进程环境"
-    assert "POSTGRES_DB=${DB_NAME}" in common
-    assert "MYSQL_DATABASE=${DB_NAME}" in common
-    assert "MYSQL_USER=${DB_USER}" in common
+    for key in ("DB_NAME", "DB_USER", "POSTGRES_DB", "MYSQL_DATABASE", "MYSQL_USER"):
+        assert not re.search(rf"^{key}=", common, re.M), f"{key} 不进 common.env（DB 变量收敛在 db.env）"
+    template_common = (settings.BASE_DIR / "envs" / "example" / "common.env").read_text(encoding="utf-8")
+    assert not re.search(r"^DB_ENGINE=", template_common, re.M), "DB_ENGINE 不进模板 common.env：容器侧由 compose.db.yml 注入，宿主侧走 base 默认值 / 进程环境"
 
-    for name in ("db.env",):
-        for line in _env_file(name).splitlines():
-            assert not line.startswith(("DB_ENGINE=", "DB_NAME=", "DB_USER=")), f"{name}: {line}"
+    db_env = _env_file("db.env")
+    for line in db_env.splitlines():
+        assert not line.startswith(("DB_ENGINE=", "DB_HOST=", "DB_PORT=")), f"db.env 不放拓扑项: {line}"
+    assert "DB_NAME=netops" in db_env
+    assert "DB_USER=netops" in db_env
+    assert "POSTGRES_DB=${DB_NAME}" in db_env
+    assert "MYSQL_DATABASE=${DB_NAME}" in db_env
+    assert "MYSQL_USER=${DB_USER}" in db_env
 
     # 旧分层模板已删除（部署本地的实例残留由 switch-env.sh --check 警告迁移）
     for name in ("container.env", "host.env"):
@@ -278,6 +284,27 @@ def test_env_or_file_resolves_relative_path_against_base_dir(monkeypatch):
     try:
         monkeypatch.setenv("DB_PASSWORD_FILE", "tmp/pytest-relative-secret")
         assert project_settings._env_or_file("DB_PASSWORD", "default") == "s3cret"
+    finally:
+        secret.unlink(missing_ok=True)
+
+
+def test_env_or_file_prefers_envs_secrets_for_run_secrets_paths(monkeypatch):
+    """db.env 的凭据路径是容器语义 /run/secrets/*：settings 双位置解析——
+    envs/secrets/<同名> 存在则**优先**（宿主直跑），否则用原路径（容器 secrets）；
+    两处都缺直接报错（不静默回退默认密码）。"""
+    from django.core.exceptions import ImproperlyConfigured
+
+    from netops import settings as project_settings
+
+    secret = project_settings.BASE_DIR / "envs" / "secrets" / "pytest-db-password"
+    secret.write_text("from-envs\n", encoding="utf-8")
+    try:
+        monkeypatch.setenv("DB_PASSWORD_FILE", "/run/secrets/pytest-db-password")
+        assert project_settings._env_or_file("DB_PASSWORD", "default") == "from-envs"
+
+        secret.unlink()
+        with pytest.raises(ImproperlyConfigured, match="envs/secrets"):
+            project_settings._env_or_file("DB_PASSWORD", "default")
     finally:
         secret.unlink(missing_ok=True)
 

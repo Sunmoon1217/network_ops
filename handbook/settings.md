@@ -46,16 +46,18 @@
   伪装成「数据库连不上」；
 - 内容 `strip()`，与 postgres 官方 entrypoint 的 `$(cat file)` 行为一致（否则末尾换行
   会变成密码的一部分）；
-- **使用约定**：容器里由 `envs/db.env` 与 compose `environment` 指向 `/run/secrets/*`；
-  宿主 app（含混合部署）在 `envs/common.env` 凭据链段给**相对路径**（按 `BASE_DIR` 解析）
-  ——宿主与容器共用同一份 `envs/secrets/*`，两种部署的链路统一，不分叉。
+- **双位置解析**：`envs/db.env` 统一写容器语义的 `/run/secrets/<名>`；`_env_or_file` 发现
+  路径指到 `/run/secrets/` 时先找 `envs/secrets/<同名>`（**优先**，宿主直跑），否则用原路径
+  （容器 secrets 挂载）。两处都读不到直接报错（列出两个被搜索的位置），不静默回退默认密码
+  ——结果：宿主与容器共用同一份 `envs/secrets/*`，env 文件不用为两种部署写两套路径。
 
 ## 宿主直跑的 `.env` 兜底（`load_dotenv`）
 
 `base.py` 顶部（`BASE_DIR` 之后）做一次环境文件兜底，**真实进程环境永远优先**：
 
 1. `NETOPS_SKIP_DOTENV=1` → 全部跳过（`tests/deploy` 用它拿纯净默认值，不吃本机实例）；
-2. `load_dotenv(envs/common.env)`——只有这一个文件（现场值 + 本机部署拓扑 + `DJANGO_ENV`）。
+2. `load_dotenv(envs/common.env)` + `load_dotenv(envs/db.env)`——common.env 现场值与拓扑，
+   db.env 库名 / 账号 / 凭据路径（自包含，db 服务在容器里也只加载它）。
 
 `load_dotenv` 全程 `override=False`，所以 compose `env_file` 注入的值与手工 `export` 都赢过文件。
 目录约定与逐文件职责见 [`envs/README.md`](../envs/README.md)。
@@ -80,8 +82,8 @@
 | 变量 | 默认 | 说明 |
 |------|------|------|
 | `DB_ENGINE` | `mysql` | `mysql` / `postgresql`，其它值**拒绝启动**；MySQL 的默认端口是 3306（PG 5432） |
-| `DB_NAME` | `netops` | 库名 |
-| `DB_USER` / `DB_USER_FILE` | `netops` | 走凭据链 |
+| `DB_NAME` | `netops` | 库名；值在 `envs/db.env`（数据库层，db 服务与 Django 共读） |
+| `DB_USER` / `DB_USER_FILE` | `netops` | 走凭据链；值在 `envs/db.env` |
 | `DB_PASSWORD` / `DB_PASSWORD_FILE` | `netops_password` | 走凭据链；prod 必须给出其一 |
 | `DB_HOST` | `127.0.0.1` | 本机拓扑写在 `common.env`：全容器 `db`、宿主 app `127.0.0.1`；prod 必填 |
 | `DB_PORT` | `5432`（MySQL 下 `3306`） | 容器内固定为后端默认端口；宿主 app 且映射端口 ≠ 默认值时显式写 |
@@ -94,8 +96,8 @@
 **连接参数统一用 `DB_*`**（`DB_ENGINE` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` / `DB_HOST` /
 `DB_PORT`）：settings 只认这一套名字，两种部署一致。各数据库镜像自己认的 `POSTGRES_*` /
 `MYSQL_*` 在 `envs/common.env` 里用 `${}` 嵌套出来（`DB_NAME → POSTGRES_DB/MYSQL_DATABASE`、
-`DB_USER → MYSQL_USER`），不进 settings。`DB_NAME` / `DB_USER` **只在 common.env
-定义一次**（两种部署一致）；`DB_ENGINE` 不进 env 文件——MySQL 默认（base 代码默认值），
+`DB_USER → MYSQL_USER`），不进 settings。`DB_NAME` / `DB_USER` / `DB_USER_FILE` /
+`DB_PASSWORD_FILE` **只在 db.env 定义一次**（自包含，db 服务只加载它）；`DB_ENGINE` 不进 env 文件——MySQL 默认（base 代码默认值），
 PG 容器部署由 `compose.db.yml` 给五个应用进程注 `DB_ENGINE=postgresql`（`environment`
 优先于 `env_file`，与 db 实际引擎同源不会错配），PG 宿主直跑 `export DB_ENGINE=postgresql`；
 compose 侧引擎选择同样不走环境变量——MySQL 内建在 `compose.yml`，PostgreSQL 用

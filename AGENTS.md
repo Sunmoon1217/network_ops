@@ -116,9 +116,10 @@ cd frontend && pnpm install
 
 数据库 **PostgreSQL**，配置走环境变量（全表见 [`handbook/settings.md`](handbook/settings.md)）。
 配置三处：根 `.env` 只给 compose 插值；`envs/*.env` 是容器与宿主**共用的一套**
-（`common.env` 唯一维护点：现场值 + 本机部署拓扑 + `DJANGO_ENV` 档位；`db.env` 仅容器凭据包装；
+（`common.env` 唯一维护点：现场值 + 本机部署拓扑 + `DJANGO_ENV` 档位；`db.env` 自包含数据库层——
+库名 / 账号 / `/run/secrets/*` 凭据路径，db 服务只加载它；
 `gunicorn` 旋钮单独一份，celery 旋钮在 `common`）；`envs/secrets/*` 凭据只读挂载（见 `envs/README.md`）。
-宿主直跑时 `base.py` 自己 `load_dotenv(envs/common.env)`
+宿主直跑时 `base.py` 自己 `load_dotenv(envs/common.env + envs/db.env)`
 （`override=False`，真实进程环境变量永远优先；`NETOPS_SKIP_DOTENV=1` 全跳过）。
 凭据链 `*_FILE > 同名环境变量 > 默认值`，容器里 `*_FILE` 指向 `/run/secrets/*`、
 宿主 app 在 common.env 写 `envs/secrets/*` 相对路径（同一份文件）。
@@ -170,8 +171,10 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `DJANGO_SETTINGS_MODULE` 恒为 `netops.settings`。`base.py` 与两个环境文件**禁止** `from netops.settings import ...` /
   `from . import ...`（半初始化时会炸）。细节：[`handbook/settings.md`](handbook/settings.md)。
 - **数据库后端二选一**：连接参数统一 `DB_*`（`DB_ENGINE` / `DB_NAME` / `DB_USER` / `DB_HOST` /
-  `DB_PORT`，其它 ENGINE 值拒启动）；镜像认的 `POSTGRES_*` / `MYSQL_*` 由
-  `envs/db.env` 用 `${}` 嵌套（compose 以 env_file 加载，应用进程与 db 共用同一份）。
+  `DB_PORT`，其它 ENGINE 值拒启动）。库名 / 账号 / 凭据路径收敛在自包含的 `envs/db.env`
+  （镜像认的 `POSTGRES_*` / `MYSQL_*` 同文件 `${}` 嵌套；db 服务只加载它，Django 进程
+  由 base 补读）；`_env_or_file` 对 `/run/secrets/*` 做**双位置解析**（`envs/secrets/<同名>`
+  优先——宿主直跑，否则原路径——容器 secrets），宿主与容器共用同一份 `envs/secrets/*`。
   **compose 侧不由环境变量选择**：MySQL 定义内建在 `compose.yml`（默认，裸 `docker compose up -d`）；
   PostgreSQL 用 `docker compose -f compose.yml -f compose.db.yml up -d`——覆盖文件里
   `db: !override` **整体替换** db 服务（compose 2.24+；逐键合并会残留 MySQL 的 volumes /

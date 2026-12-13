@@ -262,16 +262,17 @@ healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。
 `secrets:` 只读挂到 `/run/secrets/*`。阿里云 AK/SK 已改由数据库条目维护（后台「外部连接配置」）。
 数据库连接参数集中在 **`envs/db.env`** 一份文件里，compose 直接用 `env_file` 加载它：
 
-- `envs/common.env` 里定义部署无关的 `DB_ENGINE` / `DB_NAME` / `DB_USER`，并在同一文件内嵌套出
-  `POSTGRES_DB=${DB_NAME}`、`MYSQL_DATABASE=${DB_NAME}`、`MYSQL_USER=${DB_USER}`；
-  `envs/db.env` 只补容器特有的凭据路径并嵌套 `POSTGRES_USER_FILE=${DB_USER_FILE}`、
+- `envs/db.env` 是**自包含的数据库层**（db 服务只加载它，Django 进程也读）：`DB_NAME` /
+  `DB_USER` 与凭据路径 `/run/secrets/*`，并在同一文件内嵌套出 `POSTGRES_DB=${DB_NAME}`、
+  `MYSQL_DATABASE=${DB_NAME}`、`MYSQL_USER=${DB_USER}`、`POSTGRES_USER_FILE=${DB_USER_FILE}`、
   `MYSQL_PASSWORD_FILE=${DB_PASSWORD_FILE}`；`DB_HOST` 是本机拓扑项，写在 `common.env`
   （全容器 `db`、宿主 app `127.0.0.1`）。
   这是 **env_file 自身的插值**（Compose 加载时展开）：镜像认的名字（`POSTGRES_DB` 等）靠
-  common.env 同文件内的 `${DB_NAME}` / `${DB_USER}` 嵌套出来，与部署方式无关的这三项只在
-  `common.env` 出现一次；
-- 五个应用进程与 db 容器都 `env_file: envs/db.env`：应用只认 `DB_*`（settings 的 `_env_or_file()`
-  读 `*_FILE`），db 镜像各取自己那份 `POSTGRES_*` / `MYSQL_*`，对方的变量被忽略；
+  db.env 同文件内的 `${DB_NAME}` / `${DB_USER}` 嵌套出来，与部署方式无关的这些项只在
+  `db.env` 出现一次；
+- 五个应用进程与 db 容器都加载 `envs/db.env`：应用只认 `DB_*`（settings 的 `_env_or_file()`
+  读 `*_FILE`，宿主直跑自动优先落到 `envs/secrets/<同名>`），db 镜像各取自己那份
+  `POSTGRES_*` / `MYSQL_*`，对方的变量被忽略；
 - compose.yml 内建的 mysql 服务经 `environment: DJANGO_ENV: ${DJANGO_ENV:-dev}` 拿到档位（初始化脚本判断生产），
   db 容器不读 `DB_HOST` / `REDIS_HOST`。
 

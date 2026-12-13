@@ -93,19 +93,15 @@ check_prod_required() {
         cfg_error "DJANGO_ALLOWED_HOSTS=$value 含 '*'：生产必须写具体域名/IP"
     fi
 
-    # DB / Redis 地址与凭据
+    # DB / Redis 地址（拓扑，在 common.env）与数据库凭据（在 db.env）
     for key in DB_HOST REDIS_HOST; do
         [ -n "$(read_key "$common" "$key")" ] || cfg_error "$key 为空（全容器填 db/redis，宿主 app 填 127.0.0.1）"
     done
-    value="$(read_key "$common" DB_PASSWORD_FILE)"
-    if [ -n "$value" ]; then
-        case "$value" in
-            /*) file="$value" ;;
-            *) file="$ROOT/$value" ;;
-        esac
-        [ -s "$file" ] || cfg_error "DB_PASSWORD_FILE=$value 指向的文件不存在或为空（bash envs/secrets/generate.sh）"
+    local db_env="$ROOT/envs/db.env"
+    if [ ! -f "$db_env" ]; then
+        cfg_error "envs/db.env 不存在（数据库凭据层，先 cp envs/example/*.env envs/）"
     else
-        [ -n "$(read_key "$common" DB_PASSWORD)" ] || cfg_error "缺少 DB_PASSWORD(_FILE)（数据库凭据）"
+        [ -n "$(read_key "$db_env" DB_PASSWORD_FILE)" ] || cfg_error "envs/db.env 缺少 DB_PASSWORD_FILE（数据库凭据）"
     fi
 
     # secrets 目录自检（容器侧 compose secrets 与宿主相对路径共用同一份；*_FILE 已启用时上面已逐项报错）
