@@ -14,6 +14,7 @@ GROUP_CHOICES = (
     ("dashboard", "大屏供数"),
     ("inspection", "巡检"),
     ("integration", "外部探活"),
+    ("cloud", "云资源同步"),
 )
 KIND_CHOICES = (
     ("beat", "周期调度"),
@@ -111,5 +112,13 @@ def entries() -> list[CatalogEntry]:
             group="inspection",
             description="按业务日期滚存巡检日表（INSPECTION_RETENTION_DAYS=0 时跳过）",
             crontab={"hour": settings.INSPECTION_PRUNE_HOUR, "minute": settings.INSPECTION_PRUNE_MINUTE},
+        ),
+        CatalogEntry(
+            name="aliyun-slb-sync",
+            task=settings.ALIYUN_SLB_SYNC_TASK,
+            display_name="阿里云 SLB 同步",
+            group="cloud",
+            description="采集阿里云 SLB 实例 / 监听 / 服务器组写配置行，并刷新负载均衡软资产",
+            interval_seconds=settings.ALIYUN_SLB_SYNC_SECONDS,
         ),
     ]

@@ -400,6 +400,7 @@ class PeriodicTaskCatalog(models.Model):
         ("dashboard", "大屏供数"),
         ("inspection", "巡检"),
         ("integration", "外部探活"),
+        ("cloud", "云资源同步"),
     )
 
     name = models.CharField(max_length=100, unique=True, verbose_name="条目标识", help_text="beat 型为调度条目名，chain 型为 Celery 任务全名")
