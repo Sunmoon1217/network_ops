@@ -1,10 +1,12 @@
-# 数据库后端模板：只被 compose.yml 的 db 服务 extends 引用，不能当 -f 传（否则两个库都会起）。
-# 连接参数不在这里：envs/db.env 把 DB_* 嵌套成镜像认的 POSTGRES_* / MYSQL_*。
-# extends 的三条硬约束与跨库差异见 handbook/deploy.md。
+# PostgreSQL 覆盖文件：默认不生效，显式加载才用——
+#   docker compose -f compose.yml -f compose.db.yml up -d
+# services.db 用 !override 整体替换 compose.yml 里内建的 MySQL 服务（compose 2.24+）：
+# 多文件合并默认只做按键合并，volumes / ports / healthcheck 会与 MySQL 残留并集，
+# command 也会残留——必须整体替换而不是逐键覆盖。连接参数与凭据路径仍在 envs/db.env。
 services:
-  postgresql:
-    image: ${DB_IMAGE_POSTGRES:-timescale/timescaledb:2.27.1-pg16}
+  db: !override
     container_name: netops-db
+    image: ${DB_IMAGE_POSTGRES:-timescale/timescaledb:2.27.1-pg16}
     restart: unless-stopped
     init: true
     env_file:
@@ -25,32 +27,3 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-
-  mysql:
-    image: ${DB_IMAGE_MYSQL:-mysql:8.0-oracle}
-    container_name: netops-db
-    restart: unless-stopped
-    init: true
-    # 显式钉住字符集与排序规则（大小写不敏感的唯一键差异在配置里可见）
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
-    env_file:
-      - envs/common.env
-      - envs/db.env
-    # 初始化脚本据此判断 prod 不授权测试库（根 .env 插值，与五个应用进程同源）
-    environment:
-      DJANGO_ENV: ${DJANGO_ENV:-dev}
-    secrets:
-      - db_password
-    volumes:
-      - mysql_data:/var/lib/mysql
-      # 首次初始化时授予测试库权限；已有数据卷需手动执行，见 entrypoint/mysql_init.sh
-      - ./entrypoint/mysql_init.sh:/docker-entrypoint-initdb.d/01-grant-test-db.sh:ro
-    ports:
-      - "${DB_PORT_MYSQL:-3306}:3306"
-    networks:
-      - internal
-    healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$(cat /run/secrets/db_password)\" --silent"]
-      interval: 10s
-      timeout: 5s
-      retries: 10

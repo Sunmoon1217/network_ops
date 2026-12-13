@@ -13,7 +13,7 @@
 | `db.env` | **数据库凭据层（仅容器）** | compose `env_file`（四个应用进程 + db 容器；排在 common.env **之后**） | docker secrets 的文件路径 `/run/secrets/*`，并 `${}` 嵌套成镜像认的 `POSTGRES_*_FILE` / `MYSQL_*_FILE`；排后面是为了盖掉 common.env 里宿主侧的相对 `*_FILE` 路径（见下） |
 | `gunicorn.env` | 服务层 | compose `env_file`（只给 app）+ `deploy-host.sh` source | gunicorn 启动参数，与部署方式无关（celery 旋钮已并入 `common.env`） |
 | `secrets/*` | 密钥 | 容器：`secrets` 挂载 `/run/secrets/*`；宿主/混合：经 common.env 的相对 `*_FILE` | 数据库凭据 + `django_secret_key`；只有密钥被 `.gitignore` 排除，见 `secrets/README.md` |
-| `.env`（项目根） | **compose 插值层** | **compose 自己**（`${VAR}`） | 宿主映射端口（`NGINX_PORT` / `DB_PORT_POSTGRES` / `DB_PORT_MYSQL` / `REDIS_HOST_PORT`）、数据库后端 `DB_SERVICE` / `DB_NAME` / `DB_USER`、镜像 tag、`DJANGO_ENV`、secrets 文件路径 |
+| `.env`（项目根） | **compose 插值层** | **compose 自己**（`${VAR}`） | 宿主映射端口（`NGINX_PORT` / `DB_PORT_POSTGRES` / `DB_PORT_MYSQL` / `REDIS_HOST_PORT`）、镜像 tag（`DB_IMAGE_*`）、`DJANGO_ENV`、secrets 文件路径 |
 
 > **策略参数不进 env 文件**：MCP 开关与限流、API 文档鉴权、AccessFlow 阈值、大屏采集周期、
 > 各 HTTP 超时、Dify 分段等，默认值集中在 `netops/settings/defaults.py`（按 `DJANGO_ENV`
@@ -143,10 +143,10 @@ migrate 加锁），所以多副本同时启动不会互相竞争；其它后端
 4. **同名配置的优先级**：环境变量覆盖配置文件（`env > conf/*.json > 代码默认`），与
    `load_dotenv(override=False)` 一致；只覆盖顶层单值（路径、TTL 等），数组 / 映射结构
    不做环境变量覆盖。
-5. **`DB_ENGINE` / `DB_NAME` / `DB_USER` 只在 `common.env` 定义一次**
-   （`DB_ENGINE=${DB_SERVICE:-<默认值>}`，镜像名在同一文件内嵌套）。`${}` 里的默认值是宿主直跑的
-   兜底后端：容器侧由根 `.env` 的 `DB_SERVICE` 插值、与默认值无关；`switch-db.sh` 切换后端时会同步
-   改写它，所以宿主不用再 `export DB_SERVICE`。
+5. **`DB_ENGINE` / `DB_NAME` / `DB_USER` 只在 `common.env` 定义一次**（`DB_ENGINE` 是
+   Django 驱动选择，PG 部署由 `switch-db.sh` 同步改写；镜像认的名字在同一文件内 `${}` 嵌套）。
+   compose 侧引擎选择**不走环境变量**：MySQL 内建在 `compose.yml`，PostgreSQL 用
+   `-f compose.db.yml` 覆盖。
 
 ## 这些文件入库吗？
 

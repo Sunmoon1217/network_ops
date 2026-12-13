@@ -1,21 +1,20 @@
 #!/bin/bash
-# 切换数据库后端（postgresql / mysql）：同步改写根 .env 的 DB_SERVICE 与 envs/common.env
-# 里 DB_ENGINE 的宿主默认值，并做只读自检（.env 五个数据库键、后端链路、内置库配置）。
+# 切换数据库引擎（postgresql / mysql）：改写 envs/common.env 的 DB_ENGINE 并做只读自检。
+# compose 侧不由环境变量选择：MySQL 内建在 compose.yml，PostgreSQL 用
+#   docker compose -f compose.yml -f compose.db.yml up -d（!override 整体替换 db 服务）。
 # 不改连接地址、不连库、不启停容器；完整语义见 handbook/deploy.md「MySQL 后端」。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENV_FILE="$ROOT/.env"
 COMMON_FILE="$ROOT/envs/common.env"
-ENV_KEYS="DB_SERVICE DB_IMAGE_POSTGRES DB_IMAGE_MYSQL DB_PORT_POSTGRES DB_PORT_MYSQL"
-TMP=""
+ENV_KEYS="DB_IMAGE_POSTGRES DB_IMAGE_MYSQL DB_PORT_POSTGRES DB_PORT_MYSQL"
 COMMON_TMP=""
 ENV_ERRORS=0
 ENV_WARNS=0
 CFG_ERRORS=0
 
 cleanup() {
-    if [ -n "$TMP" ] && [ -f "$TMP" ]; then rm -f "$TMP"; fi
     if [ -n "$COMMON_TMP" ] && [ -f "$COMMON_TMP" ]; then rm -f "$COMMON_TMP"; fi
     return 0
 }
@@ -29,12 +28,12 @@ usage() {
     cat <<'EOF'
 用法:
   ./scripts/switch-db.sh                    # 本帮助
-  ./scripts/switch-db.sh mysql              # 同步改写 .env 与 envs/common.env（检查通过才落盘）
-  ./scripts/switch-db.sh mysql --dry-run    # 只显示两个文件的改动，不写文件
-  ./scripts/switch-db.sh --check            # 只读自检：当前后端、.env 键、后端链路、内置库、连接地址
+  ./scripts/switch-db.sh mysql              # 改写 envs/common.env 的 DB_ENGINE（检查通过才落盘）
+  ./scripts/switch-db.sh mysql --dry-run    # 只显示改动与校验结果，不写文件
+  ./scripts/switch-db.sh --check            # 只读自检：当前引擎、compose 结构、envs 嵌套、凭据、连接地址
 
   --check 只报告问题、不改文件；有错误时退出码 1。
-后端取值: mysql（默认）| postgresql（CLI 也接受 pg/postgres/mariadb 别名）
+引擎取值: mysql（默认，compose.yml 内建）| postgresql（-f compose.db.yml 覆盖；CLI 也接受 pg/postgres 别名）
 EOF
 }
 
@@ -56,8 +55,6 @@ read_var() {
     value="$(read_key "$ENV_FILE" "$1")"
     printf '%s\n' "${value:-$2}"
 }
-
-read_service() { read_key "$ENV_FILE" DB_SERVICE; }
 
 # 某后端用的内置库镜像（只用于展示）
 image_for() {
@@ -111,13 +108,6 @@ check_env_file() {
         [ "$count" -eq 1 ] || env_error "$key 出现 $count 次（dotenv 取最后一个）"
         value="$(read_key "$file" "$key")"
         case "$key" in
-            DB_SERVICE)
-                case "$value" in
-                    postgresql|mysql) ;;
-                    "") env_error "DB_SERVICE 为空" ;;
-                    *) env_error "DB_SERVICE=$value 非法（compose 要用它选模板，只接受 postgresql / mysql）" ;;
-                esac
-                ;;
             DB_IMAGE_*)
                 [ -n "$value" ] || env_error "$key 为空"
                 ;;
@@ -132,7 +122,7 @@ check_env_file() {
     done
 
     if [ "$ENV_ERRORS" -eq 0 ] && [ "$ENV_WARNS" -eq 0 ]; then
-        info "  通过：5 个数据库键齐全且合法"
+        info "  通过：4 个数据库键齐全且合法"
     elif [ "$ENV_ERRORS" -eq 0 ]; then
         info "  通过（${ENV_WARNS} 处提示）"
     fi
@@ -149,46 +139,56 @@ block_of() {
 
 has() { printf '%s\n' "$1" | grep -qF -- "$2"; }
 
-# 内置 db 服务相关配置是否自洽：模板引用、envs 嵌套、卷与 secret 声明、凭据内容。
-# 纯文本核对——不解析 compose、不连库、不依赖 docker。
+# db 服务相关配置是否自洽：compose.yml 内建 MySQL / compose.db.yml 的 !override PostgreSQL、
+# envs 嵌套、卷与 secret 声明、凭据内容。纯文本核对——不解析 compose、不连库、不依赖 docker。
 check_internal_db() {
     local target="$1" db_env="$ROOT/envs/db.env" common="${2:-$ROOT/envs/common.env}"
     local block vol_block s vol name
 
-    block="$(block_of "$ROOT/compose.db.yml" "$target")"
-    if [ -z "$block" ]; then
-        cfg_error "compose.db.yml 缺少 ${target} 模板"
-        return
+    if [ "$target" = postgresql ]; then
+        # db: !override 行带后缀，block_of 的「行尾即键名」匹配不了，单独 awk
+        block="$(awk '
+            !inside && $0 ~ /^  db:( !override)?[[:space:]]*$/ { inside = 1; next }
+            inside && ($0 ~ /^[^[:space:]]/ || $0 ~ /^  [A-Za-z0-9_.-]+:/) { exit }
+            inside { print }
+        ' "$ROOT/compose.db.yml")"
+        if [ -z "$block" ]; then
+            cfg_error "compose.db.yml 缺少 db 服务（PostgreSQL 覆盖块）"
+            return
+        fi
+        grep -qF 'db: !override' "$ROOT/compose.db.yml" \
+            || cfg_error "compose.db.yml 的 db 服务必须用 'db: !override' 整体替换（逐键合并会残留 MySQL 的 volumes / ports / command）"
+        has "$block" 'envs/db.env'                            || cfg_error "postgresql 覆盖块没加载 envs/db.env，库拿不到 POSTGRES_*"
+        has "$block" '- db_user'                              || cfg_error "postgresql 覆盖块没挂 db_user secret，POSTGRES_USER_FILE 读不到"
+        has "$block" '- db_password'                          || cfg_error "postgresql 覆盖块没挂 db_password secret"
+        has "$block" 'postgres_data:/var/lib/postgresql/data' || cfg_error "postgresql 覆盖块的数据卷挂载点被改了"
+        has "$block" '}:5432"'                                || cfg_error "postgresql 覆盖块的容器端口不是 5432"
+        has "$block" 'pg_isready'                             || cfg_error "postgresql 覆盖块的 healthcheck 不是 pg_isready"
+    else
+        block="$(block_of "$ROOT/compose.yml" db)"
+        if [ -z "$block" ]; then
+            cfg_error "compose.yml 缺少内建的 db 服务（MySQL）"
+            return
+        fi
+        has "$block" 'envs/db.env'                            || cfg_error "mysql 服务没加载 envs/db.env，库拿不到 MYSQL_*"
+        has "$block" '- db_password'                          || cfg_error "mysql 服务没挂 db_password secret，MYSQL_ROOT_PASSWORD_FILE 读不到"
+        has "$block" 'mysql_data:/var/lib/mysql'              || cfg_error "mysql 服务的数据卷挂载点被改了"
+        has "$block" '}:3306"'                                || cfg_error "mysql 服务的容器端口不是 3306"
+        has "$block" 'mysqladmin ping'                        || cfg_error "mysql 服务的 healthcheck 不是 mysqladmin ping"
+        has "$block" 'mysql_init.sh'                          || cfg_error "mysql 服务没挂 mysql_init.sh（测试库授权）"
+        has "$block" 'DJANGO_ENV'                             || cfg_error "mysql 服务缺 DJANGO_ENV（mysql_init.sh 据此判断 prod 跳过授权）"
     fi
 
-    case "$target" in
-        postgresql)
-            has "$block" 'envs/db.env'                           || cfg_error "postgresql 模板没加载 envs/db.env，库拿不到 POSTGRES_*"
-            has "$block" '- db_user'                             || cfg_error "postgresql 模板没挂 db_user secret，POSTGRES_USER_FILE 读不到"
-            has "$block" '- db_password'                         || cfg_error "postgresql 模板没挂 db_password secret"
-            has "$block" 'postgres_data:/var/lib/postgresql/data' || cfg_error "postgresql 模板的数据卷挂载点被改了"
-            has "$block" '}:5432"'                               || cfg_error "postgresql 模板的容器端口不是 5432"
-            has "$block" 'pg_isready'                            || cfg_error "postgresql 模板的 healthcheck 不是 pg_isready"
-            ;;
-        mysql)
-            has "$block" 'envs/db.env'                           || cfg_error "mysql 模板没加载 envs/db.env，库拿不到 MYSQL_*"
-            has "$block" '- db_password'                         || cfg_error "mysql 模板没挂 db_password secret，MYSQL_ROOT_PASSWORD_FILE 读不到"
-            has "$block" 'mysql_data:/var/lib/mysql'             || cfg_error "mysql 模板的数据卷挂载点被改了"
-            has "$block" '}:3306"'                               || cfg_error "mysql 模板的容器端口不是 3306"
-            has "$block" 'mysqladmin ping'                       || cfg_error "mysql 模板的 healthcheck 不是 mysqladmin ping"
-            ;;
-    esac
-
-    # 顶层 volumes / secrets 不被 extends 继承，必须在 compose.yml 里声明
+    # 顶层 volumes / secrets 声明不会被覆盖文件继承，必须两套都在 compose.yml 里
     for s in postgres_data:network-ops-pgdata mysql_data:network-ops-mysqldata; do
         vol="${s%%:*}"; name="${s#*:}"
         vol_block="$(block_of "$ROOT/compose.yml" "$vol")"
-        [ -n "$vol_block" ] || cfg_error "compose.yml 的 volumes 没声明 ${vol}（extends 不继承顶层 volumes）"
+        [ -n "$vol_block" ] || cfg_error "compose.yml 的 volumes 没声明 ${vol}"
         has "$vol_block" "name: $name" || cfg_error "compose.yml 的 ${vol} 名字应为 $name"
     done
-    for s in db_user db_password; do
+    for s in db_user db_password django_secret_key; do
         vol_block="$(block_of "$ROOT/compose.yml" "$s")"
-        [ -n "$vol_block" ] || cfg_error "compose.yml 的 secrets 没声明 $s（${target} 模板引用了它）"
+        [ -n "$vol_block" ] || cfg_error "compose.yml 的 secrets 没声明 $s"
         has "$vol_block" 'file:' || cfg_error "compose.yml 的 secrets.$s 没有 file: 源"
     done
 
@@ -236,17 +236,13 @@ check_internal_db() {
     fi
 }
 
-# 后端链路：一个开关 → Django 驱动 / compose 模板选择
+# 引擎链路：common.env 的 DB_ENGINE（Django 驱动）与 compose 侧结构各归各，检查不串档
 check_chain() {
     local target="$1" common="${2:-$ROOT/envs/common.env}" other
-    local expected="DB_ENGINE=\${DB_SERVICE:-${target}}"
+    local expected="DB_ENGINE=${target}"
 
     grep -qF "$expected" "$common" \
-        || cfg_error "envs/common.env 的 DB_ENGINE 应为 ${expected}（宿主默认值跟随当前后端；运行 ./scripts/switch-db.sh ${target} 同步）"
-    grep -qE "^  ${target}:[[:space:]]*$" "$ROOT/compose.db.yml" \
-        || cfg_error "compose.db.yml 缺少 ${target} 模板"
-    grep -qF 'service: ${DB_SERVICE:-mysql}' "$ROOT/compose.yml" \
-        || cfg_error "compose.yml 的 db 服务应写 service: \${DB_SERVICE:-mysql}"
+        || cfg_error "envs/common.env 的 DB_ENGINE 应为 ${expected}（运行 ./scripts/switch-db.sh ${target} 同步）"
 
     for other in db gunicorn; do
         if grep -qE '^[[:space:]]*DB_ENGINE=' "$ROOT/envs/$other.env" 2>/dev/null; then
@@ -306,11 +302,15 @@ report() {
     local target="$1" image
     image="$(image_for "$target")"
     info ""
-    info "后端     : $target"
-    info "镜像     : $image（仅内置 db 服务使用）"
-    info "部署     : docker compose up -d        # 应用按 common.env 的 DB_HOST 连库"
-    info "宿主直跑 : ./scripts/deploy-host.sh deploy（common.env 默认值已同步为 $target；进程环境仍可覆盖）"
-    info "回滚     : ./scripts/switch-db.sh <另一个后端>    # 内置库的旧卷仍在，外部库不受影响"
+    info "引擎     : $target"
+    info "镜像     : $image"
+    if [ "$target" = postgresql ]; then
+        info "部署     : docker compose -f compose.yml -f compose.db.yml up -d"
+    else
+        info "部署     : docker compose up -d        # MySQL 内建，无需 -f"
+    fi
+    info "宿主直跑 : ./scripts/deploy-host.sh deploy（进程环境仍可覆盖）"
+    info "回滚     : ./scripts/switch-db.sh <另一个引擎>    # 内置库的旧卷仍在，外部库不受影响"
     show_endpoints "$target"
     if [ "$target" = mysql ]; then
         info ""
@@ -341,33 +341,33 @@ main() {
     [ -z "$target" ] || target="$(normalize "$target")"
 
     local current
-    current="$(read_service)"
-    [ -n "$current" ] || die ".env 缺少 DB_SERVICE= 这一行（容器侧靠它选后端）"
+    current="$(read_key "$COMMON_FILE" DB_ENGINE)"
+    [ -n "$current" ] || current=mysql
 
     # --check：只读自检 + 校验，逐项打印结果，发现问题全部列出来，不改文件
     if [ "$check_only" -eq 1 ]; then
         local backend="$current" before
         if [ -n "$target" ]; then backend="$target"; fi
 
-        info "当前后端 : DB_SERVICE=$current（$(image_for "$current")，仅内置 db 服务使用）"
+        info "当前引擎 : DB_ENGINE=$current（common.env；$(image_for "$current")）"
         if [ "$backend" != "$current" ]; then
-            info "目标后端 : $backend（$(image_for "$backend")）"
+            info "目标引擎 : $backend（$(image_for "$backend")）"
         fi
 
         check_env_file "$ENV_FILE"
 
         before=$CFG_ERRORS
-        info "后端链路 :"
+        info "引擎链路 :"
         check_chain "$backend"
         if [ "$CFG_ERRORS" -eq "$before" ]; then
-            info "  通过：DB_SERVICE → DB_ENGINE 连接点、compose 模板与 extends 写法"
+            info "  通过：common.env 的 DB_ENGINE 与 compose 侧结构（内建 mysql / !override 覆盖）一致"
         fi
 
         before=$CFG_ERRORS
         info "内置库（$backend）："
         check_internal_db "$backend"
         if [ "$CFG_ERRORS" -eq "$before" ]; then
-            info "  通过：模板 / 卷与 secret 声明 / envs 嵌套 / 凭据一致"
+            info "  通过：服务定义 / 卷与 secret 声明 / envs 嵌套 / 凭据一致"
         fi
 
         info "连接地址 :"
@@ -388,31 +388,23 @@ main() {
         return 0
     fi
 
-    # 候选文件：同时换 DB_SERVICE 与 common.env 的宿主默认值，检查通过才落盘
-    TMP="$(mktemp "$ROOT/.env.tmp.XXXXXX")"
+    # 候选文件：改写 common.env 的 DB_ENGINE，检查通过才落盘（根 .env 不参与引擎选择）
     COMMON_TMP="$(mktemp "$ROOT/common.env.tmp.XXXXXX")"
-    cp "$ENV_FILE" "$TMP"
     cp "$COMMON_FILE" "$COMMON_TMP"
-    sed -i -E "s|^([[:space:]]*DB_SERVICE=)[^#[:space:]]*(.*)$|\1${target}\2|" "$TMP"
-    # 只替换 ${DB_SERVICE:-...} 里的默认值，保留 ${} 插值链路与行尾内容
-    sed -i -E 's|^([[:space:]]*DB_ENGINE=\$\{DB_SERVICE:-)[^}]*\}|\1'"${target}"'}|' "$COMMON_TMP"
-    chmod --reference="$ENV_FILE" "$TMP" 2>/dev/null || true
+    sed -i -E "s|^([[:space:]]*DB_ENGINE=)[^#[:space:]]*(.*)$|\1${target}\2|" "$COMMON_TMP"
     chmod --reference="$COMMON_FILE" "$COMMON_TMP" 2>/dev/null || true
 
-    check_env_file "$TMP"
     check_config "$target" "$COMMON_TMP"
-    if [ "$ENV_ERRORS" -gt 0 ] || [ "$CFG_ERRORS" -gt 0 ]; then
-        die "配置检查未通过（.env 错误 $ENV_ERRORS / 配置错误 $CFG_ERRORS），两个文件都未改动"
+    if [ "$CFG_ERRORS" -gt 0 ]; then
+        die "配置检查未通过（配置错误 $CFG_ERRORS），envs/common.env 未改动"
     fi
 
-    if cmp -s "$ENV_FILE" "$TMP" && cmp -s "$COMMON_FILE" "$COMMON_TMP"; then
+    if cmp -s "$COMMON_FILE" "$COMMON_TMP"; then
         info "当前已经是 ${target}，无需改动"
         report "$target"
         return 0
     fi
 
-    info "--- .env 改动 ---"
-    diff -u --label .env --label .env.new "$ENV_FILE" "$TMP" || true
     info "--- envs/common.env 改动 ---"
     diff -u --label envs/common.env --label envs/common.env.new "$COMMON_FILE" "$COMMON_TMP" || true
 
@@ -422,12 +414,10 @@ main() {
         return 0
     fi
 
-    mv "$TMP" "$ENV_FILE"
-    TMP=""
     mv "$COMMON_TMP" "$COMMON_FILE" || die "envs/common.env 写入失败；请重跑 ./scripts/switch-db.sh ${target} 修正"
     COMMON_TMP=""
     info ""
-    info "已写入 $ENV_FILE 与 $COMMON_FILE"
+    info "已写入 $COMMON_FILE"
     report "$target"
 }
 

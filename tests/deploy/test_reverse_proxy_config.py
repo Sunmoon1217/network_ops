@@ -123,14 +123,15 @@ def test_app_and_worker_share_the_django_runtime_env_file():
     db 由 extends 引入，读 common.env（库名/账号）+ db.env（凭据路径）。
     """
     compose = COMPOSE_FILE.read_text(encoding="utf-8")
-    db_templates = COMPOSE_DB_FILE.read_text(encoding="utf-8")
     common_env = _env_file("common.env")
 
     assert "DJANGO_CSRF_TRUSTED_ORIGINS=" in common_env
-    assert compose.count("- envs/common.env") == 5
-    # db 的两个模板也要读 common.env（库名/账号在里面），外加只给容器的 db.env
-    assert db_templates.count("- envs/common.env") == 2
-    assert db_templates.count("- envs/db.env") == 2
+    # 五个应用进程 + 内建 MySQL db 服务都注入 common.env
+    assert compose.count("- envs/common.env") == 6
+    # PostgreSQL 覆盖文件（compose.db.yml 的 !override db）同样读 common.env + db.env
+    db_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
+    assert "- envs/common.env" in db_override
+    assert "- envs/db.env" in db_override
 
 
 def test_each_service_only_gets_its_own_env_file():
@@ -158,21 +159,20 @@ def test_each_service_only_gets_its_own_env_file():
     # 四个应用进程都加载 db.env（数据库连接只在那一份里维护）
     assert "- envs/db.env" in app_block
     assert "- envs/db.env" in worker_block
-    # db 由 extends 引入，只读 db.env；gunicorn 的服务级旋钮不许串进去
-    db_templates = COMPOSE_DB_FILE.read_text(encoding="utf-8")
-    assert db_templates.count("- envs/db.env") == 2
-    for service_key in ("  postgresql:", "  mysql:"):
-        db_block = db_templates.split(service_key)[1].split("\n\n")[0]
-        assert "- envs/common.env" in db_block, service_key
-        assert "- envs/db.env" in db_block, service_key
-        assert "- envs/gunicorn.env" not in db_block, service_key
+    # db（mysql 内建在 compose.yml）与 PostgreSQL 覆盖都不吃 gunicorn 旋钮
+    mysql_db_block = compose.split("  db:")[1].split("  redis:")[0]
+    pg_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
+    for block, name in ((mysql_db_block, "compose.yml 的 db"), (pg_override, "compose.db.yml 的 db")):
+        assert "- envs/common.env" in block, name
+        assert "- envs/db.env" in block, name
+        assert "- envs/gunicorn.env" not in block, name
 
 
 def test_db_deployment_independent_vars_live_once_in_common_env():
     """`DB_ENGINE` / `DB_NAME` / `DB_USER` 与部署方式无关 → 只在 common.env 定义一次，
     镜像认的名字在同一文件内用 ${} 嵌套；层文件（container/host/db.env）不再重复。"""
     common = _env_file("common.env")
-    assert re.search(r"^DB_ENGINE=\$\{DB_SERVICE:-(postgresql|mysql)\}$", common, re.M), "DB_ENGINE 必须用 ${DB_SERVICE:-<后端>} 形式；默认值由 switch-db.sh 同步，允许两种后端"
+    assert re.search(r"^DB_ENGINE=(postgresql|mysql)$", common, re.M), "DB_ENGINE 必须是显式后端值；切换由 switch-db.sh 同步改写，允许两种后端"
     assert "POSTGRES_DB=${DB_NAME}" in common
     assert "MYSQL_DATABASE=${DB_NAME}" in common
     assert "MYSQL_USER=${DB_USER}" in common
@@ -225,12 +225,13 @@ def test_db_credentials_come_from_secrets_not_plaintext_env():
         assert name not in compose
     assert "ALIYUN_" not in _env_file("common.env")
 
-    # 两个数据库模板都要拿到凭据：PG 用 user+password，MySQL 的用户名走环境变量、只挂 password
-    db_templates = COMPOSE_DB_FILE.read_text(encoding="utf-8")
-    pg_block = db_templates.split("  postgresql:")[1].split("\n\n")[0]
-    mysql_block = db_templates.split("  mysql:")[1]
-    assert "- db_user" in pg_block and "- db_password" in pg_block
+    # 两种引擎都要拿到凭据：PG 用 user+password（compose.db.yml 的 !override 覆盖块），
+    # MySQL 的用户名走环境变量（common.env 的 MYSQL_USER 嵌套）、只挂 password（compose.yml 内建块）
+    db_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
+    mysql_block = compose.split("  db:")[1].split("  redis:")[0]
+    assert "- db_user" in db_override and "- db_password" in db_override
     assert "- db_password" in mysql_block
+    assert "db: !override" in db_override
 
     # 不再有从 .env 插值的明文凭据，也没有直接写死的明文变量
     assert "${DB_PASSWORD:-" not in compose
