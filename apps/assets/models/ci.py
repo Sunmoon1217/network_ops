@@ -4,6 +4,8 @@ import uuid
 
 from django.db import models
 
+from .network import Cabinet, cabinet_location_label
+
 
 class CIType:
     """资产类型标识（字符串常量，刻意不用 Enum：同值字符串与 Enum 成员哈希不同）。
@@ -120,9 +122,32 @@ class PhysicalServer(_CIExtension):
     os = models.CharField(max_length=100, blank=True, default="", verbose_name="操作系统")
     serial_number = models.CharField(max_length=100, blank=True, default="", verbose_name="序列号")
 
+    # 位置二态：cabinet 非空即已上架（沿链取数据中心/机房），为空时看存储位置
+    cabinet = models.ForeignKey(
+        Cabinet,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="physical_servers",
+        verbose_name="所属机柜",
+    )
+    u_position = models.PositiveIntegerField(null=True, blank=True, verbose_name="起始U位")
+    u_size = models.PositiveIntegerField(null=True, blank=True, verbose_name="占用U数")
+    storage_location = models.CharField(max_length=255, blank=True, default="", verbose_name="存储位置")
+
     class Meta:
         verbose_name = "物理机"
         verbose_name_plural = verbose_name
+
+    @property
+    def racked(self) -> bool:
+        """上架状态由 cabinet 派生，不落状态字段避免两处漂移；FK 为空时访问不发查询。"""
+        return self.cabinet is not None
+
+    @property
+    def location_display(self) -> str:
+        """已上架给机柜链（含 U 位），未上架给存储位置；两者都空给空串。"""
+        return cabinet_location_label(self.cabinet, self.u_position) or self.storage_location
 
 
 class VirtualMachine(_CIExtension):

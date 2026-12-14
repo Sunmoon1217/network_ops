@@ -123,6 +123,23 @@ API（`/api/assets/`）：`configuration-items/`（列表支持 `?ci_type=`、`s
 `physical-servers/`、`virtual-machines/`、`database-instances/`、`application-services/`。
 列表分页走全局 `StandardPagination`，统一检索直接在主表上做，不需要把配置链全量算进内存。
 
+### 实物资产位置二态（上架 ⇄ 存储）
+
+实物资产只有 `Device` 与 `PhysicalServer` 两类载体，位置口径同款：**上架状态不落字段，
+由 `cabinet` 是否为空派生**（`racked` 属性）——落状态字段必然与机柜外键漂移。
+
+| 状态 | 判据 | 展示（`location_display`） | 字段 |
+|------|------|------|------|
+| 已上架 | `cabinet` 非空 | `数据中心 / 机房 / 机柜 U<起始U位>`（`cabinet_location_label` 拼 `Cabinet.__str__` 链） | `cabinet` FK（`SET_NULL`）+ `u_position`；占用 U 数设备侧是 `height`、物理机侧是 `u_size` |
+| 未上架 | `cabinet` 为空 | `storage_location` 文本（库房 / 货架，自由录入） | `storage_location`；两者都空给空串（未录入，不算错误） |
+
+- 下架 = 清空 `cabinet`，`storage_location` 保留作去向记录；机柜删除 `SET_NULL`，不连带删资产台账。
+- API：序列化器带只读 `racked` / `location_display`；`devices/` 与 `physical-servers/` 都支持
+  `?racked=true|false`（机柜容量统计用 true、库存盘点用 false；其它值忽略）。
+- 软资产没有位置概念：虚拟机 / 数据库实例 / 应用服务的「在哪」是部署关系，归 T3（`runs_on` 等），
+  不为它们造位置字段，也不需要「物理资产 / 软资产」中间分类层——位置是实物资产专属属性，放各自表上。
+- 迁移 `0045_device_storage_location_physicalserver_cabinet_and_more`：`Device.storage_location` + `PhysicalServer` 位置四字段。
+
 ## 统一关系表（T3）
 
 T3 只做**跨类型关系的录入与查询**，不物化传递闭包、不替代现有外键 / M2M。

@@ -109,7 +109,7 @@ class DeviceGroupMemberViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class DeviceViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = with_management_address(Device.objects.select_related("idc", "cabinet", "security_zone", "device_model").all())
+    queryset = with_management_address(Device.objects.select_related("idc", "cabinet", "cabinet__room", "cabinet__room__datacenter", "security_zone", "device_model").all())
     serializer_class = DeviceSerializer
     search_fields = ("hostname", "management_address")
     ordering_fields = ("hostname", "created_at")
@@ -122,6 +122,12 @@ class DeviceViewSet(viewsets.ReadOnlyModelViewSet):
         idc = self.request.query_params.get("idc")
         if idc:
             qs = qs.filter(idc_id=idc)
+        # 上架状态过滤：cabinet 非空即已上架（与模型的 racked 口径一致）
+        racked = self.request.query_params.get("racked")
+        if racked == "true":
+            qs = qs.filter(cabinet__isnull=False)
+        elif racked == "false":
+            qs = qs.filter(cabinet__isnull=True)
         return qs
 
 
@@ -231,10 +237,20 @@ class PhysicalServerViewSet(viewsets.ReadOnlyModelViewSet):
     from assets.models import PhysicalServer
     from assets.serializers.asset import PhysicalServerSerializer
 
-    queryset = PhysicalServer.objects.select_related("ci").all()
+    queryset = PhysicalServer.objects.select_related("ci", "cabinet", "cabinet__room", "cabinet__room__datacenter").all()
     serializer_class = PhysicalServerSerializer
     search_fields = ("hostname", "serial_number", "ci__name", "ci__ci_id")
     ordering_fields = ("hostname", "created_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        # 上架状态过滤：cabinet 非空即已上架（与模型的 racked 口径一致）
+        racked = self.request.query_params.get("racked")
+        if racked == "true":
+            qs = qs.filter(cabinet__isnull=False)
+        elif racked == "false":
+            qs = qs.filter(cabinet__isnull=True)
+        return qs
 
 
 class VirtualMachineViewSet(viewsets.ReadOnlyModelViewSet):

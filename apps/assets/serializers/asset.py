@@ -80,6 +80,11 @@ class DeviceSerializer(ParentClass):
 
     room_name = serializers.CharField(source="cabinet.room.name", read_only=True, default="")
 
+    # 位置二态：已上架（cabinet 非空）给机柜链，未上架给存储位置
+    racked = serializers.BooleanField(read_only=True)
+
+    location_display = serializers.CharField(read_only=True)
+
     security_zone_name = serializers.CharField(source="security_zone", read_only=True, default="")
 
     device_model_name = serializers.CharField(source="device_model", read_only=True, default="")
@@ -185,6 +190,11 @@ class CIExtensionSerializerMixin:
 @model(model=models.PhysicalServer)
 class PhysicalServerSerializer(CIExtensionSerializerMixin, ParentClass):
     EXPECTED_CI_TYPE = models.CIType.PHYSICAL_SERVER
+
+    # 位置二态：已上架（cabinet 非空）给机柜链，未上架给存储位置
+    racked = serializers.BooleanField(read_only=True)
+
+    location_display = serializers.CharField(read_only=True)
 
 
 @model(model=models.VirtualMachine)

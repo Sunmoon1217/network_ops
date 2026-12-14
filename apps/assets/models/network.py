@@ -98,6 +98,17 @@ class Cabinet(models.Model):
         super().save(*args, **kwargs)
 
 
+def cabinet_location_label(cabinet: Cabinet | None, u_position: int | None) -> str:
+    """已上架的位置串：「数据中心 / 机房 / 机柜 U<起始U位>」；机柜为空给空串。
+
+    物理资产位置二态共用：Device 与 PhysicalServer 的 ``location_display`` 上架分支都调它。
+    """
+    if cabinet is None:
+        return ""
+    pos = f" U{u_position}" if u_position is not None else ""
+    return f"{cabinet}{pos}"
+
+
 class Vendor(models.Model):
     name = models.CharField(max_length=50, unique=True, verbose_name="厂商名称")
     name_en = models.CharField(max_length=100, blank=True, default="", verbose_name="英文名")
@@ -175,6 +186,8 @@ class Device(models.Model):
     )
     u_position = models.PositiveIntegerField(blank=True, null=True, verbose_name="起始U位")
     height = models.PositiveIntegerField(default=1, verbose_name="设备高度(U)")
+    # 位置二态：cabinet 非空即已上架（上架分支见 location_display），为空时看存储位置
+    storage_location = models.CharField(max_length=255, blank=True, default="", verbose_name="存储位置")
     remark = models.TextField(blank=True, default="", verbose_name="备注")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
@@ -186,6 +199,16 @@ class Device(models.Model):
 
     def __str__(self):
         return self.hostname
+
+    @property
+    def racked(self) -> bool:
+        """上架状态由 cabinet 派生，不落状态字段避免两处漂移；FK 为空时访问不发查询。"""
+        return self.cabinet is not None
+
+    @property
+    def location_display(self) -> str:
+        """已上架给机柜链（含 U 位），未上架给存储位置；两者都空给空串。"""
+        return cabinet_location_label(self.cabinet, self.u_position) or self.storage_location
 
 
 class DeviceGroup(models.Model):
