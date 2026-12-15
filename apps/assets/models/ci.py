@@ -4,7 +4,7 @@ import uuid
 
 from django.db import models
 
-from .network import Cabinet, cabinet_location_label
+from .dcim import Cabinet, cabinet_location_label
 
 
 class CIType:

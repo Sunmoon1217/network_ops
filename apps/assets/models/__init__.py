@@ -25,22 +25,25 @@ from .ci import (
     _CIExtension,
 )
 from .cloud import AliyunVPC, AliyunVRouterTable, AliyunVSwitch
-from .network import (
+from .dcim import (
     Cabinet,
     DataCenter,
+    Room,
+    SecurityZone,
+)
+from .device import (
     Device,
     DeviceGroup,
     DeviceGroupMember,
     DeviceModel,
-    IPAddress,
-    Room,
-    SecurityZone,
     ServerOwner,
+    Vendor,
+)
+from .ipam import (
+    IPAddress,
     Subnet,
     SubnetUsageLog,
     Tag,
-    Topology,
-    Vendor,
 )
 from .registry import CI_OBJECT_CHOICES, CIObjectLink, CIObjectType
 from .relations import (
@@ -52,6 +55,7 @@ from .soft_assets import (
     DomainAsset,
     LoadBalancerService,
 )
+from .topology import Topology
 
 __all__ = [
     "ACCESS_CI_TYPES",

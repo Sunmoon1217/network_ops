@@ -3,33 +3,50 @@
 ## 模型
 
 模型用 `apps/assets/models/` 包，`__init__.py` **只做 re-export、不写模型定义**，并用
-`__all__` 显式列出全部公开名字（与 `analysis/models/` 同一套做法，不用 `noqa: F401`）：
-历史网络域模型集中在 `network.py`（原单文件 `models.py` 的内容一字未改，35 处跨类直接引用
-都还在同一模块，无循环 import），统一配置项体系（T1）在 `ci.py`，接入信息在 `access.py`。`from assets.models import X`
-与 `app_label` 不变，历史迁移照样对得上。
-**不能同时留 `models.py` 与 `models/`**（包优先，单文件被静默忽略）。配置解析产物都继承
-`ConfigBase`，`purge_configs` 用 `ConfigBase.__subclasses__()` 运行时枚举它们（当前 24 个子类，
-其中 22 个已配 Saver）。
+`__all__` 显式列出全部公开名字（与 `analysis/models/` 同一套做法，不用 `noqa: F401`）。
+**不能同时留 `models.py` 与 `models/`**（包优先，单文件被静默忽略）。
+`from assets.models import X` 与 `app_label` 不变：模型类在包内换文件只影响 Python 路径，
+迁移只认 `app_label` + 模型名，历史迁移不受影响（2026-12 分组重构实测零迁移）。
 
-> **配置行正在迁往 `configs` 域**（2026-11-16 起，见
-> [`design/assets-configs.md`](design/assets-configs.md)）：`ConfigBase` 与 `Vlan`
-> 已经搬走（`from configs.models import Vlan`），其余 23 个子类仍在 `assets/models/network.py`。
-> 下表的「配置基类 / 网络」两行是**迁移中的现状**，不是终态——终态里它们全在 `configs`，
-> assets 只留 DCIM / 设备台账 / IPAM / CI 台账。
+### 模块分组（2026-12 重构）
 
-| 领域 | 模型 |
-|------|------|
-| DCIM | SecurityZone, DataCenter, Room, Cabinet |
-| 设备 | Vendor, DeviceModel, Device, DeviceConfig, DeviceAccount, DeviceGroup, DeviceGroupMember |
-| 接入 | AssetAccess（管理地址 + 连接凭据，挂 `ConfigurationItem`） |
-| 配置基类 | `ConfigBase`（已迁 `configs`；被 Vrf / Interface / LTM / GTM / 防火墙等模型继承） |
-| 网络 | Vlan（已迁 `configs`）, Vrf, Interface, SnmpConfig, NtpConfig, SyslogConfig |
-| 负载均衡 LTM | LtmVirtualServer, LtmPool, LtmPoolMember, LtmProfile, LtmIRule, LtmSNAT, LtmPersist |
-| 全局负载均衡 GTM | GtmDatacenter, GtmWideip, GtmPool, GtmServer, GtmVServer |
-| 防火墙 | AddressBook, Service, Policy, NatRule |
-| IPAM | Tag, Subnet, IPAddress, SubnetUsageLog |
-| 路由与其它 | Route, Topology, ArpMac |
-| 人工维护 | ServerOwner（服务器 IP ↔ 负责人；不从设备配置提取，故不进 `ConfigBase`） |
+原 `network.py`（历史单文件 `models.py` 的搬运）按域拆成四个内聚文件；配置行
+（`ConfigBase` 与全部子类）已迁往 `configs`（见
+[`design/assets-configs.md`](design/assets-configs.md)），assets 终态达成——只留
+DCIM / 设备台账 / IPAM / CI 台账：
+
+| 模块 | 职责 | 模型 |
+|------|------|------|
+| `dcim.py` | 位置维度（不是资产，不进 CI） | SecurityZone, DataCenter, Room, Cabinet + `cabinet_location_label` |
+| `device.py` | 设备台账 | Vendor, DeviceModel, Device, DeviceGroup, DeviceGroupMember, ServerOwner |
+| `ipam.py` | IPAM（软资产，T4 登记） | Tag, Subnet, IPAddress, SubnetUsageLog |
+| `topology.py` | 图数据（单模型） | Topology |
+| `ci.py` | 统一配置项体系（T1） | CIType, ConfigurationItem, `_CIExtension`, PhysicalServer, VirtualMachine, DatabaseInstance, ApplicationService |
+| `access.py` | 接入信息 | AccessType, AssetAccess |
+| `registry.py` | 存量登记（T4） | CIObjectLink |
+| `relations.py` | 统一关系表（T3） | CIRelationship |
+| `soft_assets.py` | 软资产归并（T4） | DomainAsset, LoadBalancerService |
+| `cloud.py` | 云资源缓存 | AliyunVPC, AliyunVSwitch, AliyunVRouterTable |
+
+包内依赖单向无环：`dcim`（零依赖）← `device` ← `ipam`；`ci` 只依赖 `dcim`（机柜外键）；
+`access` / `registry` / `soft_assets` 只依赖 `ci`。配置解析产物都继承 `configs.ConfigBase`，
+`purge_configs` 用 `ConfigBase.__subclasses__()` 运行时枚举清理，台账模型刻意不继承它。
+
+### 模型关系（外键 / 关联一览）
+
+| 关系 | 删除行为 | 说明 |
+|------|----------|------|
+| `Room → DataCenter`、`Cabinet → Room` | CASCADE | DCIM 三层链，机房 / 机柜随上层删除 |
+| `Device → device_model → vendor` | CASCADE | 型号 / 厂商删除则关联设备无意义 |
+| `Device → idc / cabinet / security_zone` | SET_NULL | 位置与分区删了设备还在；`idc` 是直挂数据中心的旧字段，与 `cabinet` 链并存 |
+| `DeviceGroupMember → group + device` | CASCADE | `(group, device)` 唯一；同一设备可进多个组 |
+| `PhysicalServer.cabinet → Cabinet` | SET_NULL | 位置二态见下文「实物资产位置二态」 |
+| `IPAddress → subnet / security_zone / device` | SET_NULL | 资产身份是 IP 自身，不依赖归属 |
+| `Subnet.parent → self`、`Subnet.tags M2M Tag`、`SubnetUsageLog → subnet` | CASCADE | 网段树 / 标签 / 使用率快照 |
+| 4 张 `_CIExtension` 扩展表、`CIObjectLink`、`AssetAccess` → `ConfigurationItem` | CASCADE / OneToOne | 公共属性上收主表；扩展 `save()` 校验 `ci_type` 匹配 |
+| `CIRelationship` 两端 | 无外键 | 只存 `ci_id` 字符串，引用完整性由序列化器录入时校验（孤儿行代价见「统一关系表」） |
+| `cloud.py` 三表 | 无源表外键 | 外部事实的副本，可整表重建 |
+| `ServerOwner` / `Topology` | 独立 | 人工维护映射 / 图数据 JSON，不挂任何外键 |
 
 两条容易踩的：`Topology` 是单模型，图数据存 `graph_data` JSON，没有独立的节点/边表；
 `Device` 不再存地址，管理地址与凭据统一在 `AssetAccess`（见下文「资产接入信息」）。
