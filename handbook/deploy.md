@@ -341,7 +341,7 @@ docker compose -f docker/compose.yml exec -u root db sh /docker-entrypoint-initd
 |----|-----------|-------|------|
 | `AccessFlow.device_ids` / `policy_ids` 的索引 | `GinIndex` | JSON 列不能直接建索引（3152） | 建表不带索引，按后端补建（`operator.0002`）：PG 用 `CREATE INDEX ... USING gin`，MySQL 8.0.17+ 用多值索引 `((CAST(col AS UNSIGNED ARRAY)))`。20 万行实测：MySQL 全表扫描 160 ms → 1.3 ms，写入约 +50%；PG 顺序扫描 47 ms → GIN 1.5 ms |
 | `Service` 五列自然键 | 3108 字节没问题 | 超 InnoDB 3072 字节上限（1071） | 按后端分建：PG 普通唯一约束，MySQL 函数唯一索引 `(device_id, MD5(CONCAT_WS(...)))`（`assets.0029`） |
-| 大小写 | 唯一键与 `exact` 区分大小写 | `utf8mb4_0900_ai_ci` 不区分 | 已知差异：普通唯一键会把 `SW-01` / `sw-01` 判重；上面那个函数索引按字节哈希，仍区分 |
+| 大小写 | 唯一键与 `exact` 区分大小写 | 默认 `utf8mb4_0900_ai_ci` 不区分 | 全库统一 `utf8mb4_0900_as_cs`（区分大小写/重音、NO PAD，与 PG varchar 等值语义一致）：新部署由 compose 的 `--collation-server` pin 继承，存量数据卷由 `configs.0007` 全表 `CONVERT`（幂等跳过已一致的表，库默认值一并 `ALTER DATABASE`）；都不动模型 state，`ai_ci -> as_cs` 相等集合单调变小、零预检 |
 | DDL 回滚 | 迁移失败可回滚 | DDL 隐式提交，回滚不了 | 迁移失败会留半套 schema；MySQL 部署以「删库重建」为恢复手段，见下 |
 | `bulk_create` 取主键 | 支持 `RETURNING` | 不支持 | `assets/services/registry.py` 按 `ci_id` 查回主键再回填；其余代码不用返回值 |
 | 事务级串行锁 | `pg_advisory_xact_lock`，事务结束自动释放 | 只有会话级 `GET_LOCK`，必须**提交后**释放 | `apps/assets/services/db_locks.py`：MySQL 锁放 `atomic()` 外层（获取 → 事务 → 释放）；提前释放会让别的进程在提交前拿锁、读到旧数据。锁名带库名前缀，xdist 各 worker 不互阻塞 |

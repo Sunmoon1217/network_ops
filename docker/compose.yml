@@ -41,8 +41,9 @@ services:
     image: ${DB_IMAGE_MYSQL:-mysql:8.0-oracle}
     restart: unless-stopped
     init: true
-    # 显式钉住字符集与排序规则（大小写不敏感的唯一键差异在配置里可见）
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    # 显式钉住字符集与排序规则：as_cs 区分大小写与重音、NO PAD，与 PG varchar 等值
+    # 语义一致（存量数据卷由 configs.0007 全表 CONVERT，幂等跳过已一致的表）
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_as_cs"]
     environment:
       DJANGO_ENV: ${DJANGO_ENV:-dev}
     # db 自包含：库名 / 账号 / 凭据路径全在 db.env，不加载 common.env
