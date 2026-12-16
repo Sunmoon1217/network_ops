@@ -1,7 +1,8 @@
-"""分析域模型包：本文件只做 re-export，模型定义在 ``accessflow`` / ``alarm``
-子模块；``from analysis.models import X`` 与 ``app_label`` 保持不变。
+"""分析域模型包：本文件只做 re-export，模型定义在 ``accessflow`` / ``alarm`` /
+``internet`` 子模块；``from analysis.models import X`` 与 ``app_label`` 保持不变。
 
-``InternetAnalysis``（互联网资产分析缓存）2026-12 随分析改资产驱动删除。
+``InternetAnalysis``（按设备缓存）2026-12 随分析改资产驱动删除，同月改由
+``InternetSoftRow``（软资产大表快照）承担落库。
 大屏供数与巡检的模型 2026-12 迁入 ``ingest.models``（analysis → ingest 方向合法，
 需要读供数表时从那里 import）。
 
@@ -10,8 +11,10 @@
 
 from .accessflow import AccessFlow
 from .alarm import Alarm
+from .internet import InternetSoftRow
 
 __all__ = [
     "AccessFlow",
     "Alarm",
+    "InternetSoftRow",
 ]

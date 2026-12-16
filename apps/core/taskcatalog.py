@@ -15,6 +15,7 @@ GROUP_CHOICES = (
     ("inspection", "巡检"),
     ("integration", "外部探活"),
     ("cloud", "云资源同步"),
+    ("assets", "资产分析"),
 )
 KIND_CHOICES = (
     ("beat", "周期调度"),
@@ -120,5 +121,13 @@ def entries() -> list[CatalogEntry]:
             group="cloud",
             description="采集阿里云 SLB 实例 / 监听 / 服务器组写配置行，并刷新负载均衡软资产",
             interval_seconds=settings.ALIYUN_SLB_SYNC_SECONDS,
+        ),
+        CatalogEntry(
+            name="internet-soft-rebuild",
+            task=settings.INTERNET_SOFT_REBUILD_TASK,
+            display_name="软资产大表重建",
+            group="assets",
+            description="全量解析域名资产链路落 analysis.InternetSoftRow 快照，读接口只查库",
+            interval_seconds=settings.INTERNET_SOFT_REBUILD_SECONDS,
         ),
     ]

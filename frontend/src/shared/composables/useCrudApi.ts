@@ -52,8 +52,9 @@ export const useCrudApi = <T extends Record<string, any> = any>(
     loading.value = true
     try {
       applyResponse(await fetcher())
-    } catch {
-      ElMessage.error('加载失败')
+    } catch (e: any) {
+      // axios 超时（code=ECONNABORTED）单独提示，其余维持「加载失败」
+      ElMessage.error(e?.code === 'ECONNABORTED' ? '请求超时，请稍后重试' : '加载失败')
     } finally {
       loading.value = false
     }

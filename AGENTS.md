@@ -130,6 +130,7 @@ uv run python manage.py migrate | createsuperuser | runserver
 uv run python manage.py queue_status          # 队列积压巡检（--json；超阈值退出码 1，可接 cron）
 uv run python manage.py queue_backlog         # 积压明细（--json / --limit）
 uv run python manage.py reparse | import_server_owners   # 见 handbook/ingest.md
+uv run python manage.py rebuild_internet_soft   # 软资产大表快照重建（beat 周期条目同款）
 uv run python manage.py migrate_links_to_db [--file x.json]   # 链路种子配置同步进数据库（幂等）
 uv run python scripts/purge_configs.py --device <H> [--yes]   # 清理配置解析产物（默认 dry-run）
 uv run python manage.py sync_soft_assets [--type all|domain|lb] [--dry-run]   # GTM/LTM/云 SLB → 软资产
@@ -193,18 +194,20 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
 - **应用注册**：`core.apps.CoreConfig`、`ingest.apps.OperatorConfig`（label 仍是 `operator`）、
   `assets.apps.AssetsConfig`、`analysis.apps.AnalysisConfig`、
   `docs.apps.DocsConfig`；另加 `drf_spectacular` / `drf_spectacular_sidecar`。
-- **七条 Celery 链**：① 阶段式工作流（`/api/core/tasks/` 唯一入口，采集→解析→存储由 `Stage` 回写推进）；
+- **八条 Celery 链**：① 阶段式工作流（`/api/core/tasks/` 唯一入口，采集→解析→存储由 `Stage` 回写推进）；
   ② 批量导入配置（每份配置建一条 `core.Task`，按中间产物切两阶段：`config_parse` 写 `config_json` → `config_storage` 分发 Saver）；③ 访问流重建
   （配置保存后建 `core.Task` 单阶段任务 → 独立 `access_flow` 队列 → 单写者 consumer）；④ 大屏落库（beat 投
   `ingest.collect_dashboard` → `DASHBOARD_WRITE_TASK` → `ingest.write_dashboard` 唯一写库；成功不建 Task，失败才补失败记录）；
   ⑤ 大屏链路缓存（beat 投 `ingest.refresh_link_cache` → Zabbix `history.get` → Redis
   `dashboard:link:series`，**不落库**；成功不建 Task，失败才补失败记录）；⑥ 巡检（tick 到点建 `core.Task`：采集 → 写库两阶段，
   tick 本身不建任务；每日滚存另建一条单阶段清理任务），⑦ 文档转换 / Dify 推送（`docs.convert_document` /
-  `docs.push_document`，领域内普通任务不接 core Task，进度用 `Document.status` 表达）。
+  `docs.push_document`，领域内普通任务不接 core Task，进度用 `Document.status` 表达），
+  ⑧ 软资产大表重建（beat 条目 `internet-soft-rebuild` 投 `analysis.refresh_internet_soft`
+  全量解析落 `InternetSoftRow` 快照，读接口只查库；不建 Task，失败由 Celery 记 FAILURE）。
   平台高频心跳 `core.integrations.probe_all` 也只记异常：正常探活不建 Task，失败才补一条
   `integration_probe` 记录。
   broker/backend 都是 Redis，**必须有 worker 消费**；beat 周期条目的清单在 `core/taskcatalog.py`
-  （大屏三链 / 巡检 / 探活都列在「周期任务目录」），由 `seed_periodic_tasks` 播种进
+  （大屏三链 / 巡检 / 探活 / 软资产大表都列在「周期任务目录」），由 `seed_periodic_tasks` 播种进
   django_celery_beat 的 DB 表——**只在缺失时创建，之后调度以 DB 为准**（admin 里按分组展示、
   开关写 `PeriodicTask.enabled`，settings 里已没有 `CELERY_BEAT_SCHEDULE` 种子）；
   仓库外不要再挂调度器；队列分组（celery / access_flow / fast）见 `CELERY_TASK_ROUTES`，
@@ -319,9 +322,12 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   ③ **单条命中给 `dict`、多条给 `list`**，消费方两种都要兼容；④ 内置 `IPV6` 不含点号。
 - **F5 池成员端口分隔符有两种**：普通串 / IPv4 用冒号，名字是 IPv6 字面量时用一个点号——
   `f5_ltm.ttp` 两条备选行，端口必须限纯数字，否则冒号那条会贪婪切开 IPv6 成员。
-- **互联网资产分析按域名资产现算**（2026-12）：域名清单来自 `DomainAsset`（归一键 FQDN），
-  `GET /api/analysis/internet-analysis/domains/<pk>/chain/` 展开时现算链路，导出按列表同款过滤参数；
-  按设备缓存的 `InternetAnalysis` 与 `analyze` 端点已删。
+- **互联网资产分析读快照**（2026-12）：域名清单来自 `DomainAsset`（归一键 FQDN），
+  全量解析由 beat 条目 `internet-soft-rebuild`（投 `analysis.refresh_internet_soft`，
+  手动 `manage.py rebuild_internet_soft`）落 `analysis.InternetSoftRow` 快照；
+  `GET /api/analysis/internet-analysis-soft/` 与导出只查快照、不现算，
+  快照滞后到下轮重建（现场要立即生效就手动跑命令）。按设备缓存的 `InternetAnalysis`
+  与 `analyze` 端点已删。
 - **`ingest` 的 app label 是 `operator`**：migrate 时用 `operator`；拆分只动 Python 路径、
   **不动 label**（迁移历史挂在它上面）。
 - **改 celery 任务名要按部署步骤走**：Redis 里未消费的旧名消息会 `Unknown task`——升级前停

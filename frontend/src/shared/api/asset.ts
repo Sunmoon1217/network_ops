@@ -32,4 +32,5 @@ export const getLoadBalancerServiceEvidence = (id: number) =>
 
 /** 域名资产关联关系查询（软资产全字段大表）：一次解析全部链路，后端分页返回扁平行 */
 export const getInternetAssetSoftRows = (params?: Record<string, any>) =>
-  api.get('/api/analysis/internet-analysis-soft/', { params })
+  // 全量解析耗时较长，timeout 与 nginx /api/ 的 proxy_read_timeout 300s 对齐
+  api.get('/api/analysis/internet-analysis-soft/', { params, timeout: 300000 })

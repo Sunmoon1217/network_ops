@@ -142,7 +142,7 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 | `/api/analysis/trace/route-collect-raw/` | 路由采集（原始输出） |
 | `/api/analysis/trace/routes/` | 路由列表 |
 | `/api/analysis/trace/dns-query/` | DNS 查询 |
-| `/api/analysis/internet-analysis-soft/` | 域名资产关联关系查询（全字段大表）：一次解析全部链路 + 内存分页，行是全量口径（列口径见 handbook/analysis.md） |
+| `/api/analysis/internet-analysis-soft/` | 域名资产关联关系查询（全字段大表）：读 `analysis.InternetSoftRow` 快照分页（beat 周期 / `manage.py rebuild_internet_soft` 重建），行是全量口径（列口径见 handbook/analysis.md） |
 | `/api/analysis/internet-analysis-soft/export/` | 导出全字段大表 xlsx（列序与前端展示列一致），过滤参数同列表接口 |
 | `/api/analysis/access-flows/` | 访问流（策略展开结果）**只读**列表，`?device=` / `?policy=` 走 GIN 包含过滤 |
 | `/api/analysis/queue-status/` | 队列积压巡检（只读）：celery 队列 / Stream lag / PEL / 消费者心跳 + 告警列表，Home 页卡片 30s 轮询 |
