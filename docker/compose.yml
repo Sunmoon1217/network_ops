@@ -9,7 +9,7 @@ x-secrets: &db-secrets
   - db_password
   - django_secret_key
 
-# 四个应用进程共用 venv 镜像，代码由 code-init 铺进 code 卷（跨沙箱只传镜像）。
+# 五个应用进程共用 venv 镜像，代码与静态成品由 code-init 铺进 code 卷（跨沙箱只传镜像）。
 x-app-base: &app-base
   image: ${VENV_IMAGE:-network-ops-venv:latest}
   init: true
@@ -28,7 +28,6 @@ services:
     entrypoint: ["/opt/netops/code/entrypoint/code_init.sh"]
     volumes:
       - code:/app
-      - static:/static
     restart: "no"
     networks:
       - internal
@@ -83,10 +82,14 @@ services:
       timeout: 5s
       retries: 5
 
+  # app 直接对外：宿主端口由 WEB_PORT 映射，容器内 gunicorn 固定 0.0.0.0:8000（--bind 写死在 app.sh）；
+  # 静态托管在 Django 侧由 whitenoise（/static）与 SPA 视图（/、/dashboard、/assets、favicon）完成
   app:
     <<: *app-base
     container_name: netops-app
     restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8000}:8000"
     entrypoint: ["/app/entrypoint/app.sh"]
     env_file:
       - ../envs/common.env
@@ -106,6 +109,15 @@ services:
         condition: service_started
       redis:
         condition: service_started
+    healthcheck:
+      # /static/* 由 whitenoise 在 CommonMiddleware 之前应答（不吃 Host 校验），探 sidecar css
+      # 同时验证「gunicorn 已起 + 静态成品已铺进 code 卷」；ProxyHandler({}) 等价 curl 的
+      # --noproxy '*'，环境代理变量不影响探活
+      test: ["CMD-SHELL", "python -c \"import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8000/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui.css', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
       - internal
 
@@ -190,31 +202,6 @@ services:
     networks:
       - internal
 
-  nginx:
-    image: nginx:1.31-alpine
-    container_name: netops-nginx
-    restart: unless-stopped
-    init: true
-    ports:
-      - "${NGINX_PORT:-8000}:80"
-      - "${NGINX_SSL_PORT:-8443}:443"
-    volumes:
-      - ../nginx/conf.d:/etc/nginx/conf.d:ro
-      - ../nginx/docker-entrypoint.d/05-netops-resolver.sh:/docker-entrypoint.d/05-netops-resolver.sh:ro
-      - ../nginx/ssl:/etc/nginx/ssl:ro
-      - static:/usr/share/nginx/html:ro
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS -m 3 --noproxy '*' -o /dev/null http://127.0.0.1/"]
-      interval: 10s
-      timeout: 3s
-      retries: 3
-      start_period: 10s
-    depends_on:
-      app:
-        condition: service_started
-    networks:
-      - internal
-
 networks:
   internal:
     driver: bridge
@@ -245,9 +232,6 @@ volumes:
       o: bind
       device: ${PWD}/data
     name: network-ops-extradata
-  static:
-    driver: local
-    name: network-ops-static
 
 secrets:
   db_user:

@@ -1,81 +1,63 @@
 # 部署与容器化
 
 compose 起 **db（MySQL 内建默认；PostgreSQL/TimescaleDB 用 `-f docker/compose.db.yml` 覆盖）/ redis /
-code-init（一次性）/ app / worker / worker-fast / consumer / beat / nginx**，
-nginx 是统一入口。compose 文件在 `docker/` 子目录（连同 dockerfile 与 entrypoint 脚本、
+code-init（一次性）/ app / worker / worker-fast / consumer / beat**，
+app 是唯一对外入口（`WEB_PORT` 映射容器内 8000），静态托管在 Django 进程内完成。
+compose 文件在 `docker/` 子目录（连同 dockerfile 与 entrypoint 脚本、
 compose 插值用的 `docker/.env`），`docker compose` 命令一律从仓库根目录执行、
 带 `-f docker/compose.yml`（`${PWD}/data` 卷的 bind 后端也以根目录为基准）。
 本文档收「部署侧的硬要求与代价」；构建顺序、分层取舍、`uv sync` 参数、
 冒烟清单契约见 `docker/entrypoint/README.md`。第三方软件的实测行为（compose 插值、挂载属主、容器里
-git、健康检查、nginx resolver、uv）在 `.dsh/skills`，本文只点名。
+git、健康检查、uv）在 `.dsh/skills`，本文只点名。
 
-## 入口与静态资源（代码卷 + 静态卷）
+## 入口与静态资源（单一代码卷）
 
-`nginx/` 作为统一入口（80/443）：`/api/*`、`/admin/*`、`/media/*`、`/mcp` 代理到 compose 里
-的 **app 容器**，`/assets/*`、`/static/*` 与两个入口 html（`/`、`/dashboard*`）由 nginx 直出。
+app 容器（gunicorn + UvicornWorker）直接对外：`/api/*`、`/admin/*`、`/media/*`、`/mcp` 照常走
+Django，静态部分也由同一个进程回答——
 
-静态成品与源码都走「镜像 → 一次性容器 → 命名卷」这一条路：
+| URL | 谁回答 |
+|-----|--------|
+| `/static/*` | **whitenoise 中间件**（`base.py` MIDDLEWARE 紧跟 SecurityMiddleware，`urls.py` 没有 DEBUG 门控的 static 路由），从 `STATIC_ROOT`（容器内 `/app/www`）直出；存储后端 `whitenoise.storage.CompressedStaticFilesStorage`（collectstatic 时预压缩，不建 manifest） |
+| `/` 与未知路径 | SPA 兜底 `views.vue_index` 回主站 `index.html` |
+| `/dashboard`、`/dashboard.html` | 兜底之前交给 `views.vue_dashboard`，单独回大屏入口 |
+| `/assets/*`、`/favicon.ico` | `views.serve_frontend_assets` / `views.favicon`（读 `frontend/dist`） |
+
+静态成品与源码走同一条「镜像 → 一次性容器 → 命名卷」链路（不设独立静态卷）：
 
 ```
 宿主机（pnpm build + collectstatic）
-  → docker/dockerfile.code COPY 源码到 /opt/netops/code、静态成品到 /opt/netops/http
-  → code-init（docker/entrypoint/code_init.sh）把这两份**权威**铺进 code / static 两个命名卷
-  → app / worker / worker-fast / consumer / beat 挂 code:/app:ro 运行；nginx 只读挂 static:/usr/share/nginx/html:ro
+  → docker/dockerfile.code COPY 源码与静态成品到 /opt/netops/code（frontend/dist、www 就在 code/ 里）
+  → code-init（docker/entrypoint/code_init.sh）把整份**权威**铺进 code 命名卷
+  → app / worker / worker-fast / consumer / beat 挂 code:/app:ro 运行
 ```
 
 **换代码镜像或改源码后必须重跑 `code-init` 再 `up -d`**：app 用的是卷里的代码，不是镜像里的
-`/app`（`up -d --build` 也不会换容器，见技能 `docker-compose-behavior` 第 3 节）。
+`/app`（`up -d --build` 也不会换容器，见技能 `docker-compose-behavior` 第 3 节）；whitenoise 在
+进程启动时索引 `STATIC_ROOT`，静态成品换新后同样要重启 app 容器。
 
-**静态卷的布局按 URL 前缀设计**：`<卷>/index.html` + `<卷>/dashboard.html` +
-`<卷>/assets/*`（Vite）+ `<卷>/static/*`（collectstatic），所以 nginx **一个 root**
-（`/usr/share/nginx/html`）就覆盖 `/`、`/dashboard*`、`/assets/*`、`/static/*`。
 `code_init.sh` 每次 `rm -rf` 再 `cp -a`（权威重铺）——不清会留下上一版带 hash 的遗留资源；
 宿主侧 `www/` 与 `frontend/dist/` 仍由各自工具清空（`collectstatic --clear` / Vite 的
 `emptyOutDir`），互不干扰。为什么非要绕一层卷（跨容器只能靠卷；卷遮住镜像内容且只播种一次）：
-技能 `nginx-container-proxy` 第 6 节。
-
-**nginx 侧显式写卷、worker / worker-fast / consumer / beat 用 `volumes_from`**：nginx 只写
-`static:/usr/share/nginx/html:ro` 才能只读、挑卷、放在自己的路径上（`volumes_from` 会把源容器
-**所有**卷带过来且路径被绑死）；反过来 worker / worker-fast / consumer / beat 正是要**完全一致**的代码、
-配置仓库与 `conf/` 路径，所以用 `volumes_from: [app:ro]`（`code` 是只读卷，不会引入多写者）。
-
-**nginx 侧与本项目耦合的两条硬要求**：
-
-1. 后端地址用**变量式** upstream（`set $netops_upstream "app:8000"`）并配 `resolver`，
-   `resolver` 地址在启动时从 runtime 的 `/etc/resolv.conf` 推导（写死 `127.0.0.11` 换
-   Podman 就 502）——做法见 `nginx/docker-entrypoint.d/05-netops-resolver.sh`；
-2. conf.d 必须用 `$http_host`（含端口）透传 Host，否则后台登录 403（`$host` 会丢端口）。
-
-这条契约由 `tests/deploy/test_reverse_proxy_config.py` 守。
+技能 `docker-mounts-and-ownership`。
 
 ### 双入口：大屏必须单独接管
 
 Vite 打的是 `index.html`（主站，挂载点 `#app`）与 `dashboard.html`（大屏，挂载点
 `#dashboard`），两者共用 `/assets/*` 里同一份 main chunk，靠页面里的挂载点决定启动哪个应用。
-所以静态卷里必须有 `dashboard.html`，且两条静态链路都不能把大屏请求交给 SPA 兜底：
+所以 code 卷里必须有 `dashboard.html`，且 Django 不能把大屏请求交给 SPA 兜底：
+`vue_index` 只兜主站，`/dashboard*` 在兜底之前就交给 `views.vue_dashboard`
+（`netops/urls.py`）。
 
-| 链路 | 单独处理 |
-|------|---------|
-| nginx 直出（`nginx/conf.d/netops.conf`） | `location = /dashboard.html` 显式返回并设 `no-cache`（入口 html 引用带 hash 的 assets，缓存会让发版不生效）；`location = /dashboard` 与 `= /dashboard/` 内部重定向回 `dashboard.html`；`location /` 的 `try_files` 仍只兜主站 `/index.html` |
-| Django 托管（`netops/urls.py` + `netops/views.py`，宿主直跑 / 只暴露 443 时） | 兜底前的 `path("dashboard.html")` 与 `re_path(r"^dashboard/?$")` 交给 `views.vue_dashboard`；`vue_index` 仍只回主站 `index.html` |
-
-`/static/`（collectstatic → `www/`）在宿主直跑由 **whitenoise 中间件**兜底（`base.py` MIDDLEWARE
-紧跟 SecurityMiddleware，`urls.py` 不再有 DEBUG 门控的 static 路由），存储后端用
-`whitenoise.storage.CompressedStaticFilesStorage`（collectstatic 时预压缩，不建 manifest）。
-容器部署下 nginx 仍直出 `/static/`、不代理到 app，whitenoise 对该链路无感知；
-`/assets/*`（前端 dist）无论哪种部署都由 `views.serve_frontend_assets` 兜底。
-
-漏掉任意一边，症状都是「打开大屏却是主站登录页 / 一片空白」：拿到的是 `index.html`，页面里
+漏掉这条接管，症状是「打开大屏却是主站登录页 / 一片空白」：拿到的是 `index.html`，页面里
 没有 `#dashboard`。`pnpm dev` 由 `dashboardEntryPlugin` 把 `/dashboard` 归一到
 `dashboard.html`（Vite 自带的 SPA fallback 原本会改写成 `/index.html`）；两个 Dockerfile
-构建时都校验两个入口齐全，`code-init` 把整份 dist 铺进静态卷。契约由
+构建时都校验两个入口齐全，`code-init` 把整份 dist 铺进 code 卷。契约由
 `tests/deploy/test_dashboard_entry.py` 守。
 
-根路径 `/` 与双入口不同：三条链路统一 **302 到 `/dashboard`**（nginx `location = /`、
-Django `path("")`、`vite dev` 中间件），主站入口挪到 `/overview`、登录页是真路由 `/login`。
-服务端不维护前端路由表，未知路径仍由 SPA 兜底返回 `index.html`，由 Vue Router 在前端渲染
-404 页（`views/common/NotFound.vue`）；nginx / Django 的 `try_files` 不变。契约由
-`tests/test_urls.py` 守。
+根路径 `/` 统一 **302 到 `/dashboard`**（Django `path("")` 与 `vite dev` 中间件），
+主站入口挪到 `/overview`、登录页是真路由 `/login`。服务端不维护前端路由表，未知路径仍由
+SPA 兜底返回 `index.html`，由 Vue Router 在前端渲染 404 页
+（`views/common/NotFound.vue`）。契约由 `tests/test_urls.py` 守。
 
 ## 四个挂载：仓库卷 / 配置源 bind / 配置目录 / 代码卷
 
@@ -84,7 +66,7 @@ Django `path("")`、`vite dev` 中间件），主站入口挪到 `/overview`、�
 | `/configs`（`CONFIG_REPO_PATH`） | **命名卷** `repo`（读写） | 解析流水线的内部工作目录，**不需要宿主可见**；属主继承自镜像、容器 root 写自己的卷，无需 uid 对齐（技能 `docker-mounts-and-ownership`） |
 | `/data` | **bind** `${PWD}/data`（`driver_opts: type none, o bind`） | 运维放文件的地方（Excel「配置文件」sheet 的 `config_dir` 默认 `/data/configs`）；宿主目录不存在时 `up` 直接失败，**首次部署要先 `mkdir -p data`**；同名卷已存在时 `driver_opts` 被静默忽略，换绑定点要先 `docker volume rm network-ops-extradata` |
 | `/etc/netops/conf` | **bind** `./conf`（`ro`） | 平台自身的结构化配置（`conf/links.json`）：入库、随版本走；不在 code/static 卷里，**重跑 `code-init` / recreate 都不会覆盖现场内容**；挂载点刻意避开容器内已有的 `/configs`（repo 卷）与 `/data/configs` |
-| `/app`（代码） | **命名卷** `code`（`ro` 挂进 app / worker / worker-fast / consumer / beat） | 由 `code-init` 铺入，跨沙箱只传镜像不复制源码 |
+| `/app`（代码 + 静态成品） | **命名卷** `code`（`ro` 挂进 app / worker / worker-fast / consumer / beat） | 由 `code-init` 铺入（`frontend/dist`、`www` 一并在卷里），跨沙箱只传镜像不复制源码 |
 
 worker / worker-fast / consumer / beat 用 `volumes_from: [app:ro]` 继承同一组卷（导入配置是 app 的接口）。
 
@@ -139,8 +121,9 @@ docker compose -f docker/compose.yml exec app python scripts/purge_configs.py --
 `docker compose -f docker/compose.yml up -d app` 生效、不必重建镜像；**改 `docker/entrypoint/`、任何源码或依赖必须重建
 venv / code 镜像并重跑 `code-init`**（技能 `docker-compose-behavior` 第 3 节）。
 
-`--bind` 与 `--worker-class` **写死、不做成变量**：`--bind` 与 nginx 的 upstream 耦合
-（改地址必须同步 nginx），gunicorn 默认 `127.0.0.1:8000` 一旦漏掉就是 502，且它是 **append**
+`--bind` 与 `--worker-class` **写死、不做成变量**：`--bind` 与 compose 的端口映射耦合
+（`ports: "${WEB_PORT:-8000}:8000"` 映射的是容器内 8000），gunicorn 默认 `127.0.0.1:8000`
+一旦漏掉就是端口不通，且它是 **append**
 语义（追加只会多一个监听）。给变量等于给一个必然配错的旋钮。
 celery 侧暴露 `CELERY_LOGLEVEL` 与 `CELERY_MAX_TASKS_PER_CHILD`（写在共享层
 `envs/common.env`，worker / worker-fast / beat 与宿主直跑共用；子进程处理 N 个任务后重建，
@@ -213,7 +196,7 @@ queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysi
 
 ## 启动三步（`docker/entrypoint/app.sh`）
 
-1. 拼出整条 gunicorn 命令（静态成品已由 `code-init` 铺进静态卷，这里不再复制）；
+1. 拼出整条 gunicorn 命令（代码与静态成品已由 `code-init` 铺进 code 卷，这里不再复制）；
 2. **按需迁移** `migrate_if_needed`：只在**确实有未应用迁移**时才 `migrate --noinput`
    （依据 `MigrationExecutor.migration_plan(loader.graph.leaf_nodes())`），已是最新就打印一行
    跳过。**并发由数据库命名锁（PG advisory / MySQL `GET_LOCK`）串行化**，多副本同时启动不会
@@ -228,7 +211,7 @@ queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysi
 
 ## 健康检查
 
-compose 只给 **db / redis / nginx** 配了 healthcheck，app / worker / worker-fast / consumer / beat 没有
+compose 给 **db / redis / app** 配了 healthcheck，worker / worker-fast / consumer / beat 没有
 （`depends_on` 用 `service_started`，由 `restart: unless-stopped` 兜底；consumer 的判活依据是
 Redis 里的 `access_flow:heartbeat` 键，TTL 300s；beat 额外等 `redis: service_healthy`，
 因为启动即刷缓存需要 Redis 就绪）。细节与实测：技能 `container-healthchecks`。
@@ -237,7 +220,7 @@ Redis 里的 `access_flow:heartbeat` 键，TTL 300s；beat 额外等 `redis: ser
 |------|------|--------------|
 | db | `pg_isready -U "$$(cat /run/secrets/db_user)" -d "$${DB_NAME:-netops}"` | **`-U` 不能省**：healthcheck 由 docker 以镜像默认用户 root 执行，不带 `-U` 会刷 `role "root" does not exist` 而容器照样 healthy |
 | redis | `redis-cli ping` | — |
-| nginx | `curl -fsS -m 3 --noproxy '*' -o /dev/null http://127.0.0.1/` | **`--noproxy '*'` 不能省**；别用 busybox `wget`（不认 `no_proxy`）；`-f` 让 4xx/5xx 也算失败；探 80 还能发现「conf.d 没挂进来」（没有 server 块 nginx 照样启动） |
+| app | `python -c "…u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8000/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui.css', timeout=3)"` | **`ProxyHandler({})` 等价 curl 的 `--noproxy '*'`**（urllib 认环境代理变量）；探 `/static/` 而不是 `/`——whitenoise 在 CommonMiddleware 之前应答、不吃 `ALLOWED_HOSTS` 校验（现场收紧 hosts 后探 `/` 会误报），探 sidecar css 同时验证「gunicorn 已起 + 静态成品已铺进 code 卷」；venv 镜像没有 curl，用标准库 |
 
 app 的 `depends_on: code-init: service_completed_successfully` 是为了**等代码卷铺完**；
 worker / worker-fast / consumer 只是 `app: service_started`；beat 等 `code-init` 完成 + `redis: service_healthy`。
@@ -253,8 +236,7 @@ worker / worker-fast / consumer 只是 `app: service_started`；beat 等 `code-i
 - **宿主 app**：五个应用进程用 `./scripts/deploy-host.sh` 直跑；拓扑段填 `127.0.0.1`，
   凭据链打开 `envs/secrets/*` 相对路径（与容器共用同一份密钥文件）。
 - **混合（db / redis 容器 + 宿主应用）**：`docker compose -f docker/compose.yml up -d db redis` 只起基础设施，
-  其余同宿主 app。nginx / 静态不走 compose 的 nginx 服务（依赖 code 卷 + static 卷），
-  宿主侧由 gunicorn 直接对外或宿主 nginx 托管 `www/`。
+  其余同宿主 app；两种形态的静态托管一致（whitenoise + SPA 视图，同一套 Django 代码路径）。
 
 ## 环境变量与凭据
 
@@ -262,7 +244,8 @@ worker / worker-fast / consumer 只是 `app: service_started`；beat 等 `code-i
 按服务 `env_file` 注入（容器），宿主直跑读同一份 `common.env`、由 `base.py` 的 `load_dotenv`
 兜底（见 [`settings.md`](settings.md)）；`envs/secrets/*` 只读挂载给凭据。三条规则：**compose 的
 `${VAR}` 只读 `docker/.env`**、`environment:` 优先于 `env_file`、多个 `env_file` **后面的覆盖前面
-的**（所以 `db.env` 排最后，容器侧的 `/run/secrets/*` 凭据路径一定生效）。
+的**（所以 `db.env` 排最后，容器侧的 `/run/secrets/*` 凭据路径一定生效）。分层与凭据链契约由
+`tests/deploy/test_env_composition.py` 守。
 链路清单已迁数据库（`ingest` 链路采集目标表）；`DASHBOARD_LINKS_FILE` 只指种子文件，
 全容器部署写在 `common.env`（`/etc/netops/conf/links.json`），宿主 app 用默认的 `conf/links.json`
 （相对 `BASE_DIR`）——`manage.py migrate_links_to_db` 用它做首次同步，之后 admin 维护。

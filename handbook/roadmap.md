@@ -94,7 +94,7 @@
 
 - [x] 骨架：`netops/mcp_server.py` 根单例 + `@mcp.tool()` import 即注册（对齐 Django admin 惯用法）
 - [x] assets 域：`search_devices` / `get_device` / `list_device_groups`（`apps/assets/mcp/tools.py`）
-- [x] **接线**（2026-11）：`netops/asgi.py` 挂 `/mcp`（Streamable HTTP，官方 SDK 2.x）+ `McpGatewayMiddleware`（路径分发、`MCP_ENABLED` 开关、关闭时明确 404）+ nginx `/mcp` 段（`proxy_buffering off`、3600s，tests/deploy 契约锁定）。**出口当前是匿名的**——不验身份，只按客户端 IP 限流（`netops/mcp.py` 抬头有明确说明）；写侧工具开放前必须先补鉴权
+- [x] **接线**（2026-11；2026-12 起 `/mcp` 随 nginx 移除改为 app 直接对外）：`netops/asgi.py` 挂 `/mcp`（Streamable HTTP，官方 SDK 2.x）+ `McpGatewayMiddleware`（路径分发、`MCP_ENABLED` 开关、关闭时明确 404）。**出口当前是匿名的**——不验身份，只按客户端 IP 限流（`netops/mcp.py` 抬头有明确说明）；写侧工具开放前必须先补鉴权
 - [~] **治理**（2026-11）：Redis 限流（`MCP_RATE_LIMIT_PER_MINUTE`，Redis 不可用时 fail-open）+ 工具清单对账测试（`tests/mcp/test_tool_registry.py` 快照）已落地；**`McpToolCall` 审计表未落地**——2026-11-16 复核全仓搜不到该模型（core 只有 User / Token / UserPreference / Task / Stage）
 - [ ] ingest 域：`config_*`（配置历史/diff/parser 清单，config_repo 现成能力直接包）
 - [ ] analysis 域：关系遍历、影响路径、路径追踪
@@ -105,7 +105,7 @@
 
 1. **AI 能力上限 = 数据质量 × ci_id 锚点 × SLS 查询模板 × 网关权限设计**——底层设施可先行，数据补齐必须同步。
 2. 写工具规矩：operator 角色 + 审计先行 + `Resolve()` 对话式确认；敏感字段（账号密码）永不出工具输出。
-3. 部署三件：`pyproject/uv.lock` 变更须**重建 Dockerfile.base**；`GUNICORN_WORKERS=1`（旧协议 MCP 会话绑 worker）；nginx `/mcp` 长连接（关缓冲、调大 read timeout）。
+3. 部署两件：`pyproject/uv.lock` 变更须**重建 Dockerfile.base**；`GUNICORN_WORKERS=1`（旧协议 MCP 会话绑 worker；`/mcp` 已直连无反代，SSE 长连接由 UvicornWorker 自管）。
 4. 工具名是全局平面命名空间：按域前缀（`config_*`/`aliyun_*`/`zabbix_*`）防撞名。
 5. 输出契约用 TypedDict（否则无结构化输出）；`DeviceInfo` 与 `DeviceSerializer` 字段一一对应，序列化器改动要同步。
 6. 新域接入两步：`apps/<域>/mcp/tools.py` 顶层 `@mcp.tool()` → 调用方（asgi/测试）import；`netops/mcp_server.py` 严禁反向 import 域工具模块（防循环）。

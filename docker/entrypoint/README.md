@@ -4,13 +4,13 @@
 > `docker/dockerfile.base` / `docker/dockerfile` / `docker/compose.yml` 注释里的内容。
 >
 > 别处的既有说明（**不在这里复述**）：
-> `AGENTS.md`「关键约定」= 项目自身的挂载点语义 / 静态卷 / env 分工 / healthcheck / gunicorn 旋钮 / 启动流程；
-> `envs/README.md`、`envs/secrets/README.md` = 变量与密钥；`nginx/README.md` = 反向代理；
+> `AGENTS.md`「关键约定」= 项目自身的挂载点语义 / 静态托管 / env 分工 / healthcheck / gunicorn 旋钮 / 启动流程；
+> `envs/README.md`、`envs/secrets/README.md` = 变量与密钥；
 > 第三方软件的实测行为 = 技能（见 §6）。
 >
 > ⚠️ **当前镜像布局（以 `docker/compose.yml` 与 `docker/entrypoint/*.sh` 为准）**：`docker/dockerfile.base` →
 > `docker/dockerfile.venv` → `docker/dockerfile.code`（busybox + 源码 + 静态成品），由一次性容器 `code-init`
-> 把 `code` / `static` 两个命名卷铺满，app / worker / consumer / beat 挂 `code:/app:ro` 运行；**换代码镜像
+> 把 `code` 命名卷铺满，app / worker / consumer / beat 挂 `code:/app:ro` 运行；**换代码镜像
 > 或改源码后必须重跑 `code-init`**。下面 §1–§4 讲的 `docker/dockerfile.base / docker/dockerfile.venv / docker/dockerfile`
 > 是**传统方案**（代码打进镜像），对应现在的 `docker/dockerfile.base` / `docker/dockerfile.venv` / `docker/dockerfile`，
 > 仍可构建但不再是默认部署路径。
@@ -22,7 +22,7 @@
 | `docker/dockerfile.base` | OS 运行时镜像：只装 `git` / `libpq5`、清系统 pip，**不含 Python 依赖** | 重建一次、长期复用；换 Python 版本 / OS / 镜像源时重建 |
 | `docker/dockerfile.venv` | Python venv 镜像：`FROM ${BASE_IMAGE}` + `/opt/venv` + 冒烟清单 | `pyproject.toml` / `uv.lock` 变了必须重建 |
 | `docker/dockerfile` | 项目镜像：`FROM ${VENV_IMAGE}` + 源码 + **宿主机构建好的静态成品** | 每次改源码 / 入口脚本都要重建 |
-| `docker/compose.yml` | db / redis / app / worker / nginx 的编排 | 只改 env 文件的话不必重建镜像 |
+| `docker/compose.yml` | db / redis / code-init / app / worker 的编排 | 只改 env 文件的话不必重建镜像 |
 
 **三层链式继承**：
 
@@ -147,11 +147,10 @@ RUN python -c "import importlib.metadata as m; [__import__(n) for n in (...)]; p
 
 | 容器内 | 来源 | 用途 |
 |--------|------|------|
-| `/app` | 命名卷 `network-ops-code`（`ro`） | 代码，由 `code-init` 权威铺入 |
+| `/app` | 命名卷 `network-ops-code`（`ro`） | 代码 + 静态成品（frontend/dist、www），由 `code-init` 权威铺入 |
 | `/configs` | 命名卷 `network-ops-configrepo` | 配置仓库（每台设备一个独立 git 仓库），即 `settings.CONFIG_REPO_PATH` |
 | `/data` | 宿主 `./data` bind | 运维放文件的地方（配置原文目录默认 `/data/configs`） |
 | `/etc/netops/conf` | 宿主 `./conf` bind（`ro`） | 平台自身配置 `links.json` |
-| `/usr/share/nginx/html` | 命名卷 `network-ops-static`（`ro`，nginx 侧） | 前端静态产物，同样由 `code-init` 铺入 |
 
 宿主 `./data` 是唯一的 bind 数据目录：目录不存在时 `up` 直接失败（`driver_opts` 不会替你建），首次部署先 `mkdir -p data`。逐项语义与沿革见 [`../handbook/deploy.md`](../handbook/deploy.md)。
 
@@ -179,10 +178,8 @@ RUN git config --system --add safe.directory '*'
 
 ## 5. `docker/compose.yml` 里"看不出来"的约束
 
-- **app 不映射端口、也不写 `expose`**：容器之间能不能通只取决于进程有没有在监听；对外统一走 nginx 入口。调试用 `docker compose -f docker/compose.yml exec app python manage.py shell`。
-- **nginx 的 resolver 脚本只挂单个文件**（`./nginx/docker-entrypoint.d/05-netops-resolver.sh`）：挂整个目录会**遮住 nginx 镜像自带**的 entrypoint 脚本。
-- nginx 探活用的 `curl` 是 `nginx:alpine` **自带**的（实测 8.22.0）；换基础镜像若不带 curl，healthcheck 会直接失败（`-f` 让 4xx/5xx 也算失败，负向验证要用「空目录 / 死端口」，别用一个随便的 404 路径——SPA 有 `try_files` 兜底）。
-- `network-ops-static` 是**可丢弃**数据：`code-init` 每次运行都权威重铺（先清再铺），删了也能由重建镜像恢复。
+- **app 映射 `WEB_PORT`→容器内 8000 对外**：容器之间能不能通只取决于进程有没有在监听；宿主端口由 `docker/.env` 的 `WEB_PORT` 控制。调试用 `docker compose -f docker/compose.yml exec app python manage.py shell`。
+- app 探活用**标准库 urllib**（venv 镜像没有 curl）：`ProxyHandler({})` 等价 curl 的 `--noproxy '*'`，环境代理变量不影响探活；探 `/static/` 下的 sidecar 文件还绕开了 `ALLOWED_HOSTS` 校验，细节见 `handbook/deploy.md`「健康检查」。
 - 配置仓库卷 `network-ops-configrepo` **刻意新起名字**，不复用旧方案留下的数据卷——那里面是另一份历史，复用等于把两份不相干的历史静默合并。旧卷不会自动删除，确认空了再 `docker volume rm`。
 - **访问流的 Celery 队列与消费者**：策略展开走独立的 `access_flow` Celery 队列（`settings.CELERY_TASK_ROUTES`），由 `worker` 一并消费（command 里的 `-Q celery,access_flow` + `--concurrency=2`）。任务本体现在是 `analysis.run_access_flow_rebuild_stage`，由配置保存后建的 `core.Task`（类型 `access_flow_rebuild`）驱动、任务页可查（原 `analysis.rebuild_access_flows(device_id)` 裸消息已废弃）——队列名、stream 名、心跳键、命令名不变，但**任务名与参数都变了**：升级时 Redis 里旧消息会 `Unknown task` 或参数错位，**停 worker、清空 access_flow 队列再滚动**。曾为它单开 `worker-access` 服务做故障域隔离，**已合并**：两条链皆低频，共享 2 个并发槽的最坏代价是秒级排队，而独占服务是 +677MB/+16 进程的常驻保费；队列本身保持独立，出现主链被饿死的实测证据时，把独占服务加回来即可。`access-flow-consumer` 是 AccessFlow 的**唯一写者**：只能跑一个实例（`scale` 起多份 = 多写者，先查后合并的前提就没了），它不挂任何卷、只连 db 与 redis；探活看 redis 里的 `access_flow:heartbeat` 键（消费循环**每轮开头**盖章、TTL 300s，healthcheck 阈值 120s；心跳必须在 `XREADGROUP` **之前**盖——读超时走进 except 分支时也得盖，否则读持续失败会让心跳停更、把活着的进程判死），光看 PID 判断不了死循环卡住。**`get_redis()` 的 `socket_timeout=10` 必须 > 消费端的 `block=5000`**：两者相等时 stream 一空，服务端恰好阻塞满 5s 才回包、客户端 5s 就断读，每轮必抛 TimeoutError（实测消费循环空转 32 次/6 分钟）。背压阈值是 `ACCESS_FLOW_MAX_QUEUE`（envs/common.env 可覆盖，默认 500，2026-10 由 50000 调低）：生产者投递前查 Stream **未投递积压**（`XINFO GROUPS` 的 `lag`，不是 XLEN——XACK 不删条目，已消费的会躺到 maxlen trim 才走，用 XLEN 会把「消化完了但条目还躺着」误判成积压），超了就 `self.retry` 让路——绝不在任务里 sleep 等待（会占死 worker 进程）。**积压监控**：`manage.py queue_status`（人看表格 / `--json`，超阈值退出码 1 可接 cron）与 `/api/analysis/queue-status/`（Home 页「任务队列监控」卡片 30s 轮询）——采集口径与告警阈值见 `analysis/monitor/queue.py` 模块注释；毒消息（PEL 里重投次数高的条目）会直接点名消息 ID。
 
@@ -195,6 +192,5 @@ RUN git config --system --add safe.directory '*'
 | healthcheck 的执行用户、`-U`、`--noproxy '*'`、`-d`、secrets | 技能 `container-healthchecks` |
 | 容器里的 git | 技能 `git-in-containers` |
 | uv 换源与 lock 固化 | 技能 `uv-package-and-lockfile` |
-| nginx resolver / 变量式 upstream / 静态卷布局 | 技能 `nginx-container-proxy`、`nginx/README.md` |
 | 变量与密钥的生成、轮换 | `envs/README.md`、`envs/secrets/README.md` |
 | 迁移 / 初始管理员 / gunicorn 旋钮 / 挂载点语义 | `AGENTS.md`「关键约定」 |

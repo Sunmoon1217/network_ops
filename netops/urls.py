@@ -23,7 +23,7 @@ urlpatterns = [
     path("api/", include("docs.api.urls")),
     path("favicon.ico", views.favicon),
     # 双入口：大屏必须单独接管，不能落到 SPA 兜底（那里只回主站 index.html）。
-    # /dashboard 与 nginx 的 location 对齐，两个入口共用 /assets/*。
+    # /dashboard 的友好 URL 与 vite dev 的归一规则一致，两个入口共用 /assets/*。
     path("dashboard.html", views.vue_dashboard),
     re_path(r"^dashboard/?$", views.vue_dashboard),
     re_path(r"^assets/(?P<path>.*)$", views.serve_frontend_assets),

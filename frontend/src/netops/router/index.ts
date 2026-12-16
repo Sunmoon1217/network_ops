@@ -39,7 +39,7 @@ const router = createRouter({
     },
     {
       // 资产域。前缀用 /asset 而不是 /assets：/assets/* 是构建产物保留前缀
-      // （Django 与 nginx 都会先吃掉它），刷新必 404。
+      // （Django 会先吃掉它），刷新必 404。
       path: '/asset',
       meta: { requiresAuth: true },
       children: [

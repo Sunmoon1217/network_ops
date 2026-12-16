@@ -5,13 +5,13 @@
 MCP 子应用，本模块不参与任何请求。
 
 **限流为什么按客户端 IP**：匿名出口没有比 IP 更细的身份可用。取值顺序
-`X-Real-IP` → `X-Forwarded-For` 首跳 → ASGI `client`：nginx 侧 `X-Real-IP` 取
-`$remote_addr`（客户端伪造不了），而 `$proxy_add_x_forwarded_for` 会保留客户端自带的前缀，
-所以前者优先；不经 nginx 直连时两者都可伪造，此时限流只是「防手滑」，不是防护墙。
+`X-Real-IP` → `X-Forwarded-For` 首跳 → ASGI `client`：可信的反代会用真实来源覆盖
+`X-Real-IP`（客户端伪造不了），而 `X-Forwarded-For` 会保留客户端自带的前缀，
+所以前者优先；直连或反代没覆盖这两个头时两者都可伪造，此时限流只是「防手滑」，不是防护墙。
 
 **开关关闭时必须自己回 404**：Django 侧对未知路径有 SPA 兜底（`views.vue_index`），`/mcp`
 落到那里会拿到 200 + `index.html`，客户端侧表现为「JSON 解析失败 / 被 Vue 路由守卫拦住」，
-排查成本极高（nginx 少配 location 时是同一个坑）。
+排查成本极高。
 
 **加鉴权时改哪里**：`_guard` 是唯一入口。验完身份把调用者写进 `scope["user"]`
 （`mcp.server.auth.middleware.bearer_auth.AuthenticatedUser` + `mcp.server.auth.provider.AccessToken`），
@@ -32,7 +32,7 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
-#: MCP 端点的路径前缀。与 ``netops/asgi.py`` 的分发、nginx 的 location、SDK 的默认路由一致。
+#: MCP 端点的路径前缀。与 ``netops/asgi.py`` 的分发、SDK 的默认路由一致。
 BASE_PATH = "/mcp"
 
 #: 限流键存活秒数：覆盖两个窗口，跨分钟边界时不会提前丢计数
@@ -48,7 +48,7 @@ def client_ip(scope: dict) -> str:
     """取调用方 IP（顺序见模块注释）；拿不到时返回 ``"unknown"`` 作为共享桶。"""
     headers: dict[str, str] = {}
     for name, value in scope.get("headers") or []:
-        # 同名头只留第一个：与 nginx / ASGI 服务器一致，后到的重复头不覆盖
+        # 同名头只留第一个：与 ASGI 服务器一致，后到的重复头不覆盖
         headers.setdefault(name.decode("latin-1").lower(), value.decode("latin-1"))
 
     real = headers.get("x-real-ip", "").strip()

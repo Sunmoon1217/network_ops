@@ -243,7 +243,7 @@ LOGGING = {
     "loggers": {name: {"handlers": ["netops_console"], "level": LOG_LEVEL} for name in ("core", "ingest", "assets", "analysis", "docs", "llmtools", "netops")},
 }
 
-# nginx → Django 走 HTTP；不信任该头会让 is_secure() 恒为 False（HTTPS 下重定向循环等）。
+# 外层反代 → Django 走 HTTP；不信任该头会让 is_secure() 恒为 False（HTTPS 下重定向循环等）。
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 INSTALLED_APPS = [
@@ -377,7 +377,7 @@ SPECTACULAR_SETTINGS = {
     # schema 端点自身不出现在文档里
     "SERVE_INCLUDE_SCHEMA": False,
     "SERVE_PERMISSIONS": [API_DOCS_PERMISSION],
-    # 内网不通外网：UI 资源走本地 sidecar，collectstatic 后由 nginx 直出
+    # 内网不通外网：UI 资源走本地 sidecar，collectstatic 后由 whitenoise 直出
     "SWAGGER_UI_DIST": "SIDECAR",
     "SWAGGER_UI_FAVICON_HREF": "SIDECAR",
     "REDOC_DIST": "SIDECAR",

@@ -55,7 +55,6 @@ network_ops/
 ├── tests/           # pytest 测试（按应用分目录：core / assets / configs / ingest / analysis / docs / deploy / mcp / netops / scripts）
 ├── scripts/         # 运维与开发脚本（purge_configs.py、setup-git-hooks.sh、部署与数据库辅助）
 ├── handbook/        # 领域手册 + design/（设计提案）+ roadmap.md
-├── nginx/           # 反向代理（静态直出 + /api、/mcp 代理）
 ├── docker/          # 容器编排与镜像：compose.yml（+ compose.db.yml PG 覆盖）、dockerfile{,.base,.venv,.code}、entrypoint/ 容器化构建手册、.env 插值文件
 ├── envs/            # 配置分层（common 唯一维护点 / db）+ gunicorn + secrets/（密钥，不入库）
 └── pyproject.toml / uv.lock
@@ -117,7 +116,7 @@ sh scripts/setup-git-hooks.sh    # 等价于 git config core.hooksPath .githooks
 ### MCP 工具接口（LLM 出口）
 
 - **端点**：`/mcp`（Streamable HTTP，官方 Python SDK 2.x，由 `netops/asgi.py` 的路径分发器挂载；`/mcp*` 走 MCP，其余走 Django）
-- **反向代理**：Vite（`vite.config.ts`）与 nginx（`conf.d/netops.conf`）都已代理 `/mcp`——缺这条时请求会落到 SPA 兜底返回 `index.html`，表现是「被 Vue Router 守卫拦截跳登录」，其实根本没到 Django。新增反代层别漏。MCP 是 SSE 长连接，代理要 `proxy_buffering off` + 长读超时
+- **接入路径**：`/mcp` 由 `netops/asgi.py` 的路径分发器直接应答（生产无需任何反代层）；Vite dev（`vite.config.ts`）也代理了 `/mcp`——缺这条时请求会落到 SPA 兜底返回 `index.html`，表现是「被 Vue Router 守卫拦截跳登录」，其实根本没到 Django。若在平台外再套反代层，SSE 长连接要 `proxy_buffering off` + 长读超时
 - **工具**：根目录 `llmtools/`（基建 + 工具注册表，`__init__.py` 即组合根），域接入在 `llmtools/domains/network/`（`specs/` 里的 `EntitySpec`、`edges.py` 的 `EDGES`、`tools.py` 的 `locate`）；通用六工具在 `llmtools/entities.py`（`find` / `list_records` / `query` / `get_record` / `bundle` / `relations`），字段口径复用各域序列化器（`assets/serializers` / `configs/serializers`）——新增表 = 注册表加一行，工具层零改动
 - **本地运行与验证**（`manage.py runserver` 走 WSGI，没有 `/mcp`）：
 
@@ -128,7 +127,7 @@ uv run pytest tests/mcp/                          # 工具测试：mcp.Client �
 
 ## 部署
 
-生产/集成环境用 `docker compose -f docker/compose.yml`（db / redis / code-init / app / worker / consumer / beat / nginx，nginx 为统一入口）：
+生产/集成环境用 `docker compose -f docker/compose.yml`（db / redis / code-init / app / worker / worker-fast / consumer / beat，app 直接对外、静态由 whitenoise 直出）：
 
 ```bash
 cp docker/.example.env docker/.env  # compose 插值文件（宿主端口 / 镜像 tag），按需修改
@@ -140,7 +139,7 @@ docker compose -f docker/compose.yml up -d --build    # 构建顺序见 docker/e
 docker compose -f docker/compose.yml up -d code-init  # 换代码镜像后必须重跑（app 挂的是 code 卷）
 ```
 
-细节见三份手册：`docker/entrypoint/README.md`（容器化构建）、`nginx/README.md`（反向代理）、`envs/README.md`（配置分层）。
+细节见两份手册：`docker/entrypoint/README.md`（容器化构建）、`envs/README.md`（配置分层）。
 
 ## 通用组件说明
 

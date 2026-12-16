@@ -1,18 +1,9 @@
-"""反向代理与 Django 的接口契约（nginx 配置 + compose 环境变量）。
+"""部署契约：env 分层注入、Django 侧 CSRF Origin 规则、凭据链与 _env_or_file / _env_list。
 
-守的是一条**实测踩过的坑**：nginx 用 `proxy_set_header Host $host` 时端口会被丢掉，
-宿主机映射到非标准端口（`NGINX_PORT=8000`）后，Django 的 `request.get_host()` 得到
-`localhost`，而浏览器的 Origin 是 `http://localhost:8000`——CSRF 的 Origin 校验只认
-「当前 host」与 `CSRF_TRUSTED_ORIGINS`，于是登录直接 403：
-
-    Forbidden (Origin checking failed - http://localhost:8000 does not match any
-    trusted origins.): /admin/login/
-
-同样的请求只把 Host 从 `localhost:8000` 换成 `localhost`，失败原因就变成
-「CSRF cookie not set」——即 Origin 校验已通过。这几条测试分别锁住：nginx 侧必须
-透传带端口的 Host、Django 侧「Host 带端口则同源 Origin 可信」的规则、compose 把
-`DJANGO_CSRF_TRUSTED_ORIGINS`（在 `envs/common.env` 里）注入全部运行时服务、
-按层拆分的 `env_file` 不许串味、以及数据库凭据只从 secrets 读。
+本文件锁住「谁读哪份 env 文件、文件里放什么」，防止新增服务或旋钮时串味；容器与宿主
+共用同一套文件（分层见 envs/README.md）。CSRF 一条守的是实测踩过的坑：宿主映射到
+非标准端口（如 8000）后，登录要过 CSRF 的 Origin 校验，靠的是「Host 带端口则同源
+Origin 可信」这条规则——app 直接对外（无反代）时浏览器 Host 天然带端口，依然成立。
 """
 
 import logging
@@ -22,10 +13,9 @@ import pytest
 from django.conf import settings
 from django.test import Client
 
-NGINX_CONF_DIR = settings.BASE_DIR / "nginx" / "conf.d"
 # compose 文件在 docker/ 子目录（曾为根目录 docker-compose.yml → docker/compose.yml，2776e46）
 COMPOSE_FILE = settings.BASE_DIR / "docker" / "compose.yml"
-# 数据库后端模板（只被 docker/compose.yml 的 db extends，不当 -f 传）
+# PostgreSQL 覆盖文件（db 服务由它 !override 整体替换）
 COMPOSE_DB_FILE = settings.BASE_DIR / "docker" / "compose.db.yml"
 
 
@@ -40,52 +30,6 @@ def _env_file(name: str) -> str:
     if not path.exists():
         path = settings.BASE_DIR / "envs" / "example" / name
     return path.read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize("conf_name", ["netops.conf", "netops-ssl.conf.disabled"])
-def test_nginx_forwards_host_with_port(conf_name):
-    """Host / X-Forwarded-Host 必须是 $http_host（原样含端口），不能用 $host。"""
-    text = (NGINX_CONF_DIR / conf_name).read_text(encoding="utf-8")
-    headers = re.findall(r"proxy_set_header\s+(Host|X-Forwarded-Host)\s+(\S+);", text)
-
-    assert headers, f"{conf_name} 里没有找到 Host 透传"
-    for header, value in headers:
-        assert value == "$http_host", f"{conf_name}: {header} 用了 {value}，会把端口丢掉"
-
-
-@pytest.mark.parametrize("conf_name", ["netops.conf", "netops-ssl.conf.disabled"])
-def test_nginx_proxies_mcp_without_buffering(conf_name):
-    """`/mcp` 必须有独立 location，且关缓冲、关 gzip、读/发超时到小时级。
-
-    三种漏配各自的表现完全不同，都不好从现象定位：
-    - 少这条 location → `/mcp` 落到 SPA 兜底返回 `index.html`（客户端以为「被路由守卫拦住」）；
-    - 开了 `proxy_buffering` → SSE 事件攒在 nginx 缓冲区，工具调用一直 pending；
-    - 用继承来的 300s 超时 → 长连接中途被掐断（MCP 会话小时级）。
-    """
-    text = (NGINX_CONF_DIR / conf_name).read_text(encoding="utf-8")
-    match = re.search(r"location\s+/mcp\s*\{([^}]*)\}", text)
-    assert match, f"{conf_name} 缺少 location /mcp"
-    # 空白不固定（有的配置对齐成多列），归一化后再断言
-    block = " ".join(match.group(1).split())
-
-    assert "proxy_pass http://$netops_upstream;" in block
-    assert "proxy_buffering off;" in block
-    assert "gzip off;" in block
-    assert "proxy_read_timeout 3600s;" in block
-    assert "proxy_send_timeout 3600s;" in block
-
-
-def test_nginx_root_redirects_to_dashboard():
-    """根路径 302 到大屏：主站入口在 /overview，/ 专门留给免认证大屏。
-
-    三条链路（nginx / Django / vite dev）必须一致；Django 侧由 tests/test_urls.py 守。
-    """
-    text = (NGINX_CONF_DIR / "netops.conf").read_text(encoding="utf-8")
-    match = re.search(r"location\s*=\s*/\s*\{([^}]*)\}", text)
-    assert match, "netops.conf 缺少 location = /"
-    block = " ".join(match.group(1).split())
-
-    assert "return 302 /dashboard;" in block
 
 
 @pytest.mark.django_db
@@ -120,7 +64,7 @@ def test_app_and_worker_share_the_django_runtime_env_file():
 
     当前注入方：app / worker（celery 双队列）/ worker-fast（fast 队列心跳消费者）/
     consumer（访问流单写者消费者）/ beat（大屏链路缓存调度）——新增服务时这个计数要跟着加。
-    db 由 extends 引入，读 common.env（库名/账号）+ db.env（凭据路径）。
+    db 由覆盖文件引入，读 common.env（库名/账号）+ db.env（凭据路径）。
     """
     compose = COMPOSE_FILE.read_text(encoding="utf-8")
     common_env = _env_file("common.env")
@@ -218,7 +162,7 @@ def test_db_credentials_come_from_secrets_not_plaintext_env():
     assert not re.search(r"^DJANGO_SECRET_KEY=", template_common, re.M), "模板不给明文密钥，用 DJANGO_SECRET_KEY_FILE"
 
     # compose 只声明数据库 secret，挂给全部需要数据库的服务（新增服务时跟着加）；
-    # db 本身由 extends 引入，凭据在 docker/compose.db.yml 的模板里显式列出（锚点不能跨文件）
+    # db 本身由覆盖文件引入，凭据在 docker/compose.db.yml 的模板里显式列出（锚点不能跨文件）
     assert "file: ${DB_USER_SECRET_FILE:-../envs/secrets/db_user}" in compose
     assert "file: ${DB_PASSWORD_SECRET_FILE:-../envs/secrets/db_password}" in compose
     assert "file: ${DJANGO_SECRET_KEY_SECRET_FILE:-../envs/secrets/django_secret_key}" in compose

@@ -36,8 +36,8 @@ def build_transport_security() -> TransportSecuritySettings:
     ``ALLOWED_HOSTS`` 放开却是通的（两套口径不一致，很难排查）。
 
     ``*`` 等价于 Django 的「不校验」，直接关防护；否则放行这些域名的任意端口。裸 host
-    也要给一份：SDK 只认 ``host:*`` 通配，而默认端口下 Host 头不带端口（nginx 的
-    ``$http_host`` 就是这样）。IPv6 请写成 ``[::1]``。
+    也要给一份：SDK 只认 ``host:*`` 通配，而默认端口下 Host 头不带端口（浏览器直连就是
+    这样）。IPv6 请写成 ``[::1]``。
     """
     hosts = [h for h in settings.ALLOWED_HOSTS if h and h != "*"]
     if not hosts:

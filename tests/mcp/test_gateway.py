@@ -5,7 +5,7 @@
 
 另一条守的是开关的**表现**而不是实现：``MCP_ENABLED=0`` 时 ``/mcp`` 必须自己回 404，绝不能
 落到 Django 的 SPA 兜底——那里会返回 200 + ``index.html``，客户端看到的是「JSON 解析失败」，
-与「nginx 少配 location」是同一个坑。
+排查起来很绕。
 """
 
 import asyncio
@@ -86,7 +86,7 @@ def test_is_mcp_path(path, expected):
 @pytest.mark.parametrize(
     ("headers", "client", "expected"),
     [
-        # nginx 用 $remote_addr 覆盖 X-Real-IP，客户端伪造不了 → 它优先
+        # 可信反代会用真实来源覆盖 X-Real-IP，客户端伪造不了 → 它优先
         ([(b"x-real-ip", b"203.0.113.9"), (b"x-forwarded-for", b"1.1.1.1, 2.2.2.2")], ("10.0.0.1", 1), "203.0.113.9"),
         # 没有 X-Real-IP 时取 XFF 首跳（$proxy_add_x_forwarded_for 会保留客户端自带的那个）
         ([(b"x-forwarded-for", b"1.1.1.1, 2.2.2.2")], ("10.0.0.1", 1), "1.1.1.1"),
