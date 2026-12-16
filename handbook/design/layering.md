@@ -258,7 +258,7 @@ ECS / SLB），只有放在同域，将来才能与 `ConfigurationItem` 做跨�
 
 ### analysis —— 前端资源整合
 
-**装什么**：跨域联合查询接口；物化表（`AccessFlow` / `InternetAnalysis` 已是此模式）；
+**装什么**：跨域联合查询接口；物化表（`AccessFlow` 已是此模式，`InternetAnalysis` 于 2026-12 删除）；
 给 MCP 用的简化模型。
 
 **不装什么**：源表的事实（配置行归 configs，CI 台账归 assets）。
@@ -316,7 +316,7 @@ ECS / SLB），只有放在同域，将来才能与 `ConfigurationItem` 做跨�
 | ConfigBase 家族 25 表（含 ArpMac） | **configs** | 调 configs 的 Saver |
 | `DeviceConfig` | **configs** | — |
 | `Task` / `Stage` | **core** | 调 core 的任务 API |
-| `AccessFlow` / `InternetAnalysis` | **analysis** | — |
+| `AccessFlow` | **analysis** | — |
 
 这条约束不是形式主义：CI 主表将来加字段时，写入方若散在两个域，
 「谁负责填这个字段」会立刻变成扯皮。

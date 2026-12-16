@@ -101,6 +101,13 @@ aliyun-load-balancers, aliyun-lb-listeners, aliyun-protocols, aliyun-profiles,
 aliyun-lb-server-groups, aliyun-lb-backend-servers
 ```
 
+软资产证据链（T4 详情展开；按资产归一键反查配置行**全参数**，只读，前端资产页展开懒加载）：
+
+| 路径 | 说明 |
+|------|------|
+| `/api/configs/domain-assets/<pk>/evidence/` | 域名资产的 GTM 证据链：WideIP → 池 → 成员 → GTM 虚拟服务器 / GTM 服务器全部参数 |
+| `/api/configs/load-balancer-services/<pk>/evidence/` | LB 服务资产的 LTM 证据链：虚拟服务器 → 池 → 成员全部参数，云 SLB 附监听段（实例 / 监听 / 服务器组 / 后端） |
+
 资产域另有云资源缓存（只读，写入由 `sync_aliyun_vpc` 负责）：
 
 ```
@@ -135,9 +142,8 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 | `/api/analysis/trace/route-collect-raw/` | 路由采集（原始输出） |
 | `/api/analysis/trace/routes/` | 路由列表 |
 | `/api/analysis/trace/dns-query/` | DNS 查询 |
-| `/api/analysis/internet-analysis/` | 互联网资产分析结果（**只读缓存**，未分析过返回 404） |
-| `/api/analysis/internet-analysis/analyze/` | **触发分析**并刷新缓存（POST） |
-| `/api/analysis/internet-analysis/export/` | 导出缓存结果为 xlsx（只读缓存） |
+| `/api/analysis/internet-analysis/domains/<pk>/chain/` | 按域名资产现算该 FQDN 的完整链路（2026-12 资产驱动，扁平化行 + 负责人现查） |
+| `/api/analysis/internet-analysis/export/` | 导出链路为 xlsx，过滤参数与域名资产列表一致（search / device / inconsistent） |
 | `/api/analysis/access-flows/` | 访问流（策略展开结果）**只读**列表，`?device=` / `?policy=` 走 GIN 包含过滤 |
 | `/api/analysis/queue-status/` | 队列积压巡检（只读）：celery 队列 / Stream lag / PEL / 消费者心跳 + 告警列表，Home 页卡片 30s 轮询 |
 | `/api/analysis/queue-backlog/` | 队列积压**明细**（只读，`collect_backlog` 口径）：各队列头部消息 / Stream PEL 逐条（设备、空闲、重投次数）/ 未投递积压，每队列最多 20 条，「任务监控 → 运行监控」队列积压组 30s 轮询 |

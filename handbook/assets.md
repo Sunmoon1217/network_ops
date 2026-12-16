@@ -299,10 +299,15 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
   `devices__contains` / `vips__contains` 精确过滤。
 - 契约测试锁住：归一键唯一、跨设备去重成一条、增量 upsert 幂等（重复解析不产生新资产）、
   扩展表不进 `ConfigBase.__subclasses__()`、列表只读。
-- 待做：详情展开关联配置行（域名 → `GtmWideip` 证据链、服务 → `LtmVirtualServer`）。
+- 证据链（2026-12 补齐原「待做」的详情展开）：`GET /api/configs/domain-assets/<pk>/evidence/`
+  与 `GET /api/configs/load-balancer-services/<pk>/evidence/`。实现在 configs 域
+  （`configs/services/asset_evidence.py`——assets 不许反向 import configs），按归一键反查配置行
+  **全部参数**：域名 → WideIP / 池 / 成员 / GTM 虚拟服务器 / GTM 服务器；服务 → 虚拟服务器 /
+  池 / 成员，云 SLB 附监听段（实例 / 监听 / 服务器组 / 后端）。成员解析复用 build.py 公开出来的
+  `parse_member_entry` / `vserver_index`，与归并同一读法；前端资产页展开行懒加载。
 
-状态：**进行中**（扩展表、归并链路、管理命令、只读列表 API、前端两页与信号自动刷新已实现；
-详情展开关联配置行未做）。
+状态：**进行中**（扩展表、归并链路、管理命令、只读列表 API、前端两页与信号自动刷新、
+详情展开关联配置行（证据链）已实现；监控引用未做）。
 
 ### 存量资产登记（T4）
 

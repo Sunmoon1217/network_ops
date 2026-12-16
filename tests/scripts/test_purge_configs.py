@@ -13,7 +13,7 @@ from io import StringIO
 
 import pytest
 
-from analysis.models import AccessFlow, InternetAnalysis
+from analysis.models import AccessFlow
 from assets.models import Device, DeviceGroup, DeviceGroupMember, ServerOwner
 from configs.models import ConfigBase, DeviceConfig, Route, Vrf
 from core.models import Stage, Task
@@ -50,7 +50,6 @@ def test_dry_run_is_default_and_deletes_nothing():
     device = _device("_t_purge_a")
     _config_rows(device)
     DeviceConfig.objects.create(device=device, git_commit_hash="a" * 40, config_json={"x": 1})
-    InternetAnalysis.objects.create(device=device, result={"x": 1}, duration_ms=1)
 
     output = _run("--device", device.hostname)
 
@@ -59,7 +58,6 @@ def test_dry_run_is_default_and_deletes_nothing():
     assert Vrf.objects.count() == 1, "dry-run 不该删任何东西"
     assert Route.objects.count() == 1
     assert DeviceConfig.objects.count() == 1
-    assert InternetAnalysis.objects.count() == 1
 
 
 @pytest.mark.django_db
@@ -67,17 +65,15 @@ def test_yes_removes_config_products_but_keeps_manual_data():
     device = _device("_t_purge_b")
     _config_rows(device)
     DeviceConfig.objects.create(device=device, git_commit_hash="b" * 40, config_json={"x": 1})
-    InternetAnalysis.objects.create(device=device, result={"x": 1}, duration_ms=1)
     ServerOwner.objects.create(hostname="_t_purge_b", ip="192.0.2.10", owner="张三")
 
     output = _run("--device", device.hostname, "--yes")
 
     assert "完成" in output
-    # 配置产物 + 记录 + 缓存都清了
+    # 配置产物 + 记录都清了
     assert Vrf.objects.count() == 0
     assert Route.objects.count() == 0
     assert DeviceConfig.objects.count() == 0
-    assert InternetAnalysis.objects.count() == 0
     # 人工数据与设备本身不动
     assert Device.objects.filter(pk=device.pk).exists(), "设备是人工数据，不该被删"
     assert ServerOwner.objects.filter(ip="192.0.2.10").exists()

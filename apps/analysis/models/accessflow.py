@@ -10,7 +10,7 @@ class AccessFlow(models.Model):
     由防火墙策略（``assets.Policy`` 的 src/dst/service 三个 M2M）展开而来，
     用于跨设备审计同一条访问流的**遗漏**（该放行没放行）与**多开**（不该放行却放行了）。
     2026-09 由 ingest 迁入：它是策略展开的**派生 / 分析产物**（不进配置解析入库管道，
-    唯一写入口是 access_flow_consumer 单写者），与 ``InternetAnalysis`` 同属派生缓存；
+    唯一写入口是 access_flow_consumer 单写者），属派生缓存；
     模型、展开、重建链路一并归入分析域，表经 ``analysis.0002_accessflow`` RENAME 迁入。
 
     键的形状（**十个字段全非空**，一起构成唯一约束）：

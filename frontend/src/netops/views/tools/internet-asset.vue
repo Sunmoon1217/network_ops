@@ -1,311 +1,121 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+/**
+ * 互联网资产分析（/tools/internet-asset）。
+ *
+ * 2026-12 改为资产驱动：主体是域名资产（DomainAsset）列表——域名清单与归一键
+ * （FQDN）由 sync_soft_assets 从 GTM 配置行归并产出；展开行按需调链路接口，
+ * 后端按 FQDN 跨设备实时解析「域名 → GTM 池/成员 → VIP → LLB → SLB → 服务器」
+ * 并扁平化成行（负责人按链路最后的 IP 现查 ServerOwner）。不再按 GSLB 设备
+ * 触发分析、不再有缓存，配置或负责人改动展开即见。
+ */
 import PageLayout from '@/components/PageLayout.vue'
 import DataTable from '@/components/DataTable.vue'
 import DataColumn from '@/components/DataColumn.vue'
+import DataPagination from '@/components/DataPagination.vue'
 import { TABLE_KEYS } from '@/constants/tableKeys'
+import { useCrudApi } from '@/composables/useCrudApi'
+import { getDomainAssets, getInternetAssetChain } from '@/api/asset'
 import api from '@/api/index'
 
-import { useAuthStore } from '@netops/stores/auth'
+import { formatTarget } from '@/types'
 
-import type {
-  GslbDeviceOption, LtmMemberNode, LtmNode, GtmVServerNode, MemberStatus,
-  GtmMemberNode, GtmPoolNode, WideIpNode, AnalysisResult, PathRow, LtmStep,
-} from '@/types'
+import type { DomainAsset, GslbDeviceOption, InternetChainPayload, InternetChainRow } from '@/types'
 
-const authStore = useAuthStore()
+const { data, loading, search, page, pageSize, total, fetchData, refetch, pageParams, resetAndFetch } = useCrudApi()
 
-/** 一个空行骨架，避免每处都写全所有字段 */
-const blankRow = (wideip: string, rtype: string): Omit<PathRow, 'key'> => ({
-  wideip,
-  rtype,
-  gtmIp: '',
-  gtmPort: '',
-  llbAddress: '',
-  llbPort: '',
-  llbTarget: '',
-  llbRules: '',
-  llbMemberAddress: '',
-  llbMemberPort: '',
-  slbAddress: '',
-  slbPort: '',
-  slbTarget: '',
-  slbRules: '',
-  slbMemberAddress: '',
-  slbMemberPort: '',
-  serverTarget: '',
-  owner: '',
-  note: '',
-})
-
+const onlyInconsistent = ref(false)
+/** 过滤值是设备主机名（域名资产 API 的 device 参数按 hostname 精确过滤） */
+const filterDevice = ref('')
 const devices = ref<GslbDeviceOption[]>([])
-const selectedDevice = ref<number | null>(null)
-const result = ref<AnalysisResult | null>(null)
 const devicesLoading = ref(false)
-const analysisLoading = ref(false)
-const exportLoading = ref(false)
-const analyzedAt = ref('')
 
-/** GTM 池成员按 order 排序（order 为空的排最后），不修改原数组 */
-const sortMembers = (members: GtmMemberNode[]) =>
-  members.slice().sort((a, b) => {
-    const orderA = a.order === null || a.order === undefined ? Number.MAX_SAFE_INTEGER : a.order
-    const orderB = b.order === null || b.order === undefined ? Number.MAX_SAFE_INTEGER : b.order
-    return orderA - orderB
-  })
+const fetchAll = () =>
+  fetchData(() =>
+    getDomainAssets(
+      pageParams({
+        inconsistent: onlyInconsistent.value ? 'true' : undefined,
+        device: filterDevice.value || undefined,
+      }),
+    ),
+  )
 
-/**
- * 沿 LTM 子树走到叶子，返回所有路径。
- *
- * 每条路径逐级记录 [本级虚拟服务器, 指向下一级的池成员]，调用方据此按级取字段
- * （第 0 级 = LLB，第 1 级 = SLB）。某级没有池成员时，该虚拟服务器自己就是终点。
- */
-const walkLtmPaths = (node: LtmNode | null, prefix: LtmStep[]): LtmStep[][] => {
-  if (!node) return []
-  const members = node.members ?? []
-  if (!members.length) return [[...prefix, [node, null]]]
+watch([onlyInconsistent, filterDevice], resetAndFetch)
 
-  const paths: LtmStep[][] = []
-  members.forEach((member) => {
-    const step: LtmStep = [node, member]
-    if (member.nested) {
-      paths.push(...walkLtmPaths(member.nested, [...prefix, step]))
-    } else {
-      paths.push([...prefix, step])
-    }
-  })
-  return paths
+/** 链路按需加载：展开某一行时才解析该域名的链路（避免整页 N+1） */
+const chainMap = ref<Record<number, InternetChainPayload>>({})
+const chainLoading = ref<Record<number, boolean>>({})
+
+const loadChain = async (row: DomainAsset) => {
+  if (chainMap.value[row.id] || chainLoading.value[row.id]) return
+  chainLoading.value[row.id] = true
+  try {
+    const res = await getInternetAssetChain(row.id)
+    chainMap.value[row.id] = res.data as InternetChainPayload
+  } catch (e: any) {
+    chainMap.value[row.id] = { id: row.id, fqdn: row.fqdn, rtypes: [], devices: [], wideip_count: 0, rows: [] }
+    ElMessage.error(e?.response?.data?.error || '获取链路失败')
+  } finally {
+    chainLoading.value[row.id] = false
+  }
 }
 
-/** 取路径第 index 级的（虚拟服务器地址, 端口, 池成员地址, 池成员端口） */
-const ltmColumns = (path: LtmStep[], index: number): [string, string, string, string] => {
-  const step = path[index]
-  if (!step) return ['', '', '', '']
-  const [node, member] = step
-  const address = node.vs_address || ''
-  const port = node.vs_port || ''
-  // 该级没有池成员，虚拟服务器自己就是终点
-  if (!member) return [address, port, '', '']
-  return [address, port, member.address || '', member.port || '']
+/** 链路最后一跳的服务器「地址#端口」：两级取 SLB 池成员，一级取 LLB 池成员，断链时回退到 GTM */
+const serverTarget = (row: Partial<InternetChainRow>): string => {
+  if (row.slb_member_address) return formatTarget(row.slb_member_address, row.slb_member_port!)
+  if (row.llb_member_address) return formatTarget(row.llb_member_address, row.llb_member_port!)
+  return formatTarget(row.gtm_ip!, row.gtm_port!)
 }
 
-/** 取路径第 index 级虚拟服务器的 iRules 文本 */
-const ltmRules = (path: LtmStep[], index: number): string => {
-  const step = path[index]
-  if (!step) return ''
-  return (step[0].rules ?? []).join(', ')
+/** 链路行状态标签：解析成功不带标签，断链 / 提示按内容归类 */
+const noteTag = (note: string | undefined): { type: 'success' | 'danger' | 'warning' | 'info'; text: string } | null => {
+  if (!note) return null
+  if (note.includes('GTM 虚拟服务器未找到')) return { type: 'danger', text: 'GTM VS 未找到' }
+  if (note.includes('无对应 LTM 虚拟服务器')) return { type: 'warning', text: '无对应 LTM VS' }
+  if (note.includes('未找到')) return { type: 'danger', text: note }
+  return { type: 'info', text: note }
 }
 
-/**
- * 地址与端口的分隔符，与后端 `analysis.py` 的 TARGET_SEPARATOR 保持一致。
- *
- * 不用 ":"：IPv6 地址自带冒号，2001:db8::1:80 分不清哪段是端口。
- */
-const TARGET_SEPARATOR = '#'
-
-/** 拼成「地址#端口」，端口缺失时只显示地址 */
-const formatTarget = (address: string, port: string): string =>
-  address ? (port ? `${address}${TARGET_SEPARATOR}${port}` : address) : ''
-
-/** 链路最后一跳的服务器「地址:端口」：两级取 SLB 池成员，一级取 LLB 池成员，断链时回退到 GTM */
-const serverTargetOf = (row: PathRow): string => {
-  if (row.slbMemberAddress) return formatTarget(row.slbMemberAddress, row.slbMemberPort)
-  if (row.llbMemberAddress) return formatTarget(row.llbMemberAddress, row.llbMemberPort)
-  return formatTarget(row.gtmIp, row.gtmPort)
-}
-
-/** 链路最后的 IP（只取地址），用于反查负责人 */
-const finalIp = (row: PathRow): string =>
-  row.slbMemberAddress || row.llbMemberAddress || row.gtmIp || ''
-
-/** 把分析结果扁平化成「一行一条链路」 */
-const buildPathRows = (data: AnalysisResult | null): PathRow[] => {
-  if (!data) return []
-  const rows: PathRow[] = []
-
-  data.wideips.forEach((wideip, wi) => {
-    const wideipName = wideip.name || ''
-    const rtype = wideip.rtype || ''
-
-    wideip.pools.forEach((pool, pi) => {
-      const members = sortMembers(pool.members ?? [])
-      const poolKey = `w${wi}-p${pi}`
-
-      // 池没有成员时也保留一行，避免这条记录从表里凭空消失
-      if (!members.length) {
-        rows.push({
-          ...blankRow(wideipName, rtype),
-          key: `${poolKey}-empty`,
-          note: pool.found ? `池 ${pool.name} 没有成员` : `池 ${pool.name} 未找到`,
-        })
-        return
-      }
-
-      members.forEach((member, mi) => {
-        const memberKey = `${poolKey}-m${mi}`
-        const base = blankRow(wideipName, rtype)
-        const vserver = member.vserver
-        if (vserver) {
-          base.gtmIp = vserver.ip_address || ''
-          base.gtmPort = vserver.port || ''
-        }
-
-        // ① GTM 虚拟服务器缺失：链路在此中断
-        if (member.status === 'vserver_not_found') {
-          rows.push({ ...base, key: memberKey, note: 'GTM 虚拟服务器未找到' })
-          return
-        }
-
-        // ② 无对应 LTM 虚拟服务器：GTM VS 的地址即最终地址，LTM 两级留空
-        if (member.status === 'ltm_not_found') {
-          rows.push({ ...base, key: `${memberKey}-fallback`, note: '无对应 LTM 虚拟服务器，GTM 虚拟服务器地址即最终地址' })
-          return
-        }
-
-        // ③ 解析成功：LTM 子树的每条路径各占一行
-        const paths = walkLtmPaths(member.ltm, [])
-        if (!paths.length) {
-          rows.push({ ...base, key: memberKey })
-          return
-        }
-
-        paths.forEach((path, pathIndex) => {
-          const row = { ...base, key: `${memberKey}-path${pathIndex}` }
-          ;[row.llbAddress, row.llbPort, row.llbMemberAddress, row.llbMemberPort] = ltmColumns(path, 0)
-          ;[row.slbAddress, row.slbPort, row.slbMemberAddress, row.slbMemberPort] = ltmColumns(path, 1)
-          row.llbRules = ltmRules(path, 0)
-          row.slbRules = ltmRules(path, 1)
-          if (path.length < 2) {
-            row.note = '仅一级 LTM'
-          } else if (path.length > 2) {
-            // 表格只留两级，更深的级联在这里说明，避免信息凭空消失
-            row.note = `还有 ${path.length - 2} 层级联未展开`
-          }
-          rows.push(row)
-        })
-      })
-    })
-  })
-
-  // 负责人按链路最后的 IP 反查，与后端 build_path_rows 的回退顺序保持一致
-  const owners = data.owners ?? {}
-  rows.forEach((row) => {
-    row.llbTarget = formatTarget(row.llbAddress, row.llbPort)
-    row.slbTarget = formatTarget(row.slbAddress, row.slbPort)
-    row.serverTarget = serverTargetOf(row)
-    row.owner = owners[finalIp(row)] ?? ''
-  })
-
-  return rows
-}
-
-/** 表格数据 */
-const rows = computed<PathRow[]>(() => buildPathRows(result.value))
-
-/** 状态统计，展示在摘要条 */
-const summary = computed(() => {
-  const broken = rows.value.filter((row) => row.note.includes('GTM 虚拟服务器未找到')).length
-  const fallback = rows.value.filter((row) => row.note.includes('无对应 LTM 虚拟服务器')).length
-  const resolved = rows.value.filter((row) => row.llbAddress && !row.note.includes('未找到')).length
-  return { total: rows.value.length, resolved, broken, fallback }
-})
-
-/** el-table 行 key */
-const rowKey = (row: PathRow) => row.key
-
-/** 下拉项文案 */
+/** 下拉项文案：主机名（· 安全区） */
 const deviceLabel = (device: GslbDeviceOption) => {
   const zone = device.security_zone_name ? ` · ${device.security_zone_name}` : ''
   return `${device.hostname}${zone}`
 }
 
-/** 加载 GSLB 设备下拉（仅 gslb 类型） */
+/** 加载 GSLB 设备下拉（仅 gslb 类型），用于按部署设备过滤 */
 const fetchDevices = async () => {
   devicesLoading.value = true
   try {
     const res = await api.get('/api/assets/devices/', { params: { device_type: 'gslb', page_size: 500 } })
     devices.value = res.data?.results ?? res.data ?? []
-  } catch (e: any) {
+  } catch {
     devices.value = []
-    ElMessage.error(e?.response?.data?.detail || '获取 GSLB 设备列表失败')
   } finally {
     devicesLoading.value = false
   }
 }
 
-/** 加载指定设备的 WideIP → 后端解析链路 */
 /**
- * 读取缓存的分析结果。
- *
- * 分析成本不低，接口只在手动「立即分析」时才真正计算；这里返回 404
- * 表示该设备还没分析过，属于正常状态而非错误，所以不弹提示。
- */
-const loadCached = async () => {
-  if (!selectedDevice.value) {
-    result.value = null
-    analyzedAt.value = ''
-    return
-  }
-  analysisLoading.value = true
-  try {
-    const res = await api.get('/api/analysis/internet-analysis/', { params: { device: selectedDevice.value } })
-    result.value = res.data as AnalysisResult
-    analyzedAt.value = res.data?.analyzed_at ?? ''
-  } catch (e: any) {
-    result.value = null
-    analyzedAt.value = ''
-    // 404 = 尚未分析过，交给空状态提示；其余错误才弹窗
-    if (e?.response?.status !== 404) {
-      ElMessage.error(e?.response?.data?.error || '获取互联网资产分析失败')
-    }
-  } finally {
-    analysisLoading.value = false
-  }
-}
-
-/** 立即分析：触发后端重新计算并刷新缓存，然后展示新结果 */
-const runAnalysis = async () => {
-  if (!selectedDevice.value) return
-  analysisLoading.value = true
-  try {
-    const res = await api.post('/api/analysis/internet-analysis/analyze/', null, {
-      params: { device: selectedDevice.value },
-    })
-    result.value = res.data as AnalysisResult
-    analyzedAt.value = res.data?.analyzed_at ?? ''
-    ElMessage.success('分析完成')
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.error || '分析失败')
-  } finally {
-    analysisLoading.value = false
-  }
-}
-
-/** 刷新：重拉设备列表，并重新读取当前设备的缓存结果（不触发分析） */
-const handleRefresh = async () => {
-  await fetchDevices()
-  await loadCached()
-}
-
-/**
- * 导出当前设备的分析结果为 xlsx。
+ * 导出当前过滤条件下的链路为 xlsx。
  *
  * 文件由后端用 openpyxl 生成（前端因此不需要引入 xlsx 依赖），
- * 这里只负责把响应体当 Blob 下载。
+ * 这里只负责把响应体当 Blob 下载；过滤参数与列表一致。
  */
+const exportLoading = ref(false)
 const handleExport = async () => {
-  if (!selectedDevice.value) return
   exportLoading.value = true
   try {
     const res = await api.get('/api/analysis/internet-analysis/export/', {
-      params: { device: selectedDevice.value },
+      params: {
+        search: search.value || undefined,
+        device: filterDevice.value || undefined,
+        inconsistent: onlyInconsistent.value ? 'true' : undefined,
+      },
       responseType: 'blob',
     })
-    const hostname = result.value?.device.hostname ?? 'export'
     const url = URL.createObjectURL(res.data as Blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `internet-asset-${hostname}.xlsx`
+    link.download = 'internet-assets.xlsx'
     link.click()
     URL.revokeObjectURL(url)
   } catch {
@@ -315,12 +125,9 @@ const handleExport = async () => {
   }
 }
 
-watch(selectedDevice, () => {
-  loadCached()
-})
-
 onMounted(() => {
   fetchDevices()
+  fetchAll()
 })
 </script>
 
@@ -328,118 +135,139 @@ onMounted(() => {
   <PageLayout title="互联网资产分析">
     <template #actions>
       <el-select
-        v-model="selectedDevice"
+        v-model="filterDevice"
         filterable
         clearable
-        placeholder="选择 GSLB 设备"
-        style="width: 240px"
+        placeholder="按部署设备过滤"
+        style="width: 220px"
         :loading="devicesLoading"
       >
-        <el-option v-for="device in devices" :key="device.id" :label="deviceLabel(device)" :value="device.id" />
+        <el-option v-for="device in devices" :key="device.id" :label="deviceLabel(device)" :value="device.hostname" />
       </el-select>
-      <el-button v-if="authStore.canWrite" type="primary" :disabled="!selectedDevice" :loading="analysisLoading" @click="runAnalysis">
-        立即分析
-      </el-button>
-      <el-button :disabled="!result" :loading="exportLoading" @click="handleExport">导出 xlsx</el-button>
-      <el-button :loading="analysisLoading" @click="handleRefresh">刷新</el-button>
+      <el-switch v-model="onlyInconsistent" active-text="仅看配置不一致" />
+      <el-input v-model="search" placeholder="搜索域名 / CI 标识" clearable style="width: 220px" />
+      <el-button :loading="exportLoading" @click="handleExport">导出 xlsx</el-button>
+      <el-button :loading="loading" @click="refetch">刷新</el-button>
     </template>
 
-    <div v-loading="analysisLoading" class="analysis-body">
-      <el-empty v-if="!selectedDevice" description="请选择一个 GSLB 设备，查看域名到最终后端的解析链路" />
-      <el-empty v-else-if="!result" :description="authStore.canWrite ? '该设备尚未分析，点击右上角「立即分析」生成结果' : '该设备尚未分析'" />
-      <el-empty v-else-if="!result.wideips.length" description="该设备没有配置 WideIP" />
-
-      <template v-else-if="result">
-        <div class="summary-bar">
-          <span class="summary-host">{{ result.device.hostname }}</span>
-          <el-tag size="small" type="info">{{ result.device.device_type }}</el-tag>
-          <span class="muted">WideIP {{ result.wideips.length }} 个 · 链路 {{ summary.total }} 条</span>
-          <span class="muted">分析于 {{ analyzedAt ? new Date(analyzedAt).toLocaleString() : "—" }}</span>
-          <span class="legend">
-            <el-tag size="small" type="success">已解析到 LLB {{ summary.resolved }}</el-tag>
-            <el-tag size="small" type="danger">GTM VS 未找到 {{ summary.broken }}</el-tag>
-            <el-tag size="small" type="warning">无对应 LTM VS {{ summary.fallback }}</el-tag>
-          </span>
-        </div>
-
-        <DataTable :table-key="TABLE_KEYS.internetAsset" :data="rows" size="small" :row-key="rowKey" class="asset-table">
-          <DataColumn prop="wideip" label="域名" width="240" fixed show-overflow-tooltip>
-            <template #default="{ row }">
-              <span class="mono strong">{{ row.wideip || '-' }}</span>
-            </template>
-          </DataColumn>
-
-          <DataColumn label="LLB_VS地址#端口" width="200">
-            <template #default="{ row }">
-              <span v-if="row.llbTarget" class="mono">{{ row.llbTarget }}</span>
-              <span v-else class="muted">-</span>
-            </template>
-          </DataColumn>
-
-          <DataColumn prop="llbRules" label="LLB_Rule规则" width="200" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span v-if="row.llbRules" class="mono">{{ row.llbRules }}</span>
-              <span v-else class="muted">-</span>
-            </template>
-          </DataColumn>
-
-          <DataColumn label="SLB_VS地址#端口" width="200">
-            <template #default="{ row }">
-              <span v-if="row.slbTarget" class="mono">{{ row.slbTarget }}</span>
-              <span v-else class="muted">-</span>
-            </template>
-          </DataColumn>
-
-          <DataColumn prop="slbRules" label="SLB_Rule规则" width="200" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span v-if="row.slbRules" class="mono">{{ row.slbRules }}</span>
-              <span v-else class="muted">-</span>
-            </template>
-          </DataColumn>
-
-          <DataColumn label="服务器地址#端口" width="200">
-            <template #default="{ row }">
-              <span v-if="row.serverTarget" class="mono">{{ row.serverTarget }}</span>
-              <span v-else class="muted">-</span>
-            </template>
-          </DataColumn>
-
-          <DataColumn prop="owner" label="负责人" width="120">
-            <template #default="{ row }">
-              <span v-if="row.owner">{{ row.owner }}</span>
-              <span v-else class="muted">-</span>
-            </template>
-          </DataColumn>
-        </DataTable>
-      </template>
-
-      <el-empty v-else description="暂无分析结果，请点击「立即分析」" />
+    <div class="table-wrapper">
+      <DataTable :table-key="TABLE_KEYS.internetAsset" :data="data" :loading="loading" @expand-change="loadChain">
+        <DataColumn type="expand" label="">
+          <template #default="{ row }">
+            <div class="panel">
+              <el-skeleton v-if="chainLoading[row.id]" :rows="3" animated />
+              <template v-else-if="chainMap[row.id]">
+                <div class="panel-title">
+                  <span class="mono strong">{{ chainMap[row.id].fqdn }}</span>
+                  <span class="muted">
+                    WideIP {{ chainMap[row.id].wideip_count }} 个 · 链路 {{ chainMap[row.id].rows.length }} 条 ·
+                    部署设备 {{ chainMap[row.id].devices.join('、') || '—' }}
+                  </span>
+                </div>
+                <el-empty
+                  v-if="!chainMap[row.id].rows.length"
+                  description="没有解析到链路：配置里还没有这个域名的 GTM 记录"
+                  :image-size="60"
+                />
+                <el-table v-else :data="chainMap[row.id].rows" size="small" class="chain-table">
+                  <el-table-column prop="wideip" label="域名" min-width="200" show-overflow-tooltip>
+                    <template #default="{ row: chain }">
+                      <span class="mono strong">{{ chain.wideip || '-' }}</span>
+                      <el-tag v-if="chain.rtype" size="small" type="info" class="tag-gap">{{ chain.rtype }}</el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="LLB_VS地址#端口" min-width="160">
+                    <template #default="{ row: chain }">
+                      <span v-if="chain.llb_address" class="mono">{{ formatTarget(chain.llb_address, chain.llb_port) }}</span>
+                      <span v-else class="muted">-</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="llb_rules" label="LLB_Rule规则" min-width="150" show-overflow-tooltip>
+                    <template #default="{ row: chain }">
+                      <span v-if="chain.llb_rules" class="mono">{{ chain.llb_rules }}</span>
+                      <span v-else class="muted">-</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="SLB_VS地址#端口" min-width="160">
+                    <template #default="{ row: chain }">
+                      <span v-if="chain.slb_address" class="mono">{{ formatTarget(chain.slb_address, chain.slb_port) }}</span>
+                      <span v-else class="muted">-</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="slb_rules" label="SLB_Rule规则" min-width="150" show-overflow-tooltip>
+                    <template #default="{ row: chain }">
+                      <span v-if="chain.slb_rules" class="mono">{{ chain.slb_rules }}</span>
+                      <span v-else class="muted">-</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="服务器地址#端口" min-width="160">
+                    <template #default="{ row: chain }">
+                      <span v-if="serverTarget(chain)" class="mono">{{ serverTarget(chain) }}</span>
+                      <span v-else class="muted">-</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="owner" label="负责人" width="100">
+                    <template #default="{ row: chain }">
+                      <span v-if="chain.owner">{{ chain.owner }}</span>
+                      <span v-else class="muted">-</span>
+                    </template>
+                  </el-table-column>
+                  <el-table-column prop="note" label="说明" min-width="140" show-overflow-tooltip>
+                    <template #default="{ row: chain }">
+                      <el-tag v-if="noteTag(chain.note)" :type="noteTag(chain.note)!.type" size="small">
+                        {{ noteTag(chain.note)!.text }}
+                      </el-tag>
+                      <span v-else class="muted">-</span>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </template>
+              <div v-else class="muted">展开后加载该域名的解析链路…</div>
+            </div>
+          </template>
+        </DataColumn>
+        <DataColumn prop="fqdn" label="域名" min-width="220" fixed show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="mono strong">{{ row.fqdn || '-' }}</span>
+          </template>
+        </DataColumn>
+        <DataColumn prop="rtypes" label="记录类型" width="110">
+          <template #default="{ row }">
+            <el-tag v-for="rtype in row.rtypes" :key="rtype" size="small" class="tag-gap">{{ rtype }}</el-tag>
+            <span v-if="!row.rtypes.length">—</span>
+          </template>
+        </DataColumn>
+        <DataColumn prop="lb_mode" label="负载算法" width="120">
+          <template #default="{ row }">{{ row.lb_mode || '—' }}</template>
+        </DataColumn>
+        <DataColumn prop="vips" label="GTM VIP" min-width="190" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.vips.join('、') || '—' }}</template>
+        </DataColumn>
+        <DataColumn prop="devices" label="部署设备" min-width="150" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.devices.join('、') || '—' }}</template>
+        </DataColumn>
+        <DataColumn prop="inconsistent" label="一致性" width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.inconsistent ? 'warning' : 'success'" size="small">
+              {{ row.inconsistent ? '不一致' : '一致' }}
+            </el-tag>
+          </template>
+        </DataColumn>
+        <DataColumn prop="ci_id" label="CI 标识" width="150" />
+      </DataTable>
     </div>
+    <DataPagination v-model:page="page" v-model:page-size="pageSize" :total="total" @change="refetch" />
   </PageLayout>
 </template>
 
 <style scoped>
-.analysis-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-}
-.summary-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 12px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: rgba(52, 200, 255, 0.04);
-  border: 1px solid rgba(52, 200, 255, 0.15);
-}
-.summary-host { font-size: 14px; font-weight: 600; }
-.legend { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-
-.asset-table { width: 100%; }
+.table-wrapper { flex: 1; min-height: 0; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
+.panel { padding: 4px 12px 8px 48px; }
+.panel-title { display: flex; align-items: baseline; gap: 10px; margin: 4px 0 8px; }
+.chain-table { width: 100%; }
 
 .mono { font-family: Menlo, Consolas, monospace; font-size: 12px; }
 .strong { font-weight: 600; }
 .muted { font-size: 12px; color: var(--el-text-color-secondary); }
+.tag-gap { margin-right: 4px; }
 </style>
