@@ -8,6 +8,7 @@ zabbix 更快。
 
 from django.conf import settings
 
+from analysis import tasks as analysis_tasks
 from core.taskcatalog import GROUP_CHOICES, KIND_CHOICES, entries
 from ingest import tasks as ingest_tasks
 
@@ -56,6 +57,14 @@ def test_beat_manifest_covers_aliyun_slb_sync():
     assert beat["aliyun-slb-sync"].task == settings.ALIYUN_SLB_SYNC_TASK
     assert beat["aliyun-slb-sync"].task == getattr(ingest_tasks.sync_aliyun_slb, "name")
     assert beat["aliyun-slb-sync"].interval_seconds > 0
+
+
+def test_beat_manifest_covers_internet_soft_rebuild():
+    """软资产大表重建由内置 beat 投递，任务名与 settings / analysis.tasks 一致。"""
+    beat = _beat_entries()
+    assert beat["internet-soft-rebuild"].task == settings.INTERNET_SOFT_REBUILD_TASK
+    assert beat["internet-soft-rebuild"].task == getattr(analysis_tasks.refresh_internet_soft, "name")
+    assert beat["internet-soft-rebuild"].interval_seconds > 0
 
 
 def test_autotask_period_not_faster_than_zabbix():

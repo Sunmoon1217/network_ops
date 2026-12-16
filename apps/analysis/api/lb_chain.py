@@ -28,7 +28,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from analysis.api.analysis import _join_ip_port, _parse_member_entry
+from analysis.internet_soft import _join_ip_port, _parse_member_entry
 from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
 from netops.pagination import StandardPagination
 

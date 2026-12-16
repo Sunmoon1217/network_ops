@@ -211,12 +211,12 @@ GSLB 设备
 
 **2026-12 起资产驱动**：域名清单与归一键（FQDN）来自 `assets.DomainAsset`
 （`sync_soft_assets` 从 GTM 配置行归并产出），不再按 GSLB 设备触发分析。
-`GET /api/analysis/internet-analysis-soft/` 按域名资产同款过滤参数
-（search / device / inconsistent）一次解析全部链路 + 内存分页，
-`GET /api/analysis/internet-analysis-soft/export/` 出 xlsx，
-全量复用一个 `_AssetIndex`。原先按设备分析的 `InternetAnalysis` 缓存表与
-`analyze` 端点、以及 7 列链路页用的按域名链路 / 7 列导出端点均已删
-（7 列口径被全字段大表覆盖；旧路由 `/tools/internet-asset` 重定向到新页）。
+解析与扁平住在 `analysis/internet_soft.py`；2026-12 下旬起读侧不再现算——
+全量解析落快照表 `analysis.InternetSoftRow`（重建入口见下节），
+`GET /api/analysis/internet-analysis-soft/` 与 `/export/` 只查快照。
+原先按设备分析的 `InternetAnalysis` 缓存表与 `analyze` 端点、以及 7 列链路页用的
+按域名链路 / 7 列导出端点均已删（7 列口径被全字段大表覆盖；旧路由
+`/tools/internet-asset` 重定向到新页）。
 
 ### 三个容易踩的点
 
@@ -235,9 +235,18 @@ GSLB 设备
 
 ### 软资产全字段大表（internet-asset-soft，2026-12）
 
-`GET /api/analysis/internet-analysis-soft/` 按域名资产同款过滤参数（search /
-inconsistent）一次解析全部链路，扁平成「一行 = 一条完整链路」的全字段宽表
-（内存分页，后端 `build_soft_rows` / `internet_analysis_soft`）。这是唯一的
+**重建（写侧）**：`rebuild_internet_soft`（`analysis/internet_soft.py`）对全部
+`DomainAsset` 逐域名解析链路（复用一次 `_AssetIndex` + `_load_owner_records`），
+`build_soft_rows` 扁平成「一行 = 一条完整链路」的全字段宽表，delete + bulk_create
+单事务落 `analysis.InternetSoftRow`——`payload` 存整行、`seq` 保持展示序、
+`fqdn` 冗余列做过滤索引、`generated_at` 记重建时刻。触发：beat 周期条目
+`internet-soft-rebuild`（投 `analysis.refresh_internet_soft`，默认每天，
+`INTERNET_SOFT_REBUILD_SECONDS` 可调）或手动 `manage.py rebuild_internet_soft`；
+重建期间读接口仍查旧快照，事务提交后一次性切换，重复执行幂等。
+
+**读侧**：`GET /api/analysis/internet-analysis-soft/` 对快照表分页——过滤参数经
+`_filter_domains` 在域名资产层完成（search / device / inconsistent 与列表接口同款），
+行按 fqdn `__in` 关联、按 `seq` 排序；`/export/` 出 xlsx。这是唯一的
 链路查询页，原先 7 列链路表的口径已并入。列口径要点：
 
 - **LTM 三级同构列**：`l1_*` / `l2_*` / `l3_*`（LLB / SLB / 三级级联），列组 = 设备名 /
@@ -251,8 +260,8 @@ inconsistent）一次解析全部链路，扁平成「一行 = 一条完整链�
   都是 `地址#端口`（分列字段仍保留）。
 - **后端保留、前端不展示**的字段：CI（走域名资产列表接口）、各段设备名
   （`device_hostname`）、`is_active`、`mask`、`snat_type` / `snat_pool`。
-- **负责人三列**：`owner` / `owner_hostname` / `owner_status`——`_load_owner_records`
-  含停用记录（`owner_status=disabled`），出表时现查、不落缓存；未登记三列全空。
+- **负责人三列**：`owner` / `owner_hostname` / `owner_status`——重建时 `_load_owner_records`
+  含停用记录（`owner_status=disabled`），一并固化进快照；未登记三列全空。
 - 前端页面 `frontend/src/netops/views/tools/internet-asset-soft.vue`
   （`/tools/internet-asset-soft`，菜单「域名资产关联关系查询」——唯一的链路查询页，
   7 列链路页已删，旧路径 `/tools/internet-asset` 重定向至此；资产浏览本身在

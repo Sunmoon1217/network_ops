@@ -209,6 +209,13 @@ ALIYUN_SLB_SYNC_SECONDS = int(os.environ.get("ALIYUN_SLB_SYNC_SECONDS", "86400")
 # 高频心跳口径：成功不建 Task，失败才补一条失败记录（record_failed_task）。
 ALIYUN_SLB_SYNC_TASK_TYPE = "aliyun_slb_sync"
 
+# 软资产大表（域名资产关联关系）重建：beat 周期条目 internet-soft-rebuild 投
+# analysis.refresh_internet_soft，全量解析落 analysis.InternetSoftRow，读接口只查库。
+# 任务名与 analysis/tasks.py、core/taskcatalog.py 对账；手动入口 manage.py
+# rebuild_internet_soft。走默认 celery 队列（全量解析是慢任务，不进 fast 心跳队列）。
+INTERNET_SOFT_REBUILD_TASK = "analysis.refresh_internet_soft"
+INTERNET_SOFT_REBUILD_SECONDS = int(os.environ.get("INTERNET_SOFT_REBUILD_SECONDS", "86400"))
+
 # Zabbix / 阿里云 / autotask / Dify 的连接地址与凭据已改由数据库提供：
 # 后台「外部连接配置」（core.IntegrationConfig）维护，解析见 core/integrations/config.py。
 # 这里不再从环境变量读取这四套配置。

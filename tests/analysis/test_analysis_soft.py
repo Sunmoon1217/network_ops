@@ -7,7 +7,7 @@
 
 import pytest
 
-from analysis.api.analysis import analyze_domain, build_soft_rows
+from analysis.internet_soft import analyze_domain, build_soft_rows, rebuild_internet_soft
 from assets.models import CIType, ConfigurationItem, Device, DomainAsset, ServerOwner
 from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
 
@@ -270,15 +270,42 @@ def test_unregistered_owner_is_empty():
     assert row["owner_status"] == ""
 
 
+# ---------- 快照重建 ----------
+
+
+@pytest.mark.django_db
+def test_rebuild_snapshot_is_ordered_and_idempotent():
+    """重建：fqdn 序落行、seq 连续、payload 带 fqdn；重复重建不翻倍；同行共享 generated_at"""
+    from analysis.models import InternetSoftRow
+
+    _seed_domain("3lvl.example.com")
+    _seed_domain("www.example.com")
+    _seed_three_level()
+    _seed_one_level()
+
+    assert rebuild_internet_soft() == 2
+    rows = list(InternetSoftRow.objects.order_by("seq"))
+    assert [row.fqdn for row in rows] == ["3lvl.example.com", "www.example.com"]
+    assert rows[0].payload["fqdn"] == "3lvl.example.com"
+    assert rows[0].generated_at == rows[1].generated_at
+
+    assert rebuild_internet_soft() == 2
+    assert InternetSoftRow.objects.count() == 2
+
+
 # ---------- 端点 ----------
 
 
 @pytest.mark.django_db
 def test_soft_endpoint_returns_paginated_rows(api_client):
-    """端点：分页结构 {count, results}；行里保留前端不展示的字段；search 过滤生效"""
+    """端点：读快照表分页（不现算），未重建时为空；行里保留前端不展示的字段；search 过滤生效"""
     _seed_one_level()
     _seed_domain("www.example.com")
 
+    # 快照未重建：接口不现算，直接返回空
+    assert api_client.get("/api/analysis/internet-analysis-soft/").data["count"] == 0
+
+    rebuild_internet_soft()
     payload = api_client.get("/api/analysis/internet-analysis-soft/").data
     assert payload["count"] == 1
     row = payload["results"][0]
@@ -305,6 +332,7 @@ def test_soft_export_returns_full_field_xlsx(api_client):
 
     _seed_one_level()
     _seed_domain("www.example.com")
+    rebuild_internet_soft()
 
     resp = api_client.get("/api/analysis/internet-analysis-soft/export/")
     assert resp.status_code == 200

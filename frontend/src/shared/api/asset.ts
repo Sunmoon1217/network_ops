@@ -30,6 +30,7 @@ export const getDomainAssetEvidence = (id: number) =>
 export const getLoadBalancerServiceEvidence = (id: number) =>
   api.get(`/api/configs/load-balancer-services/${id}/evidence/`)
 
-/** 域名资产关联关系查询（软资产全字段大表）：一次解析全部链路，后端分页返回扁平行 */
+/** 域名资产关联关系查询（软资产全字段大表）：读后端快照表分页返回扁平行 */
 export const getInternetAssetSoftRows = (params?: Record<string, any>) =>
-  api.get('/api/analysis/internet-analysis-soft/', { params })
+  // 读快照正常毫秒级；timeout 仅兜底快照重建滞后或大表导出的慢场景
+  api.get('/api/analysis/internet-analysis-soft/', { params, timeout: 300000 })

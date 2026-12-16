@@ -45,6 +45,7 @@ const handleExport = async () => {
         inconsistent: onlyInconsistent.value ? 'true' : undefined,
       },
       responseType: 'blob',
+      timeout: 300000,
     })
     const url = URL.createObjectURL(res.data as Blob)
     const link = document.createElement('a')

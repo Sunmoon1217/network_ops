@@ -1,8 +1,9 @@
-"""分析域的 Celery 任务：访问流（AccessFlow）重建——只展开、不写库。
+"""分析域的 Celery 任务：访问流重建（core.Task 单阶段）与软资产大表快照重建（beat 周期）。
 
 访问流重建是 ``core.Task`` 的单阶段任务（任务页可查），任务名与任务类型名的唯一定义处
 分别是 ``settings.ACCESS_FLOW_TASK`` / ``settings.ACCESS_FLOW_TASK_TYPE``；
 configs 侧只调 ``core.tasks.create_task``，不 import 本模块（依赖方向 analysis → ingest 单向）。
+软资产大表重建不走 core.Task：成功不打扰、失败由 Celery 记 FAILURE（worker 日志可查）。
 参数取舍与背压理由见 handbook/analysis.md
 """
 
@@ -92,3 +93,17 @@ def rebuild_access_flows(self, stage_id):
     logger.info("设备 %s 访问流展开已投递: %s 个组合", device.hostname, len(flows))
     update_stage_status(stage_id, "success", output_data={"flows": len(flows)})
     return len(flows)
+
+
+@shared_task(name=settings.INTERNET_SOFT_REBUILD_TASK)
+def refresh_internet_soft():
+    """重建软资产大表快照：beat 周期条目 internet-soft-rebuild 与
+    ``manage.py rebuild_internet_soft`` 共用此任务，全量解析落 ``InternetSoftRow``。
+
+    走默认 celery 队列（重计算，不进 fast 心跳队列）；重复执行幂等（delete + bulk_create）。
+    """
+    from analysis.internet_soft import rebuild_internet_soft
+
+    count = rebuild_internet_soft()
+    logger.info("软资产大表快照已重建: %s 行", count)
+    return count
