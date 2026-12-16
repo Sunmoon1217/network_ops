@@ -9,13 +9,20 @@
 
 import pytest
 
-from analysis.api.analysis import analyze_device
-from assets.models import Device
+from analysis.api.analysis import analyze_domain
+from assets.models import CIType, ConfigurationItem, Device, DomainAsset
 from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
 
 
 def _device(hostname: str, device_type: str = "gslb") -> Device:
     return Device.objects.create(hostname=hostname, device_type=device_type)
+
+
+def _analyze(fqdn: str) -> dict:
+    """按域名资产解析链路（2026-12 资产驱动后的入口）"""
+    ci = ConfigurationItem.objects.create(ci_type=CIType.DOMAIN, name=fqdn)
+    domain = DomainAsset.objects.create(ci=ci, fqdn=fqdn)
+    return analyze_domain(domain)
 
 
 def _wideip(device: Device, name: str, pools: list[str]) -> GtmWideip:
@@ -42,7 +49,7 @@ def test_vserver_not_found():
     _wideip(gslb, "www.example.com", ["pool_web"])
     _gtm_pool(gslb, "pool_web", [{"server_name": "s1", "vs_name": "vs1"}])
 
-    member = analyze_device(gslb)["wideips"][0]["pools"][0]["members"][0]
+    member = _analyze("www.example.com")["wideips"][0]["pools"][0]["members"][0]
 
     assert member["status"] == "vserver_not_found"
     assert member["message"] == "未找到"
@@ -57,7 +64,7 @@ def test_ltm_not_found_returns_vserver_ip_port():
     _gtm_pool(gslb, "pool_web", [{"server_name": "s1", "vs_name": "vs1"}])
     _gtm_vserver(gslb, "s1", "vs1", "10.1.1.1", "80")
 
-    member = analyze_device(gslb)["wideips"][0]["pools"][0]["members"][0]
+    member = _analyze("www.example.com")["wideips"][0]["pools"][0]["members"][0]
 
     assert member["status"] == "ltm_not_found"
     assert member["vserver"]["ip_address"] == "10.1.1.1"
@@ -77,7 +84,7 @@ def test_resolved_to_ltm_pool_members():
     _ltm_virtual(ltm, "vs_web", "10.1.1.1", "80", pool="ltm_pool")
     LtmPoolMember.objects.create(device=ltm, pool_name="ltm_pool", name="m1", address="10.2.2.2", port="8080")
 
-    member = analyze_device(gslb)["wideips"][0]["pools"][0]["members"][0]
+    member = _analyze("www.example.com")["wideips"][0]["pools"][0]["members"][0]
 
     assert member["status"] == "resolved"
     ltm_node = member["ltm"]
@@ -107,7 +114,7 @@ def test_nested_cascade_returns_member_ip_port():
     _ltm_virtual(ltm2, "vs2", "10.2.2.2", "8080", pool="pool2")
     LtmPoolMember.objects.create(device=ltm2, pool_name="pool2", name="m2", address="10.3.3.3", port="9090")
 
-    member = analyze_device(gslb)["wideips"][0]["pools"][0]["members"][0]
+    member = _analyze("www.example.com")["wideips"][0]["pools"][0]["members"][0]
 
     assert member["status"] == "resolved"
     nested_member = member["ltm"]["members"][0]
@@ -122,7 +129,7 @@ def test_pool_not_found_is_reported():
     gslb = _device("ia-gslb")
     _wideip(gslb, "www.example.com", ["pool_missing"])
 
-    pool_node = analyze_device(gslb)["wideips"][0]["pools"][0]
+    pool_node = _analyze("www.example.com")["wideips"][0]["pools"][0]
 
     assert pool_node["found"] is False
     assert pool_node["members"] == []
@@ -178,7 +185,7 @@ def test_members_written_by_saver_are_resolvable():
     stored = GtmPool.objects.get(device=gslb).members[0]
     assert {"server", "vserver"} <= set(stored)
 
-    member = analyze_device(gslb)["wideips"][0]["pools"][0]["members"][0]
+    member = _analyze("www.example.com")["wideips"][0]["pools"][0]["members"][0]
     assert member["member_ref"] == "s1:vs1"
     assert member["status"] == "ltm_not_found"  # 只造了 GTM 侧，止步于第二步
     assert member["vserver"]["name"] == "vs1"
@@ -199,7 +206,7 @@ def test_member_order_read_from_saver_shape():
         members=[{"server": "s1", "vserver": "vs1", "order": 7, "ratio": 2}],
     )
 
-    member = analyze_device(gslb)["wideips"][0]["pools"][0]["members"][0]
+    member = _analyze("www.example.com")["wideips"][0]["pools"][0]["members"][0]
     assert member["order"] == 7
 
 
@@ -230,7 +237,7 @@ def test_ipv6_chain_resolves_regardless_of_address_writing(ltm_address):
     ltm = _device("ia-v6-ltm", "slb")
     LtmVirtualServer.objects.create(device=ltm, name="vs_v6", vs_address=ltm_address, vs_port="80")
 
-    member = analyze_device(gslb)["wideips"][0]["pools"][0]["members"][0]
+    member = _analyze("v6.example.com")["wideips"][0]["pools"][0]["members"][0]
 
     assert member["status"] == "resolved"
     assert member["ltm"]["vs_address"] == ltm_address
@@ -260,7 +267,7 @@ def test_same_pool_name_on_other_device_is_not_mixed_in():
     LtmPool.objects.create(device=ltm_b, name="shared_pool", mode="round-robin")
     LtmPoolMember.objects.create(device=ltm_b, pool_name="shared_pool", name="from_b", address="10.9.9.9", port="80")
 
-    ltm_node = analyze_device(gslb)["wideips"][0]["pools"][0]["members"][0]["ltm"]
+    ltm_node = _analyze("www.example.com")["wideips"][0]["pools"][0]["members"][0]["ltm"]
 
     assert ltm_node["device"] == "ia-scope-ltm-a"
     assert [m["name"] for m in ltm_node["members"]] == ["from_a"]
@@ -280,7 +287,7 @@ def test_pool_found_is_scoped_to_device():
     ltm_b = _device("ia-pf-ltm-b", "slb")
     LtmPool.objects.create(device=ltm_b, name="only_on_b", mode="round-robin")
 
-    ltm_node = analyze_device(gslb)["wideips"][0]["pools"][0]["members"][0]["ltm"]
+    ltm_node = _analyze("www.example.com")["wideips"][0]["pools"][0]["members"][0]["ltm"]
 
     assert ltm_node["pool"] == "only_on_b"
     assert ltm_node["pool_found"] is False

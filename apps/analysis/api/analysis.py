@@ -1,13 +1,19 @@
-"""互联网资产分析：从 GSLB 的 WideIP 逐层解析到最终后端地址，结果写缓存表。
+"""互联网资产分析：按域名资产（DomainAsset）把 FQDN 逐层解析到最终后端地址。
+
+2026-12 起资产驱动：域名清单与归一键（FQDN）来自 ``assets.DomainAsset``，
+链路仍按配置行（GTM/LTM）实时解析，不再按 GSLB 设备触发分析并缓存
+（原 ``InternetAnalysis`` 缓存已删）。页面直接列出域名资产，展开时调
+``GET /api/analysis/internet-analysis/domains/<pk>/chain/`` 现算该域名
+的链路；导出按域名资产过滤参数一次解析全部。
 
 链路图、成员三种形态、IPv6 规范化与分隔符的取舍见 handbook/analysis.md
 """
 
-import time
 from io import BytesIO
 from typing import cast
 from urllib.parse import quote
 
+from django.db.models import Q
 from django.http import HttpResponse
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
@@ -16,9 +22,9 @@ from rest_framework import status as http_status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from analysis.models import InternetAnalysis
-from assets.models import Device
+from assets.models import DomainAsset
 from configs.models import GtmPool, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
+from configs.services.softasset.build import normalize_fqdn
 
 # 级联展开层数上限，防止 LTM 之间互相指向造成死循环
 MAX_NESTED_DEPTH = 3
@@ -160,17 +166,39 @@ def _expand_ltm_virtual(virtual: LtmVirtualServer, index: _AssetIndex, depth: in
     return node
 
 
-def analyze_device(device: Device) -> dict:
-    """解析指定 GSLB 设备上所有 WideIP 的互联网资产链路"""
-    index = _AssetIndex()
+def _fqdn_wideips(fqdn: str) -> list[GtmWideip]:
+    """该 FQDN 在所有设备上的 WideIP 行（按归一域名匹配，主机名序）。"""
+    key = normalize_fqdn(fqdn)
+    if not key:
+        return []
+    return [wideip for wideip in GtmWideip.objects.select_related("device").order_by("device__hostname", "name", "rtype", "pk") if normalize_fqdn(wideip.name) == key]
+
+
+def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dict:
+    """解析一个域名资产（FQDN）在所有设备上的互联网资产链路。
+
+    ``index`` 可注入：导出多个域名时复用一次构建的索引，避免逐域名全表扫。
+    结果结构与旧按设备分析一致（wideips → pools → members → vserver/ltm），
+    ``build_path_rows`` 两种来源通吃。
+    """
+    index = index or _AssetIndex()
+    wideips = _fqdn_wideips(domain.fqdn)
+    pool_names = {name for wideip in wideips for name in wideip.pool_names}
+    device_ids = {wideip.device_id for wideip in wideips}
+    # 池按「设备 + 池名」取：域名跨设备时不同设备可以有同名池
+    pools_by_key: dict[tuple[int, str], GtmPool] = {}
+    if pool_names:
+        pools_by_key = {(pool.device_id, pool.name): pool for pool in GtmPool.objects.filter(device_id__in=device_ids, name__in=pool_names)}
+
     result: dict = {
-        "device": {"id": device.pk, "hostname": device.hostname, "device_type": device.device_type},
+        "id": domain.pk,
+        "fqdn": domain.fqdn,
+        "rtypes": list(domain.rtypes or []),
+        "devices": list(domain.devices or []),
         "wideips": [],
     }
 
-    pools_by_name = {pool.name: pool for pool in GtmPool.objects.filter(device=device)}
-
-    for wideip in GtmWideip.objects.filter(device=device).order_by("name"):
+    for wideip in wideips:
         wideip_node: dict = {
             "id": wideip.pk,
             "name": wideip.name,
@@ -183,7 +211,7 @@ def analyze_device(device: Device) -> dict:
 
         for pool_name in wideip.pool_names:
             pool_node: dict = {"name": pool_name, "found": False, "lb_mode": "", "members": []}
-            pool = pools_by_name.get(pool_name)
+            pool = pools_by_key.get((wideip.device_id, pool_name))
             if pool:
                 pool_node["found"] = True
                 pool_node["lb_mode"] = pool.lb_mode
@@ -242,76 +270,41 @@ def analyze_device(device: Device) -> dict:
     return result
 
 
-def _resolve_device(request):
-    """从 query 参数取出设备，返回 ``(device, error_response)``"""
-    device_id = request.query_params.get("device")
-    if not device_id:
-        return None, Response({"error": "device 参数必填"}, status=http_status.HTTP_400_BAD_REQUEST)
-
-    device = Device.objects.filter(pk=device_id).first()
-    if not device:
-        return None, Response({"error": "设备不存在"}, status=http_status.HTTP_404_NOT_FOUND)
-    return device, None
-
-
-def _cached_response(cached: InternetAnalysis) -> dict:
-    """把缓存记录拼成响应体：分析结果 + 负责人映射 + 分析时间与耗时
-
-    ``owners`` 每次现查：负责人是人工维护的，改了不该要求重跑分析才能看到。
-    """
-    result = cached.result or {}
-    return {
-        **result,
-        "owners": build_owner_map(result),
-        "analyzed_at": cached.analyzed_at,
-        "duration_ms": cached.duration_ms,
-    }
-
-
-def _get_cached_or_404(device):
-    """取该设备的分析缓存，没有则返回 404 响应"""
-    cached = InternetAnalysis.objects.filter(device=device).first()
-    if cached:
-        return cached, None
-    return None, Response(
-        {"error": "该设备尚未分析", "device": device.pk, "analyzed_at": None},
-        status=http_status.HTTP_404_NOT_FOUND,
-    )
+def _filter_domains(params) -> list[DomainAsset]:
+    """按域名资产列表接口同款参数过滤：search（fqdn/ci_id/name）/ device / inconsistent。"""
+    qs = DomainAsset.objects.select_related("ci").order_by("fqdn")
+    if params.get("inconsistent") in ("true", "false"):
+        qs = qs.filter(inconsistent=params["inconsistent"] == "true")
+    if params.get("device"):
+        qs = qs.filter(devices__contains=[params["device"]])
+    term = (params.get("search") or "").strip()
+    if term:
+        qs = qs.filter(Q(fqdn__icontains=term) | Q(ci__ci_id__icontains=term) | Q(ci__name__icontains=term))
+    return list(qs)
 
 
 @api_view(["GET"])
-def internet_analysis(request):
-    """读取缓存的分析结果: GET /api/analysis/internet-analysis/?device=<id>
+def internet_analysis_domain_chain(request, pk: int):
+    """按域名资产解析链路: GET /api/analysis/internet-analysis/domains/<pk>/chain/
 
-    这里不触发分析——分析要遍历 GTM/LTM 多张表并在内存里做关联，只在手动
-    调用 analyze 接口时执行；平时查询直接返回上一次的结果。
+    每次现算（单个域名只涉及少量配置行，无需缓存），负责人现查——配置或
+    负责人改了立刻反映到页面。
     """
-    device, error = _resolve_device(request)
-    if error:
-        return error
-
-    cached, error = _get_cached_or_404(device)
-    if error:
-        return error
-    return Response(_cached_response(cast(InternetAnalysis, cached)))
-
-
-@api_view(["POST"])
-def internet_analysis_run(request):
-    """立即分析并刷新缓存: POST /api/analysis/internet-analysis/analyze/?device=<id>"""
-    device, error = _resolve_device(request)
-    if error:
-        return error
-
-    started = time.monotonic()
-    result = analyze_device(cast(Device, device))
-    duration_ms = int((time.monotonic() - started) * 1000)
-
-    cached, _ = InternetAnalysis.objects.update_or_create(
-        device=device,
-        defaults={"result": result, "duration_ms": duration_ms},
+    domain = DomainAsset.objects.filter(pk=pk).first()
+    if domain is None:
+        return Response({"error": "域名资产不存在"}, status=http_status.HTTP_404_NOT_FOUND)
+    domain = cast(DomainAsset, domain)
+    result = analyze_domain(domain)
+    return Response(
+        {
+            "id": domain.pk,
+            "fqdn": domain.fqdn,
+            "rtypes": list(domain.rtypes or []),
+            "devices": list(domain.devices or []),
+            "wideip_count": len(result["wideips"]),
+            "rows": build_path_rows(result),
+        }
     )
-    return Response(_cached_response(cached))
 
 
 # 扁平化：一行 = 一条从 WideIP 到最终后端的完整链路
@@ -475,13 +468,13 @@ def _member_path_rows(wideip: dict, member: dict) -> list[dict]:
 
 
 def build_path_rows(result: dict, owner_index: dict[str, str] | None = None) -> list[dict]:
-    """把 analyze_device 的结果扁平化成「一行一条链路」的表格行。
+    """把 analyze_domain 的结果扁平化成「一行一条链路」的表格行。
 
     列固定为 GTM 四列 + LTM 两级（LLB / SLB）各 5 列 + 负责人 + 说明。
 
-    负责人按链路最后的 IP 反查 ``ServerOwner``。这里不把它写进分析缓存，而是在
-    出表时现查：改了负责人不必重跑分析就能立刻反映到页面与导出。``owner_index``
-    可注入，便于测试。
+    负责人按链路最后的 IP 反查 ``ServerOwner``。这里不把它写进任何缓存，而是
+    出表时现查：改了负责人不必刷新就有。``owner_index`` 可注入，便于测试与
+    批量导出复用。
     """
     if owner_index is None:
         owner_index = _load_owner_index()
@@ -509,31 +502,17 @@ def build_path_rows(result: dict, owner_index: dict[str, str] | None = None) -> 
     return rows
 
 
-def build_owner_map(result: dict) -> dict[str, str]:
-    """链路最后的 IP（原始写法）-> 负责人。
-
-    前端表格自己扁平化分析结果，拿不到数据库；这里把现查的负责人按**原始 IP 字符串**
-    返回，前端就能用同一份回退规则直接查表，不必在 JS 里实现 IPv6 规范化。
-    """
-    return {row["final_ip"]: row["owner"] for row in build_path_rows(result) if row.get("final_ip") and row.get("owner")}
-
-
 @api_view(["GET"])
 def internet_analysis_export(request):
-    """导出缓存的分析结果为 xlsx: GET /api/analysis/internet-analysis/export/?device=<id>
+    """导出域名资产链路为 xlsx: GET /api/analysis/internet-analysis/export/
 
-    与查询接口一致，只读缓存；没分析过就提示先执行分析，不在这里顺手算一遍。
+    过滤参数与域名资产列表一致（search / device / inconsistent）；手动低频
+    操作，全量解析一次构建索引、逐域名展开。
     """
-    device, error = _resolve_device(request)
-    if error:
-        return error
-    device = cast(Device, device)
+    domains = _filter_domains(request.query_params)
 
-    cached, error = _get_cached_or_404(device)
-    if error:
-        return error
-    cached = cast(InternetAnalysis, cached)
-    rows = build_path_rows(cached.result or {})
+    index = _AssetIndex()
+    owner_index = _load_owner_index()
 
     workbook = Workbook()
     sheet = workbook.active
@@ -541,26 +520,28 @@ def internet_analysis_export(request):
         sheet = workbook.create_sheet()
     sheet.title = "互联网资产分析"
     sheet.append(EXPORT_HEADERS)
-    for row in rows:
-        sheet.append(
-            [
-                row["wideip"],
-                _join_ip_port(row["llb_address"], row["llb_port"]),
-                row["llb_rules"],
-                _join_ip_port(row["slb_address"], row["slb_port"]),
-                row["slb_rules"],
-                _join_ip_port(*_final_target(row)),
-                row["owner"],
-            ]
-        )
+    for domain in domains:
+        result = analyze_domain(domain, index)
+        for row in build_path_rows(result, owner_index):
+            sheet.append(
+                [
+                    row["wideip"],
+                    _join_ip_port(row["llb_address"], row["llb_port"]),
+                    row["llb_rules"],
+                    _join_ip_port(row["slb_address"], row["slb_port"]),
+                    row["slb_rules"],
+                    _join_ip_port(*_final_target(row)),
+                    row["owner"],
+                ]
+            )
     # 列宽跟着表头走：写死 "ABCDEFGHIJKLM" 在加列时会静默少设宽度
-    for index, width in enumerate(EXPORT_COLUMN_WIDTHS, start=1):
-        cast(Worksheet, sheet).column_dimensions[get_column_letter(index)].width = width
+    for column, width in enumerate(EXPORT_COLUMN_WIDTHS, start=1):
+        cast(Worksheet, sheet).column_dimensions[get_column_letter(column)].width = width
 
     buffer = BytesIO()
     workbook.save(buffer)
 
-    filename = f"internet-asset-{device.hostname}.xlsx"
+    filename = "internet-assets.xlsx"
     response = HttpResponse(
         buffer.getvalue(),
         content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

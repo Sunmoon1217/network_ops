@@ -114,7 +114,7 @@ class _Purge:
         return query
 
     def _collect(self, owner_ids: list[int], with_workflow: bool) -> list[tuple[str, list[tuple[Any, Any]]]]:
-        from analysis.models import AccessFlow, InternetAnalysis
+        from analysis.models import AccessFlow
         from configs.models import DeviceConfig
 
         groups: list[tuple[str, list[tuple[Any, Any]]]] = [
@@ -129,7 +129,6 @@ class _Purge:
             (
                 "派生缓存（由上面的表算出，必须跟着清）",
                 [
-                    (InternetAnalysis, InternetAnalysis.objects.filter(device_id__in=owner_ids)),
                     # AccessFlow 是跨设备聚合行（没有归属设备字段），只要 contexts 里
                     # 还挂着目标设备的行就都算它的产物，按 GIN 索引走 jsonb 包含过滤
                     (AccessFlow, AccessFlow.objects.filter(self._access_flow_q(owner_ids)).distinct()),
@@ -194,10 +193,9 @@ class _Purge:
     def _print_kept(self, with_workflow: bool) -> None:
         from django.apps import apps as django_apps
 
-        from analysis.models import InternetAnalysis
         from configs.models import DeviceConfig
 
-        config_set = set(self._config_models()) | {DeviceConfig, InternetAnalysis}
+        config_set = set(self._config_models()) | {DeviceConfig}
         self.write("")
         self.write("不会动（人工 / Excel 数据，全库计数）：")
         shown = False
