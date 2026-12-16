@@ -2,7 +2,7 @@
 
 目标解析规则：``hostid`` / ``itemids`` 已给则直接用，否则按 ``host_param`` /
 ``item_param`` 搜索 Zabbix；解析结果随 payload 返回，由两阶段任务的写库阶段
-（``analysis.run_inspection_write_stage``）回写缓存（ingest 不写库、不 import analysis）。
+（``ingest.run_inspection_write_stage``）写库。
 产出两种数据：``samples`` 历史明细（原始样本逐条）与 ``stats`` 统计（按自然日聚合
 日均/峰值/最低），分表入库。设备侧只采 ``device_hosts`` 清单内主机（``None`` 表示不限），
 专线侧只采 ``targets``。窗口分桶与批次口径见 handbook/analysis.md「巡检」。
