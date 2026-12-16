@@ -84,6 +84,20 @@ Ltm* 7 个、Gtm* 5 个、AddressBook、Service、Policy、NatRule、Route）**�
 它**不继承 `ConfigBase`**（刻意：CI 台账不能被 `purge_configs` 枚举清理），
 但归属上和 ConfigBase 家族是同一主题的两面，分开放会让「配置」这个概念裂成两半。
 
+### DeviceConfig 读侧：列表轻量、详情全量（2026-12）
+
+`config_json` 是整台设备的解析结果、单条可达数 MB。列表接口若整列返回：
+
+- 响应体随 `PAGE_SIZE=50` 膨胀到几十 MB，而前端（`devices/config.vue`）只取最新一条的元信息；
+- `ORDER BY collected_at` 让 MySQL 对含大 JSON 的行做 filesort，行宽超出
+  `sort_buffer_size`（默认 256KB）直接报 **Out of sort memory（1038）**——内网开发机实测。
+
+修复两件套：`(device, collected_at)` 复合索引（`idx_devconf_dev_collected`，按设备过滤 +
+时间排序走索引序、filesort 彻底消失）+ 列表换 `DeviceConfigListSerializer`
+（不含 `config_json`，`DeviceConfigViewSet.get_serializer_class` 按 action 分流，详情仍全量）。
+前端兜底展示解析结果时按 id 调详情接口。**索引是根因修复**；单纯调大
+`sort_buffer_size`（如 `SET GLOBAL sort_buffer_size=16M`）只是临时止血，行数上来还会复发。
+
 ### ArpMac：改继承 ConfigBase，随家族迁 configs（2026-11-16 拍板）
 
 **判据矛盾的原委**：本文引用的 `handbook/assets.md`「资产分类边界」把 `ArpMac` 与

@@ -23,6 +23,9 @@ class DeviceConfig(models.Model):
         verbose_name = "设备配置"
         verbose_name_plural = verbose_name
         ordering = ("-collected_at",)
+        # 设备 + 采集时间复合索引：设备配置列表按设备过滤 + 按时间排序走索引序，
+        # 不再对含大 config_json 的行做 filesort（MySQL 会报 Out of sort memory）
+        indexes = (models.Index(fields=["device", "collected_at"], name="idx_devconf_dev_collected"),)
 
     def __str__(self):
         return f"{self.device.hostname} - {self.collected_at}"
