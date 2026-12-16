@@ -11,7 +11,9 @@ from assets.services.registry import register_existing_assets
 
 
 def _seed() -> None:
-    Device.objects.create(hostname="SW-01", device_type="switch")
+    # 设备用 bulk_create 绕过 post_save 登记信号：register_assets 的定位是「信号覆盖
+    # 不到的批量 / 修复路径」的对账兜底，这里模拟的正是那条路径；网段 / IP 无信号
+    Device.objects.bulk_create([Device(hostname="SW-01", device_type="switch")])
     Subnet.objects.create(network="10.0.0.0/24")
     IPAddress.objects.create(ip_address="10.0.0.1")
 
