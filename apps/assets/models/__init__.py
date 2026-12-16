@@ -13,7 +13,12 @@ from .access import (
     AssetAccess,
 )
 from .ci import (
+    ASSET_KIND_CHOICES,
+    ASSET_KIND_PHYSICAL,
+    ASSET_KIND_SOFT,
+    ASSET_KINDS,
     CI_TYPE_CHOICES,
+    KIND_ATTRS,
     PHYSICAL_TYPES,
     SOFT_TYPES,
     ApplicationService,
@@ -23,6 +28,7 @@ from .ci import (
     PhysicalServer,
     VirtualMachine,
     _CIExtension,
+    kind_for_ci_type,
 )
 from .cloud import AliyunVPC, AliyunVRouterTable, AliyunVSwitch
 from .dcim import (
@@ -65,9 +71,14 @@ __all__ = [
     "PURPOSE_CHOICES",
     "AccessType",
     "AssetAccess",
+    "ASSET_KIND_CHOICES",
+    "ASSET_KIND_PHYSICAL",
+    "ASSET_KIND_SOFT",
+    "ASSET_KINDS",
     "CI_TYPE_CHOICES",
     "PHYSICAL_TYPES",
     "SOFT_TYPES",
+    "KIND_ATTRS",
     "ApplicationService",
     "CIType",
     "ConfigurationItem",
@@ -75,6 +86,7 @@ __all__ = [
     "PhysicalServer",
     "VirtualMachine",
     "_CIExtension",
+    "kind_for_ci_type",
     "AliyunVPC",
     "AliyunVRouterTable",
     "AliyunVSwitch",

@@ -54,6 +54,29 @@ CI_TYPE_CHOICES = (
     (CIType.LOAD_BALANCER_SERVICE, "负载均衡服务"),
 )
 
+#: 资产大类：由 ci_type 派生并落库（save() 自动回填），决定启用哪组大类级属性
+ASSET_KIND_PHYSICAL = "physical"
+ASSET_KIND_SOFT = "soft"
+ASSET_KIND_CHOICES = ((ASSET_KIND_PHYSICAL, "硬资产"), (ASSET_KIND_SOFT, "软资产"))
+ASSET_KINDS = {ASSET_KIND_PHYSICAL: PHYSICAL_TYPES, ASSET_KIND_SOFT: SOFT_TYPES}
+
+#: 大类级属性组合（唯一权威定义）：大类 → 该类资产可用的主表列；save() 按它清空
+#: 对侧属性防双态漂移，序列化器 / admin / API 过滤从它派生。位置是强结构事实，
+#: 留在实体表（Device / PhysicalServer 的位置二态），不上收主表。
+KIND_ATTRS = {
+    ASSET_KIND_PHYSICAL: ("owner",),
+    ASSET_KIND_SOFT: ("applicant",),
+}
+_KIND_ATTRS_ALL = ("owner", "applicant")
+
+
+def kind_for_ci_type(ci_type: str) -> str | None:
+    """按 ``ci_type`` 返回所属大类（``physical`` / ``soft``）；未登记的类型返回 ``None``。"""
+    for kind, types in ASSET_KINDS.items():
+        if ci_type in types:
+            return kind
+    return None
+
 
 def _new_ci_id() -> str:
     """生成 ``CI-<12位hex>``：不透明锚点，不含类型前缀，可直接写进 Zabbix 主机标签。"""
@@ -61,9 +84,11 @@ def _new_ci_id() -> str:
 
 
 class ConfigurationItem(models.Model):
-    """统一配置项主表：跨类型身份与公共属性；专属属性留 ``_CIExtension`` 子类。
+    """统一配置项主表：跨类型身份、公共属性与大类级属性；专属属性留 ``_CIExtension`` 子类。
 
     ``ci_id`` 创建后永不改；刻意**不继承** ``ConfigBase``（不能被 ``purge_configs`` 清掉）。
+    ``asset_kind`` 由 ``ci_type`` 派生落库；``owner`` / ``applicant`` 按 ``KIND_ATTRS``
+    启用（硬资产负责人 / 软资产申请人），save() 清空对侧属性。
     """
 
     ci_id = models.CharField(max_length=64, unique=True, editable=False, verbose_name="CI 标识")
@@ -72,6 +97,9 @@ class ConfigurationItem(models.Model):
     description = models.TextField(blank=True, default="", verbose_name="描述")
     tags = models.JSONField(default=list, blank=True, verbose_name="标签")
     monitor_status = models.CharField(max_length=20, blank=True, default="", verbose_name="监控状态")
+    asset_kind = models.CharField(max_length=10, choices=ASSET_KIND_CHOICES, blank=True, default="", editable=False, verbose_name="资产大类")
+    owner = models.CharField(max_length=100, blank=True, default="", verbose_name="负责人")
+    applicant = models.CharField(max_length=100, blank=True, default="", verbose_name="申请人")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 
@@ -79,11 +107,18 @@ class ConfigurationItem(models.Model):
         verbose_name = "配置项"
         verbose_name_plural = verbose_name
         ordering = ("ci_type", "name", "ci_id")
-        indexes = (models.Index(fields=("ci_type", "name"), name="ci_type_name_idx"),)
+        indexes = (models.Index(fields=("asset_kind", "ci_type"), name="ci_kind_type_idx"),)
+        constraints = (models.UniqueConstraint(fields=("ci_type", "name"), name="uni_ci_type_name"),)
 
     def save(self, *args, **kwargs):
         if not self.ci_id:
             self.ci_id = _new_ci_id()
+        # 大类由 ci_type 派生落库；大类决定属性组合，对侧属性清空防双态漂移
+        self.asset_kind = kind_for_ci_type(self.ci_type) or ""
+        enabled = KIND_ATTRS.get(self.asset_kind, ())
+        for attr in _KIND_ATTRS_ALL:
+            if attr not in enabled:
+                setattr(self, attr, "")
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -151,7 +186,10 @@ class PhysicalServer(_CIExtension):
 
 
 class VirtualMachine(_CIExtension):
-    """虚拟机；宿主机关系归 T3，这里只存名字"""
+    """虚拟机；宿主机关系归 T3，这里只存名字
+
+    软资产唯一键：``hostname`` 全局唯一（必填，序列化器强制）；存量空值由数据迁移回填为 CI 名称。
+    """
 
     EXPECTED_CI_TYPE = CIType.VIRTUAL_MACHINE
 
@@ -164,10 +202,16 @@ class VirtualMachine(_CIExtension):
     class Meta:
         verbose_name = "虚拟机"
         verbose_name_plural = verbose_name
+        constraints = (models.UniqueConstraint(fields=("hostname",), name="uni_vm_hostname"),)
 
 
 class DatabaseInstance(_CIExtension):
-    """数据库实例；所属主机关系归 T3"""
+    """数据库实例；所属主机关系归 T3
+
+    软资产唯一键：``(host_name, port)`` 组合唯一（两者必填，序列化器强制）——
+    实例 = 主机 + 监听端口，引擎 / 版本是属性不是身份。``port`` 为 NULL 的行不参与唯一
+    （MySQL NULL 互不相等），存量空 host_name 由数据迁移回填为 CI 名称。
+    """
 
     EXPECTED_CI_TYPE = CIType.DATABASE_INSTANCE
 
@@ -180,6 +224,7 @@ class DatabaseInstance(_CIExtension):
     class Meta:
         verbose_name = "数据库实例"
         verbose_name_plural = verbose_name
+        constraints = (models.UniqueConstraint(fields=("host_name", "port"), name="uni_db_host_port"),)
 
 
 class ApplicationService(_CIExtension):

@@ -222,14 +222,22 @@ class ConfigurationItemViewSet(viewsets.ReadOnlyModelViewSet):
 
     queryset = ConfigurationItem.objects.all()
     serializer_class = ConfigurationItemSerializer
-    search_fields = ("ci_id", "name", "description")
-    ordering_fields = ("ci_type", "name", "created_at", "updated_at")
+    search_fields = ("ci_id", "name", "description", "owner", "applicant")
+    ordering_fields = ("asset_kind", "ci_type", "name", "created_at", "updated_at")
 
     def get_queryset(self):
         qs = super().get_queryset()
         ci_type = self.request.query_params.get("ci_type")
         if ci_type:
             qs = qs.filter(ci_type=ci_type)
+        # 大类过滤：asset_kind 是落库列，未登记的值自然过滤成空集
+        kind = self.request.query_params.get("kind")
+        if kind:
+            qs = qs.filter(asset_kind=kind)
+        for param in ("owner", "applicant"):
+            value = self.request.query_params.get(param)
+            if value:
+                qs = qs.filter(**{param: value})
         return qs
 
 
