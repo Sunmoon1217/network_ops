@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 互联网资产分析（/tools/internet-asset）。
+ * 域名资产关联关系查询（/tools/internet-asset，原「互联网资产分析」）。
  *
  * 2026-12 改为资产驱动：主体是域名资产（DomainAsset）列表——域名清单与归一键
  * （FQDN）由 sync_soft_assets 从 GTM 配置行归并产出；展开行按需调链路接口，
@@ -132,7 +132,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <PageLayout title="互联网资产分析">
+  <PageLayout title="域名资产关联关系查询">
     <template #actions>
       <el-select
         v-model="filterDevice"

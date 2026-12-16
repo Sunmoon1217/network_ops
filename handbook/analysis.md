@@ -286,7 +286,12 @@ inconsistent）一次解析全部链路，扁平成「一行 = 一条完整链�
 - **负责人三列**：`owner` / `owner_hostname` / `owner_status`——`_load_owner_records`
   含停用记录（`owner_status=disabled`），与 7 列表只认 enabled 的口径不同。
 - 前端页面 `frontend/src/netops/views/tools/internet-asset-soft.vue`
-  （`/tools/internet-asset-soft`，菜单「互联网资产明细」）。
+  （`/tools/internet-asset-soft`，菜单「域名资产关联关系查询（全字段）」；
+  老页面 `/tools/internet-asset` 同批改名为「域名资产关联关系查询」，URL 不变）。
+- **导出**：`GET /api/analysis/internet-analysis-soft/export/` 按同款过滤参数出
+  xlsx，列序与页面展示列一致——表头 / 行值 / 列宽同出 `_build_soft_export_columns`
+  一份 spec，加列不会漏设宽度；CI / 设备名 / is_active / mask / SNAT 不进导出
+  （与展示口径一致，接口响应里仍保留）。
 - GTM 段列：WideIP（域名 / rtype / 算法 / 部署设备 / is_active）+ 池（条目 order/ratio、
   名 / 算法 / 备选 / 回退 / 回退IP / TTL / 监控 / is_active）+ 成员（order / ratio /
   状态 / 监控）+ GTM 服务器（名 / 数据中心 / 监控 / 产品类型）+ GTM VS（名 / 地址端口 /

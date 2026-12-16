@@ -1,10 +1,10 @@
 <script setup lang="ts">
 /**
- * 互联网资产明细（/tools/internet-asset-soft）：域名 → 负载均衡 → 服务所有者的
- * 软资产全字段大表，一行 = 一条完整链路。后端 /api/analysis/internet-analysis-soft/
- * 全量解析 + 分页返回（build_soft_rows），行是全量口径——CI、各段设备名、is_active、
- * mask、SNAT 等字段后端保留但本页不展示；地址与端口已合并成 `地址#端口`。
- * 列口径见 handbook/analysis.md「软资产全字段大表」。
+ * 域名资产关联关系查询（全字段）（/tools/internet-asset-soft，原「互联网资产明细」）：
+ * 域名 → 负载均衡 → 服务所有者的软资产全字段大表，一行 = 一条完整链路。
+ * 后端 /api/analysis/internet-analysis-soft/ 全量解析 + 分页返回（build_soft_rows），
+ * 行是全量口径——CI、各段设备名、is_active、mask、SNAT 等字段后端保留但本页不
+ * 展示；地址与端口已合并成 `地址#端口`。列口径见 handbook/analysis.md「软资产全字段大表」。
  */
 import PageLayout from '@/components/PageLayout.vue'
 import DataTable from '@/components/DataTable.vue'
@@ -53,6 +53,37 @@ const fetchDevices = async () => {
     devices.value = []
   } finally {
     devicesLoading.value = false
+  }
+}
+
+/**
+ * 导出当前过滤条件下的全字段大表为 xlsx（列序与页面展示列一致）。
+ *
+ * 文件由后端用 openpyxl 生成（前端因此不需要引入 xlsx 依赖），
+ * 这里只负责把响应体当 Blob 下载；过滤参数与列表一致。
+ */
+const exportLoading = ref(false)
+const handleExport = async () => {
+  exportLoading.value = true
+  try {
+    const res = await api.get('/api/analysis/internet-analysis-soft/export/', {
+      params: {
+        search: search.value || undefined,
+        device: filterDevice.value || undefined,
+        inconsistent: onlyInconsistent.value ? 'true' : undefined,
+      },
+      responseType: 'blob',
+    })
+    const url = URL.createObjectURL(res.data as Blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'domain-asset-relations.xlsx'
+    link.click()
+    URL.revokeObjectURL(url)
+  } catch {
+    ElMessage.error('导出失败')
+  } finally {
+    exportLoading.value = false
   }
 }
 
@@ -137,7 +168,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <PageLayout title="互联网资产明细">
+  <PageLayout title="域名资产关联关系查询（全字段）">
     <template #actions>
       <el-select
         v-model="filterDevice"
@@ -151,6 +182,7 @@ onMounted(() => {
       </el-select>
       <el-switch v-model="onlyInconsistent" active-text="仅看配置不一致" />
       <el-input v-model="search" placeholder="搜索域名" clearable style="width: 200px" />
+      <el-button :loading="exportLoading" @click="handleExport">导出 xlsx</el-button>
       <el-button :loading="loading" @click="refetch">刷新</el-button>
     </template>
 
