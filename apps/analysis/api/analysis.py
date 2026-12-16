@@ -23,8 +23,9 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from assets.models import DomainAsset
-from configs.models import GtmPool, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
+from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
 from configs.services.softasset.build import normalize_fqdn
+from netops.pagination import StandardPagination
 
 # 级联展开层数上限，防止 LTM 之间互相指向造成死循环
 MAX_NESTED_DEPTH = 3
@@ -110,7 +111,8 @@ class _AssetIndex:
         for member in LtmPoolMember.objects.all():
             self.ltm_pool_members.setdefault((member.device_id, member.pool_name), []).append(member)
 
-        self.ltm_pools: set[tuple[int, str]] = set(LtmPool.objects.values_list("device_id", "name"))
+        # 池存对象而不是存在性集合：软资产大表每级要带池的负载模式与监控列表
+        self.ltm_pools: dict[tuple[int, str], LtmPool] = {(pool.device_id, pool.name): pool for pool in LtmPool.objects.all()}
 
     def find_vserver(self, server_name: str, vs_name: str) -> GtmVServer | None:
         return self.vservers.get((server_name, vs_name))
@@ -131,15 +133,26 @@ class _AssetIndex:
 
 def _expand_ltm_virtual(virtual: LtmVirtualServer, index: _AssetIndex, depth: int) -> dict:
     """展开 LTM 虚拟服务器 → 池 → 成员，成员继续级联查下层虚拟服务器"""
+    pool = index.ltm_pools.get((virtual.device_id, virtual.pool)) if virtual.pool else None
     node: dict = {
         "device": virtual.device.hostname,
         "name": virtual.name,
         "vs_address": virtual.vs_address,
         "vs_port": virtual.vs_port or "",
         "status": virtual.status,
-        "pool": virtual.pool or "",
-        "pool_found": bool(virtual.pool) and (virtual.device_id, virtual.pool) in index.ltm_pools,
+        "protocol": virtual.protocol or "",
+        "mask": virtual.mask or "",
+        "source": virtual.source or "",
+        "snat_type": virtual.snat_type or "",
+        "snat_pool": virtual.snat_pool or "",
+        "persist": virtual.persist or "",
+        "profiles": [str(item) for item in (virtual.profiles or [])],
         "rules": [str(rule) for rule in (virtual.rules or [])],
+        "is_active": virtual.is_active,
+        "pool": virtual.pool or "",
+        "pool_found": pool is not None,
+        "pool_mode": pool.mode if pool else "",
+        "pool_monitors": list(pool.monitors or []) if pool else [],
         "members": [],
     }
 
@@ -189,6 +202,12 @@ def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dic
     pools_by_key: dict[tuple[int, str], GtmPool] = {}
     if pool_names:
         pools_by_key = {(pool.device_id, pool.name): pool for pool in GtmPool.objects.filter(device_id__in=device_ids, name__in=pool_names)}
+    # GTM 服务器字段（数据中心 / 监控 / 产品类型）按 (设备, server 名) 取，软资产大表要用
+    server_info: dict[tuple[int, str], dict] = {}
+    if device_ids:
+        info_rows = GtmServer.objects.filter(device_id__in=device_ids).values_list("device_id", "name", "datacenter", "monitor", "server_type")
+        for sdev, sname, sdc, smon, stype in info_rows:
+            server_info[(sdev, sname)] = {"datacenter": sdc or "", "monitor": smon or "", "server_type": stype or ""}
 
     result: dict = {
         "id": domain.pk,
@@ -204,27 +223,56 @@ def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dic
             "name": wideip.name,
             "rtype": wideip.rtype,
             "lb_mode": wideip.lb_mode,
+            "device_hostname": wideip.device.hostname,
+            "is_active": wideip.is_active,
             # pool_names 归一了 pools 的两种历史形态（纯池名 / {name,order,ratio}）
             "pool_count": len(wideip.pool_names),
             "pools": [],
         }
 
-        for pool_name in wideip.pool_names:
-            pool_node: dict = {"name": pool_name, "found": False, "lb_mode": "", "members": []}
+        # pool_entries 带 wideip 池条目自身的权重（order / ratio；老数据为 None）
+        for entry in wideip.pool_entries():
+            pool_name = entry["name"]
+            pool_node: dict = {
+                "name": pool_name,
+                "found": False,
+                "order": entry.get("order"),
+                "ratio": entry.get("ratio"),
+                "lb_mode": "",
+                "alternate_mode": "",
+                "fallback_mode": "",
+                "fallback_ip": "",
+                "ttl": None,
+                "monitor": [],
+                "is_active": None,
+                "members": [],
+            }
             pool = pools_by_key.get((wideip.device_id, pool_name))
             if pool:
                 pool_node["found"] = True
                 pool_node["lb_mode"] = pool.lb_mode
-                for entry in pool.members or []:
-                    server_name, vs_name, raw = _parse_member_entry(entry)
+                pool_node["alternate_mode"] = pool.alternate_mode
+                pool_node["fallback_mode"] = pool.fallback_mode
+                pool_node["fallback_ip"] = str(pool.fallback_ip) if pool.fallback_ip else ""
+                pool_node["ttl"] = pool.ttl
+                pool_node["monitor"] = list(pool.monitor or [])
+                pool_node["is_active"] = pool.is_active
+                for member_entry in pool.members or []:
+                    server_name, vs_name, raw = _parse_member_entry(member_entry)
+                    info = server_info.get((wideip.device_id, server_name), {})
                     member_node: dict = {
                         "server_name": server_name,
                         "vs_name": vs_name,
                         "member_ref": f"{server_name}:{vs_name}" if (server_name or vs_name) else "",
                         "state": raw.get("member_status", "") if isinstance(raw, dict) else "",
-                        # 双轨：入库形态是 Saver 归一后的 order，手工 payload / 旧模板给
-                        # member_order——与 lb_chain 同款，只读 member_order 会恒为空
+                        # 双轨同 lb_chain：入库形态是 Saver 归一后的键，手工 payload / 旧模板给 member_* 前缀
+                        "member_status": str(raw.get("status") or raw.get("member_status") or "") if isinstance(raw, dict) else "",
+                        "member_monitor": str(raw.get("monitor") or raw.get("member_monitor") or "") if isinstance(raw, dict) else "",
                         "order": raw.get("order", raw.get("member_order")) if isinstance(raw, dict) else None,
+                        "ratio": raw.get("ratio", raw.get("member_ratio")) if isinstance(raw, dict) else None,
+                        "server_datacenter": info.get("datacenter", ""),
+                        "server_monitor": info.get("monitor", ""),
+                        "server_type": info.get("server_type", ""),
                         "status": "",
                         "message": "",
                         "vserver": None,
@@ -247,6 +295,7 @@ def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dic
                         "ip_address": vserver.ip_address or "",
                         "port": vserver.port or "",
                         "monitor": vserver.monitor or "",
+                        "enabled": vserver.enabled,
                     }
 
                     # 第二步：用 vserver 的 IP:端口 找 LTM 虚拟服务器
@@ -548,3 +597,297 @@ def internet_analysis_export(request):
     )
     response["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(filename)}"
     return response
+
+
+# 软资产全字段大表（internet-asset-soft）：一行 = 一条完整链路，字段全量口径。
+# CI 走域名资产列表接口；设备名 / is_active / mask / SNAT 等后端保留、前端不展示；
+# 地址与端口合并成 "地址#端口" 的 *_target 字段。列口径见 handbook/analysis.md。
+
+SOFT_LEVEL_COUNT = MAX_NESTED_DEPTH  # L1=LLB、L2=SLB、L3=三级级联，与展开上限一致
+
+
+def _load_owner_records() -> dict[str, dict]:
+    """规范化 IP -> 负责人记录（含停用）：大表要区分「未登记」与「停用」。"""
+    from assets.models import ServerOwner
+
+    return {_normalize_ip(item.ip): {"owner": item.owner, "hostname": item.hostname, "status": item.status} for item in ServerOwner.objects.all()}
+
+
+def _empty_level_fields(level: int) -> dict:
+    """第 level 级 LTM 的空占位字段（链路没到这一级时用）"""
+    prefix = f"l{level}"
+    fields: dict = {
+        f"{prefix}_{key}": ""
+        for key in (
+            "device_hostname",
+            "name",
+            "address",
+            "port",
+            "target",
+            "mask",
+            "protocol",
+            "status",
+            "source",
+            "snat_type",
+            "snat_pool",
+            "persist",
+            "pool_name",
+            "pool_mode",
+            "member_name",
+            "member_address",
+            "member_port",
+            "member_target",
+        )
+    }
+    fields.update(
+        {
+            f"{prefix}_profiles": [],
+            f"{prefix}_rules": [],
+            f"{prefix}_pool_monitors": [],
+            f"{prefix}_is_active": None,
+            f"{prefix}_pool_found": None,
+            f"{prefix}_matched": False,
+        }
+    )
+    return fields
+
+
+def _level_fields(level: int, node: dict | None, member: dict | None) -> dict:
+    """取路径第 level 级（从 1 起）的 LTM 全字段；node 为空时给空占位。
+
+    ``node`` / ``member`` 来自 ``_walk_ltm_paths`` 的 (虚拟服务器, 指向下一级的成员) 对。
+    """
+    fields = _empty_level_fields(level)
+    if node is None:
+        return fields
+    prefix = f"l{level}"
+    address = str(node.get("vs_address") or "")
+    port = str(node.get("vs_port") or "")
+    member_address = str(member.get("address") or "") if member else ""
+    member_port = str(member.get("port") or "") if member else ""
+    fields.update(
+        {
+            f"{prefix}_device_hostname": str(node.get("device") or ""),
+            f"{prefix}_name": str(node.get("name") or ""),
+            f"{prefix}_address": address,
+            f"{prefix}_port": port,
+            f"{prefix}_target": _join_ip_port(address, port),
+            f"{prefix}_mask": str(node.get("mask") or ""),
+            f"{prefix}_protocol": str(node.get("protocol") or ""),
+            f"{prefix}_status": str(node.get("status") or ""),
+            f"{prefix}_source": str(node.get("source") or ""),
+            f"{prefix}_snat_type": str(node.get("snat_type") or ""),
+            f"{prefix}_snat_pool": str(node.get("snat_pool") or ""),
+            f"{prefix}_persist": str(node.get("persist") or ""),
+            f"{prefix}_profiles": [str(item) for item in (node.get("profiles") or [])],
+            f"{prefix}_rules": [str(rule) for rule in (node.get("rules") or [])],
+            f"{prefix}_is_active": node.get("is_active"),
+            f"{prefix}_pool_name": str(node.get("pool") or ""),
+            f"{prefix}_pool_found": bool(node.get("pool_found")),
+            f"{prefix}_pool_mode": str(node.get("pool_mode") or ""),
+            f"{prefix}_pool_monitors": [str(item) for item in (node.get("pool_monitors") or [])],
+            f"{prefix}_member_name": str(member.get("name") or "") if member else "",
+            f"{prefix}_member_address": member_address,
+            f"{prefix}_member_port": member_port,
+            f"{prefix}_member_target": _join_ip_port(member_address, member_port),
+            f"{prefix}_matched": bool(member and member.get("nested")),
+        }
+    )
+    return fields
+
+
+def _blank_soft_row(wideip: dict) -> dict:
+    """大表空行骨架：域名段 + GTM 池/成员段 + 三级 LTM 段 + 终点/负责人/说明"""
+    row: dict = {
+        "fqdn": "",
+        "wideip": wideip.get("name") or "",
+        "rtype": wideip.get("rtype") or "",
+        "wideip_lb_mode": wideip.get("lb_mode") or "",
+        "device_hostname": wideip.get("device_hostname") or "",
+        "wideip_is_active": wideip.get("is_active"),
+        "pool_order": None,
+        "pool_ratio": None,
+        "pool_name": "",
+        "pool_found": None,
+        "pool_lb_mode": "",
+        "pool_alternate_mode": "",
+        "pool_fallback_mode": "",
+        "pool_fallback_ip": "",
+        "pool_ttl": None,
+        "pool_monitors": [],
+        "pool_is_active": None,
+        "member_order": None,
+        "member_ratio": None,
+        "member_status": "",
+        "member_monitor": "",
+        "member_ref": "",
+        "gtm_server": "",
+        "gtm_datacenter": "",
+        "gtm_server_monitor": "",
+        "gtm_server_type": "",
+        "gtm_vs_name": "",
+        "gtm_vs_found": False,
+        "gtm_ip": "",
+        "gtm_port": "",
+        "gtm_target": "",
+        "gtm_vs_monitor": "",
+        "gtm_vs_enabled": None,
+        "final_ip": "",
+        "final_target": "",
+        "final_type": "",
+        "owner": "",
+        "owner_hostname": "",
+        "owner_status": "",
+        "note": "",
+        "depth": 0,
+    }
+    for level in range(1, SOFT_LEVEL_COUNT + 1):
+        row.update(_empty_level_fields(level))
+    return row
+
+
+def _fill_pool_fields(row: dict, pool: dict) -> None:
+    """GTM 池段字段（含 wideip 池条目自身的 order / ratio）"""
+    row["pool_order"] = pool.get("order")
+    row["pool_ratio"] = pool.get("ratio")
+    row["pool_name"] = str(pool.get("name") or "")
+    row["pool_found"] = bool(pool.get("found"))
+    row["pool_lb_mode"] = str(pool.get("lb_mode") or "")
+    row["pool_alternate_mode"] = str(pool.get("alternate_mode") or "")
+    row["pool_fallback_mode"] = str(pool.get("fallback_mode") or "")
+    row["pool_fallback_ip"] = str(pool.get("fallback_ip") or "")
+    row["pool_ttl"] = pool.get("ttl")
+    row["pool_monitors"] = [str(item) for item in (pool.get("monitor") or [])]
+    row["pool_is_active"] = pool.get("is_active")
+
+
+def _fill_member_fields(row: dict, member: dict) -> None:
+    """GTM 成员段字段 + 成员定位到的 GTM 服务器 / 虚拟服务器字段"""
+    row["member_order"] = member.get("order")
+    row["member_ratio"] = member.get("ratio")
+    row["member_status"] = str(member.get("member_status") or "")
+    row["member_monitor"] = str(member.get("member_monitor") or "")
+    row["member_ref"] = str(member.get("member_ref") or "")
+    row["gtm_datacenter"] = str(member.get("server_datacenter") or "")
+    row["gtm_server_monitor"] = str(member.get("server_monitor") or "")
+    row["gtm_server_type"] = str(member.get("server_type") or "")
+    vserver = member.get("vserver")
+    if vserver:
+        row["gtm_vs_found"] = True
+        row["gtm_server"] = str(vserver.get("server_name") or "")
+        row["gtm_vs_name"] = str(vserver.get("name") or "")
+        row["gtm_ip"] = str(vserver.get("ip_address") or "")
+        row["gtm_port"] = str(vserver.get("port") or "")
+        row["gtm_target"] = _join_ip_port(row["gtm_ip"], row["gtm_port"])
+        row["gtm_vs_monitor"] = str(vserver.get("monitor") or "")
+        row["gtm_vs_enabled"] = vserver.get("enabled")
+
+
+def _soft_member_rows(wideip: dict, pool: dict, member: dict) -> list[dict]:
+    """单个 GTM 池成员展开成 1..N 行（LTM 分叉时每条路径各占一行）"""
+    status = member.get("status") or ""
+
+    def _base() -> dict:
+        row = _blank_soft_row(wideip)
+        _fill_pool_fields(row, pool)
+        _fill_member_fields(row, member)
+        return row
+
+    # ① GTM 虚拟服务器缺失：链路在此中断
+    if status == "vserver_not_found":
+        row = _base()
+        row["note"] = "GTM 虚拟服务器未找到"
+        return [row]
+
+    # ② 无对应 LTM 虚拟服务器：GTM VS 的地址即最终地址
+    if status == "ltm_not_found":
+        row = _base()
+        row["note"] = _note("无对应 LTM 虚拟服务器", "GTM 虚拟服务器地址即最终地址")
+        row["final_target"] = row["gtm_target"]
+        row["final_ip"] = row["gtm_ip"]
+        row["final_type"] = "gtm_vip"
+        return [row]
+
+    # ③ 解析成功：LTM 子树的每条路径各占一行，终点取路径最后一级的池成员
+    ltm = member.get("ltm")
+    paths = _walk_ltm_paths(ltm, []) if ltm else []
+    if not paths:
+        row = _base()
+        row["note"] = "LTM 子树为空"
+        return [row]
+
+    rows: list[dict] = []
+    for path in paths:
+        row = _base()
+        for level_index in range(SOFT_LEVEL_COUNT):
+            node, step = path[level_index] if level_index < len(path) else (None, None)
+            row.update(_level_fields(level_index + 1, node, step))
+        last_node, last_member = path[-1]
+        if last_member is not None:
+            address = str(last_member.get("address") or "")
+            row["final_target"] = _join_ip_port(address, str(last_member.get("port") or ""))
+            row["final_type"] = "server"
+        else:
+            address = str(last_node.get("vs_address") or "")
+            row["final_target"] = _join_ip_port(address, str(last_node.get("vs_port") or ""))
+            row["final_type"] = "vs"
+        row["final_ip"] = address
+        row["depth"] = len(path)
+        rows.append(row)
+    return rows
+
+
+def build_soft_rows(result: dict, owner_records: dict[str, dict] | None = None) -> list[dict]:
+    """把 analyze_domain 的结果扁平成「一行一条完整链路」的全字段大表行。
+
+    与 ``build_path_rows`` 的差别：LTM 三级同构列（l1/l2/l3）、终点按路径最后一级
+    的池成员取（多层链路不再是中间 VS 地址）、负责人带 hostname/status（含停用）。
+    ``owner_records`` 可注入，便于测试与批量导出复用。
+    """
+    if owner_records is None:
+        owner_records = _load_owner_records()
+
+    rows: list[dict] = []
+    for wideip in result.get("wideips", []):
+        for pool in wideip.get("pools", []):
+            members = sorted(pool.get("members") or [], key=_member_sort_key)
+            if not members:
+                # 池没有成员时也保留一行，避免这条记录从表里凭空消失
+                row = _blank_soft_row(wideip)
+                _fill_pool_fields(row, pool)
+                row["note"] = "该池没有成员" if pool.get("found") else "池未找到"
+                rows.append(row)
+                continue
+            for member in members:
+                rows.extend(_soft_member_rows(wideip, pool, member))
+
+    for row in rows:
+        record = owner_records.get(_normalize_ip(row["final_ip"]), {}) if row["final_ip"] else {}
+        row["owner"] = record.get("owner", "")
+        row["owner_hostname"] = record.get("hostname", "")
+        row["owner_status"] = record.get("status", "")
+    return rows
+
+
+@api_view(["GET"])
+def internet_analysis_soft(request):
+    """软资产全字段大表: GET /api/analysis/internet-analysis-soft/?search=&device=&inconsistent=
+
+    与导出同款全量解析（一次索引 + 逐域名展开），内存分页返回扁平宽表；
+    行是全量口径（设备名 / is_active / mask / SNAT 等也保留），前端按需展示。
+    """
+    domains = _filter_domains(request.query_params)
+
+    index = _AssetIndex()
+    owner_records = _load_owner_records()
+
+    rows: list[dict] = []
+    for domain in domains:
+        result = analyze_domain(domain, index)
+        for row in build_soft_rows(result, owner_records):
+            row["fqdn"] = domain.fqdn
+            rows.append(row)
+
+    paginator = StandardPagination()
+    page = paginator.paginate_queryset(rows, request)
+    return paginator.get_paginated_response(page)
