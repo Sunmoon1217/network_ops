@@ -192,7 +192,7 @@ Redis 不可达时 `backlog()` 返回 0（不背压）：真正的失败会在�
 
 ### 链路解析
 
-从 GSLB 设备的 WideIP 出发逐层解析到最终后端：
+从域名资产的 FQDN 出发，解析该域名在**所有设备**上的 WideIP 并逐层追到最终后端：
 
 ```
 GSLB 设备
@@ -209,9 +209,13 @@ GSLB 设备
 整个过程只做 4 次查询（WideIP / GTM VServer / LTM VS / LTM 成员各一次），再在内存里
 索引匹配，避免逐条查库。
 
-**结果不实时计算**：分析成本不低而结果变化不频繁，只在手动触发
-`POST /api/analysis/internet-analysis/analyze/` 时重算并写入 `InternetAnalysis` 缓存表；
-`GET /api/analysis/internet-analysis/` 与导出接口都只读缓存。
+**2026-12 起资产驱动**：域名清单与归一键（FQDN）来自 `assets.DomainAsset`
+（`sync_soft_assets` 从 GTM 配置行归并产出），不再按 GSLB 设备触发分析。
+`GET /api/analysis/internet-analysis/domains/<pk>/chain/` 在资产页展开时**现算**
+单个域名的链路——只涉及该 FQDN 的少量配置行，无需缓存；导出
+`GET /api/analysis/internet-analysis/export/` 按域名资产列表同款过滤参数
+（search / device / inconsistent）一次解析全部，全量复用一个 `_AssetIndex`。
+原先按设备分析的 `InternetAnalysis` 缓存表与 `analyze` 端点已删。
 
 ### 三个容易踩的点
 
@@ -231,10 +235,9 @@ GSLB 设备
 
 按链路**最后的 IP** 反查 `ServerOwner`，回退顺序是
 `slb_member_address → llb_member_address → gtm_ip`（见 `_final_ip`）。匹配前两边都过
-`_normalize_ip`，否则 `2001:DB8::1` 与压缩写法对不上。负责人**不进分析缓存**——它挂在
-`build_path_rows` / `GET` 响应上现查，改了负责人不必重跑分析。前端表格自己扁平化、拿不到
-数据库，所以 GET 响应额外给一份 `owners`（键是链路最后 IP 的**原始写法**，与前端用同一份
-回退规则取值），避免在 JS 里重实现 IPv6 规范化。
+`_normalize_ip`，否则 `2001:DB8::1` 与压缩写法对不上。负责人在 `build_path_rows` 出表时
+**现查**（不落任何缓存），链路接口返回的每一行都带 `owner`——改了负责人展开即见，
+前端不必再自己反查（2026-12 前的 `owners` 映射随客户端扁平化一并删除）。
 
 ### 扁平表与导出
 

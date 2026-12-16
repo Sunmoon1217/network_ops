@@ -317,8 +317,9 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   ③ **单条命中给 `dict`、多条给 `list`**，消费方两种都要兼容；④ 内置 `IPV6` 不含点号。
 - **F5 池成员端口分隔符有两种**：普通串 / IPv4 用冒号，名字是 IPv6 字面量时用一个点号——
   `f5_ltm.ttp` 两条备选行，端口必须限纯数字，否则冒号那条会贪婪切开 IPv6 成员。
-- **互联网资产分析走缓存**：只有 `POST /api/analysis/internet-analysis/analyze/` 才计算，查询与导出只读
-  `InternetAnalysis`（未分析过 404）。
+- **互联网资产分析按域名资产现算**（2026-12）：域名清单来自 `DomainAsset`（归一键 FQDN），
+  `GET /api/analysis/internet-analysis/domains/<pk>/chain/` 展开时现算链路，导出按列表同款过滤参数；
+  按设备缓存的 `InternetAnalysis` 与 `analyze` 端点已删。
 - **`ingest` 的 app label 是 `operator`**：migrate 时用 `operator`；拆分只动 Python 路径、
   **不动 label**（迁移历史挂在它上面）。
 - **改 celery 任务名要按部署步骤走**：Redis 里未消费的旧名消息会 `Unknown task`——升级前停

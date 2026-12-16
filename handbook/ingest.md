@@ -410,7 +410,8 @@ LtmProfile / LtmIRule / LtmPersist 走「Saver 调用序列化器」路径（`Ba
 
 「配置解析产物」用 `ConfigBase.__subclasses__()` 运行时枚举，这个定义自维护：新增 Saver
 或模型自动纳入（实测 Saver 里写的模型全是 `ConfigBase` 子类，没有漏网之鱼）。
-`InternetAnalysis` / `AccessFlow` 住在 analysis app，但清理仍归本脚本——它同时动四个域的表
+`AccessFlow` 住在 analysis app，但清理仍归本脚本——它同时动四个域的表
+（`InternetAnalysis` 已于 2026-12 随互联网资产分析改资产驱动删除，派生缓存只剩 `AccessFlow`）；
 （configs / assets / analysis / core），**所以它不在任何 app 里**：挂在 ingest 时是
 `ingest → analysis` 的反向依赖，只能靠「运维工具例外」豁免；挪到 `scripts/` 后脱离依赖矩阵，
 豁免自然取消。代价是调用方式从 `manage.py` 变成脚本（容器里同理：

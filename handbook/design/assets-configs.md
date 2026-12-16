@@ -450,13 +450,13 @@ fresh 库路径必须与存量库同路径跑通——这正是范本 `analysis.
 |---|---|---|
 | 配置解析产物 | `ConfigBase.__subclasses__()` 全 24 子类（ArpMac 并入后 25） | configs |
 | 配置记录 | `DeviceConfig` | configs |
-| 派生缓存 | `InternetAnalysis`、`AccessFlow` | analysis |
+| 派生缓存 | `AccessFlow`（`InternetAnalysis` 已于 2026-12 删除） | analysis |
 | 工作流记录（可选） | `core.Stage` / `core.Task` | core |
 | Git 仓库（可选） | `CONFIG_REPO_PATH` 整个目录 | core（`config_repo` 存储层；写侧在 ingest） |
 
 代码里已经明确写了立场：
 
-> InternetAnalysis / AccessFlow 住在 analysis app，但**清理仍归本命令**：purge_configs
+> AccessFlow 住在 analysis app，但**清理仍归本命令**（InternetAnalysis 已于 2026-12 删除）：purge_configs
 > 的语义是「配置解析产物一把清」，它是跨域的运维工具（工具层允许跨域 import），别把这段搬走。
 
 **建议：迁出 app，改为独立运维脚本 `scripts/purge_configs.py`。**
