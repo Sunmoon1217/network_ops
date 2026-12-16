@@ -292,3 +292,44 @@ def test_soft_endpoint_returns_paginated_rows(api_client):
 
     miss = api_client.get("/api/analysis/internet-analysis-soft/", {"search": "no-such"}).data
     assert miss["count"] == 0
+
+
+@pytest.mark.django_db
+def test_soft_export_returns_full_field_xlsx(api_client):
+    """导出：表头/行值/列宽同源 spec；列序与前端展示列一致；过滤参数生效"""
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from analysis.api.analysis import SOFT_EXPORT_HEADERS
+
+    _seed_one_level()
+    _seed_domain("www.example.com")
+
+    resp = api_client.get("/api/analysis/internet-analysis-soft/export/")
+    assert resp.status_code == 200
+    assert resp["Content-Type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    workbook = load_workbook(BytesIO(resp.content))
+    sheet = workbook.active if workbook.active is not None else workbook.create_sheet()
+    assert sheet.max_column == len(SOFT_EXPORT_HEADERS)
+    header = [sheet.cell(1, col).value for col in range(1, sheet.max_column + 1)]
+    assert header[0] == "域名" and header[1] == "记录类型"
+    assert "一级·VS名" in header and "三级·级联" in header
+
+    # openpyxl 写入的空串读回是 None，统一归一成字符串再断言
+    values = [sheet.cell(2, col).value or "" for col in range(1, sheet.max_column + 1)]
+    by_header = dict(zip(header, values))
+    assert by_header["域名"] == "www.example.com"
+    assert by_header["池Order"] == "2"
+    assert by_header["一级·VS名"] == "vs_web"
+    assert by_header["一级·级联"] == ""
+    assert by_header["终点地址#端口"] == "10.2.2.2#8080"
+    assert by_header["终点类型"] == "真实服务器"
+    assert by_header["负责人"] == ""
+    # 展示口径之外的字段不进导出
+    assert "L1掩码" not in " ".join(header) and not any("SNAT" in str(cell) for cell in header)
+
+    empty = api_client.get("/api/analysis/internet-analysis-soft/export/", {"search": "no-such"})
+    empty_sheet = load_workbook(BytesIO(empty.content)).active
+    assert (empty_sheet.max_row if empty_sheet is not None else 0) == 1

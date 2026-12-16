@@ -286,7 +286,16 @@ inconsistent）一次解析全部链路，扁平成「一行 = 一条完整链�
 - **负责人三列**：`owner` / `owner_hostname` / `owner_status`——`_load_owner_records`
   含停用记录（`owner_status=disabled`），与 7 列表只认 enabled 的口径不同。
 - 前端页面 `frontend/src/netops/views/tools/internet-asset-soft.vue`
-  （`/tools/internet-asset-soft`，菜单「互联网资产明细」）。
+  （`/tools/internet-asset-soft`，菜单「域名资产关联关系查询（全字段）」；
+  老页面 `/tools/internet-asset` 同批改名为「域名资产关联关系查询」，URL 不变）。
+- **导出**：`GET /api/analysis/internet-analysis-soft/export/` 按同款过滤参数出
+  xlsx，列序与页面展示列一致——表头 / 行值 / 列宽同出 `_build_soft_export_columns`
+  一份 spec，加列不会漏设宽度；CI / 设备名 / is_active / mask / SNAT 不进导出
+  （与展示口径一致，接口响应里仍保留）。
+- **页面过滤器**：两个页面只挂 search（域名 / CI 标识）与「仅看配置不一致」——
+  域名资产是软资产（归一键 FQDN），资产查询与设备无关，链路按 FQDN 跨设备解析
+  全部部署；部署设备只是资产上的展示属性（老页「部署设备」列），不作为过滤维度。
+  接口的 ``device`` 参数保留（``_filter_domains`` 未动），页面不再暴露。
 - GTM 段列：WideIP（域名 / rtype / 算法 / 部署设备 / is_active）+ 池（条目 order/ratio、
   名 / 算法 / 备选 / 回退 / 回退IP / TTL / 监控 / is_active）+ 成员（order / ratio /
   状态 / 监控）+ GTM 服务器（名 / 数据中心 / 监控 / 产品类型）+ GTM VS（名 / 地址端口 /

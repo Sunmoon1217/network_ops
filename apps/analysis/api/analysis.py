@@ -9,8 +9,9 @@
 链路图、成员三种形态、IPv6 规范化与分隔符的取舍见 handbook/analysis.md
 """
 
+from datetime import date
 from io import BytesIO
-from typing import cast
+from typing import Callable, cast
 from urllib.parse import quote
 
 from django.db.models import Q
@@ -891,3 +892,155 @@ def internet_analysis_soft(request):
     paginator = StandardPagination()
     page = paginator.paginate_queryset(rows, request)
     return paginator.get_paginated_response(page)
+
+
+# 软资产大表导出：列序与前端 internet-asset-soft.vue 的展示列一致；表头 / 行值 /
+# 列宽同出一份 spec，加列不会漏设宽度。CI / 设备名 / is_active / mask / SNAT 不进
+# 导出（与页面展示口径一致，字段仍在接口响应里保留）。
+
+#: LTM 每级导出的同构字段：(行字段名, 表头标签, 列宽)
+_LEVEL_EXPORT_FIELDS = (
+    ("name", "VS名", 18),
+    ("target", "VS地址#端口", 22),
+    ("protocol", "协议", 8),
+    ("status", "VS状态", 10),
+    ("source", "源地址", 14),
+    ("persist", "会话保持", 14),
+    ("profiles", "Profile", 26),
+    ("rules", "iRule", 26),
+    ("pool_name", "池名", 20),
+    ("pool_mode", "池算法", 12),
+    ("pool_monitors", "池监控", 18),
+    ("member_name", "成员名", 18),
+    ("member_target", "成员地址#端口", 22),
+)
+
+_LEVEL_LIST_KEYS = ("profiles", "rules", "pool_monitors")
+
+
+def _fmt_int(value) -> str:
+    """整数列格式化：None 输出空串"""
+    return "" if value is None else str(value)
+
+
+def _fmt_bool(value) -> str:
+    """布尔位格式化：None 空、True 启用、False 停用"""
+    return "" if value is None else ("启用" if value else "停用")
+
+
+def _fmt_list(value) -> str:
+    """列表字段顿号连接"""
+    return "、".join(str(item) for item in (value or []))
+
+
+def _fmt_matched(value) -> str:
+    """级联标记：命中下一级输出「已级联」"""
+    return "已级联" if value else ""
+
+
+def _fmt_final_type(value) -> str:
+    """终点类型 → 展示文案"""
+    return {"server": "真实服务器", "vs": "中间 VS", "gtm_vip": "GTM VIP"}.get(str(value or ""), "")
+
+
+def _fmt_owner_status(value) -> str:
+    """负责人记录状态 → 展示文案"""
+    return {"enabled": "启用", "disabled": "停用"}.get(str(value or ""), "")
+
+
+def _level_export_extractor(level: str, key: str) -> Callable[[dict], str]:
+    """第 level 级字段的行值提取（工厂绑定行键，避免闭包串级）"""
+    row_key = f"{level}_{key}"
+    if key == "matched":
+        return lambda row: _fmt_matched(row.get(row_key))
+    if key in _LEVEL_LIST_KEYS:
+        return lambda row: _fmt_list(row.get(row_key))
+    return lambda row: str(row.get(row_key) or "")
+
+
+def _build_soft_export_columns() -> list[tuple[str, Callable[[dict], str], int]]:
+    """导出列 spec：(表头, 行值提取, 列宽)，按前端页面列序"""
+    columns: list[tuple[str, Callable[[dict], str], int]] = [
+        ("域名", lambda row: str(row.get("wideip") or ""), 26),
+        ("记录类型", lambda row: str(row.get("rtype") or ""), 10),
+        ("WideIP算法", lambda row: str(row.get("wideip_lb_mode") or ""), 14),
+        ("池Order", lambda row: _fmt_int(row.get("pool_order")), 8),
+        ("池Ratio", lambda row: _fmt_int(row.get("pool_ratio")), 8),
+        ("池名", lambda row: str(row.get("pool_name") or ""), 20),
+        ("池算法", lambda row: str(row.get("pool_lb_mode") or ""), 14),
+        ("池备选", lambda row: str(row.get("pool_alternate_mode") or ""), 14),
+        ("池回退", lambda row: str(row.get("pool_fallback_mode") or ""), 14),
+        ("回退IP", lambda row: str(row.get("pool_fallback_ip") or ""), 16),
+        ("池TTL", lambda row: _fmt_int(row.get("pool_ttl")), 8),
+        ("池监控", lambda row: _fmt_list(row.get("pool_monitors")), 16),
+        ("成员Order", lambda row: _fmt_int(row.get("member_order")), 9),
+        ("成员Ratio", lambda row: _fmt_int(row.get("member_ratio")), 9),
+        ("成员状态", lambda row: str(row.get("member_status") or ""), 10),
+        ("成员监控", lambda row: str(row.get("member_monitor") or ""), 12),
+        ("GTM Server", lambda row: str(row.get("gtm_server") or ""), 16),
+        ("数据中心", lambda row: str(row.get("gtm_datacenter") or ""), 12),
+        ("Server监控", lambda row: str(row.get("gtm_server_monitor") or ""), 12),
+        ("Server类型", lambda row: str(row.get("gtm_server_type") or ""), 12),
+        ("GTM VS", lambda row: str(row.get("gtm_vs_name") or ""), 16),
+        ("GTM VIP", lambda row: str(row.get("gtm_target") or ""), 18),
+        ("GTM VS监控", lambda row: str(row.get("gtm_vs_monitor") or ""), 12),
+        ("GTM VS启用", lambda row: _fmt_bool(row.get("gtm_vs_enabled")), 10),
+    ]
+    for prefix, level in (("一级", "l1"), ("二级", "l2"), ("三级", "l3")):
+        for key, label, width in _LEVEL_EXPORT_FIELDS:
+            columns.append((f"{prefix}·{label}", _level_export_extractor(level, key), width))
+        columns.append((f"{prefix}·级联", _level_export_extractor(level, "matched"), 8))
+    columns.extend(
+        [
+            ("终点地址#端口", lambda row: str(row.get("final_target") or ""), 20),
+            ("终点类型", lambda row: _fmt_final_type(row.get("final_type")), 12),
+            ("负责人", lambda row: str(row.get("owner") or ""), 12),
+            ("负责人状态", lambda row: _fmt_owner_status(row.get("owner_status")), 10),
+            ("负责人主机名", lambda row: str(row.get("owner_hostname") or ""), 16),
+            ("匹配IP", lambda row: str(row.get("final_ip") or ""), 16),
+            ("链路级数", lambda row: _fmt_int(row.get("depth")), 8),
+            ("说明", lambda row: str(row.get("note") or ""), 24),
+        ]
+    )
+    return columns
+
+
+SOFT_EXPORT_COLUMNS = _build_soft_export_columns()
+SOFT_EXPORT_HEADERS = [header for header, _, _ in SOFT_EXPORT_COLUMNS]
+SOFT_EXPORT_COLUMN_WIDTHS = tuple(width for _, _, width in SOFT_EXPORT_COLUMNS)
+
+
+@api_view(["GET"])
+def internet_analysis_soft_export(request):
+    """导出软资产全字段大表: GET /api/analysis/internet-analysis-soft/export/?search=&device=&inconsistent=
+
+    过滤参数与列表接口一致（``_filter_domains``）；列序与前端展示列一致，
+    负责人 / 终点类型 / 级联标记在导出里落成文案。
+    """
+    domains = _filter_domains(request.query_params)
+
+    index = _AssetIndex()
+    owner_records = _load_owner_records()
+
+    workbook = Workbook()
+    sheet = workbook.active
+    if sheet is None:
+        sheet = workbook.create_sheet()
+    sheet.title = "域名资产关联关系"
+    sheet.append(SOFT_EXPORT_HEADERS)
+    for domain in domains:
+        result = analyze_domain(domain, index)
+        for row in build_soft_rows(result, owner_records):
+            sheet.append([extract(row) for _, extract, _ in SOFT_EXPORT_COLUMNS])
+    for column, width in enumerate(SOFT_EXPORT_COLUMN_WIDTHS, start=1):
+        cast(Worksheet, sheet).column_dimensions[get_column_letter(column)].width = width
+
+    buffer = BytesIO()
+    workbook.save(buffer)
+    response = HttpResponse(
+        buffer.getvalue(),
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    filename = f"domain-asset-relations-{date.today():%Y%m%d}.xlsx"
+    response["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(filename)}"
+    return response

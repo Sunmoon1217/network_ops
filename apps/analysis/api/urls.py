@@ -35,6 +35,7 @@ urlpatterns = [
                 path("internet-analysis/export/", analysis.internet_analysis_export, name="internet-analysis-export"),
                 # 软资产全字段大表（internet-asset-soft）：全量解析 + 内存分页，行是全量口径
                 path("internet-analysis-soft/", analysis.internet_analysis_soft, name="internet-analysis-soft"),
+                path("internet-analysis-soft/export/", analysis.internet_analysis_soft_export, name="internet-analysis-soft-export"),
                 # 关联链聚合：VS→池→成员 / WideIP→池→GTM虚拟服务器，一行返回整链
                 path("lb-chain/slb/", lb_chain.ltm_chains, name="lb-chain-slb"),
                 path("lb-chain/slb/export/", lb_chain.ltm_export, name="lb-chain-slb-export"),
