@@ -3,33 +3,50 @@
 ## 模型
 
 模型用 `apps/assets/models/` 包，`__init__.py` **只做 re-export、不写模型定义**，并用
-`__all__` 显式列出全部公开名字（与 `analysis/models/` 同一套做法，不用 `noqa: F401`）：
-历史网络域模型集中在 `network.py`（原单文件 `models.py` 的内容一字未改，35 处跨类直接引用
-都还在同一模块，无循环 import），统一配置项体系（T1）在 `ci.py`，接入信息在 `access.py`。`from assets.models import X`
-与 `app_label` 不变，历史迁移照样对得上。
-**不能同时留 `models.py` 与 `models/`**（包优先，单文件被静默忽略）。配置解析产物都继承
-`ConfigBase`，`purge_configs` 用 `ConfigBase.__subclasses__()` 运行时枚举它们（当前 24 个子类，
-其中 22 个已配 Saver）。
+`__all__` 显式列出全部公开名字（与 `analysis/models/` 同一套做法，不用 `noqa: F401`）。
+**不能同时留 `models.py` 与 `models/`**（包优先，单文件被静默忽略）。
+`from assets.models import X` 与 `app_label` 不变：模型类在包内换文件只影响 Python 路径，
+迁移只认 `app_label` + 模型名，历史迁移不受影响（2026-12 分组重构实测零迁移）。
 
-> **配置行正在迁往 `configs` 域**（2026-11-16 起，见
-> [`design/assets-configs.md`](design/assets-configs.md)）：`ConfigBase` 与 `Vlan`
-> 已经搬走（`from configs.models import Vlan`），其余 23 个子类仍在 `assets/models/network.py`。
-> 下表的「配置基类 / 网络」两行是**迁移中的现状**，不是终态——终态里它们全在 `configs`，
-> assets 只留 DCIM / 设备台账 / IPAM / CI 台账。
+### 模块分组（2026-12 重构）
 
-| 领域 | 模型 |
-|------|------|
-| DCIM | SecurityZone, DataCenter, Room, Cabinet |
-| 设备 | Vendor, DeviceModel, Device, DeviceConfig, DeviceAccount, DeviceGroup, DeviceGroupMember |
-| 接入 | AssetAccess（管理地址 + 连接凭据，挂 `ConfigurationItem`） |
-| 配置基类 | `ConfigBase`（已迁 `configs`；被 Vrf / Interface / LTM / GTM / 防火墙等模型继承） |
-| 网络 | Vlan（已迁 `configs`）, Vrf, Interface, SnmpConfig, NtpConfig, SyslogConfig |
-| 负载均衡 LTM | LtmVirtualServer, LtmPool, LtmPoolMember, LtmProfile, LtmIRule, LtmSNAT, LtmPersist |
-| 全局负载均衡 GTM | GtmDatacenter, GtmWideip, GtmPool, GtmServer, GtmVServer |
-| 防火墙 | AddressBook, Service, Policy, NatRule |
-| IPAM | Tag, Subnet, IPAddress, SubnetUsageLog |
-| 路由与其它 | Route, Topology, ArpMac |
-| 人工维护 | ServerOwner（服务器 IP ↔ 负责人；不从设备配置提取，故不进 `ConfigBase`） |
+原 `network.py`（历史单文件 `models.py` 的搬运）按域拆成四个内聚文件；配置行
+（`ConfigBase` 与全部子类）已迁往 `configs`（见
+[`design/assets-configs.md`](design/assets-configs.md)），assets 终态达成——只留
+DCIM / 设备台账 / IPAM / CI 台账：
+
+| 模块 | 职责 | 模型 |
+|------|------|------|
+| `dcim.py` | 位置维度（不是资产，不进 CI） | SecurityZone, DataCenter, Room, Cabinet + `cabinet_location_label` |
+| `device.py` | 设备台账 | Vendor, DeviceModel, Device, DeviceGroup, DeviceGroupMember, ServerOwner |
+| `ipam.py` | IPAM（软资产，T4 登记） | Tag, Subnet, IPAddress, SubnetUsageLog |
+| `topology.py` | 图数据（单模型） | Topology |
+| `ci.py` | 统一配置项体系（T1） | CIType, ConfigurationItem, `_CIExtension`, PhysicalServer, VirtualMachine, DatabaseInstance, ApplicationService |
+| `access.py` | 接入信息 | AccessType, AssetAccess |
+| `registry.py` | 存量登记（T4） | CIObjectLink |
+| `relations.py` | 统一关系表（T3） | CIRelationship |
+| `soft_assets.py` | 软资产归并（T4） | DomainAsset, LoadBalancerService |
+| `cloud.py` | 云资源缓存 | AliyunVPC, AliyunVSwitch, AliyunVRouterTable |
+
+包内依赖单向无环：`dcim`（零依赖）← `device` ← `ipam`；`ci` 只依赖 `dcim`（机柜外键）；
+`access` / `registry` / `soft_assets` 只依赖 `ci`。配置解析产物都继承 `configs.ConfigBase`，
+`purge_configs` 用 `ConfigBase.__subclasses__()` 运行时枚举清理，台账模型刻意不继承它。
+
+### 模型关系（外键 / 关联一览）
+
+| 关系 | 删除行为 | 说明 |
+|------|----------|------|
+| `Room → DataCenter`、`Cabinet → Room` | CASCADE | DCIM 三层链，机房 / 机柜随上层删除 |
+| `Device → device_model → vendor` | CASCADE | 型号 / 厂商删除则关联设备无意义 |
+| `Device → idc / cabinet / security_zone` | SET_NULL | 位置与分区删了设备还在；`idc` 是直挂数据中心的旧字段，与 `cabinet` 链并存 |
+| `DeviceGroupMember → group + device` | CASCADE | `(group, device)` 唯一；同一设备可进多个组 |
+| `PhysicalServer.cabinet → Cabinet` | SET_NULL | 位置二态见下文「实物资产位置二态」 |
+| `IPAddress → subnet / security_zone / device` | SET_NULL | 资产身份是 IP 自身，不依赖归属 |
+| `Subnet.parent → self`、`Subnet.tags M2M Tag`、`SubnetUsageLog → subnet` | CASCADE | 网段树 / 标签 / 使用率快照 |
+| 4 张 `_CIExtension` 扩展表、`CIObjectLink`、`AssetAccess` → `ConfigurationItem` | CASCADE / OneToOne | 公共属性上收主表；扩展 `save()` 校验 `ci_type` 匹配 |
+| `CIRelationship` 两端 | 无外键 | 只存 `ci_id` 字符串，引用完整性由序列化器录入时校验（孤儿行代价见「统一关系表」） |
+| `cloud.py` 三表 | 无源表外键 | 外部事实的副本，可整表重建 |
+| `ServerOwner` / `Topology` | 独立 | 人工维护映射 / 图数据 JSON，不挂任何外键 |
 
 两条容易踩的：`Topology` 是单模型，图数据存 `graph_data` JSON，没有独立的节点/边表；
 `Device` 不再存地址，管理地址与凭据统一在 `AssetAccess`（见下文「资产接入信息」）。
@@ -71,18 +88,49 @@ T3 统一关系表、T6 统一资产目录的基础。
 
 | 模型 | 作用 |
 |------|------|
-| `ConfigurationItem` | 主表：`ci_id` / `ci_type` / `name` / `description` / `tags` / `monitor_status` + 时间戳；公共属性上收在这里 |
-| `PhysicalServer` | **实物资产**：1 类，一对一挂主表（`_CIExtension` 抽象基类） |
+| `ConfigurationItem` | 主表：`ci_id` / `ci_type` / `name` / `description` / `tags` / `monitor_status` / **`asset_kind`** / **`owner`** / **`applicant`** + 时间戳；公共属性与大类级属性上收在这里 |
+| `PhysicalServer` | **硬资产**：1 类，一对一挂主表（`_CIExtension` 抽象基类） |
 | `VirtualMachine` / `DatabaseInstance` / `ApplicationService` | **软资产**：3 类，同样一对一挂主表；优先人工录入 |
+
+### 资产大类与大类级属性（2026-12 起落库）
+
+`asset_kind`（`physical` 硬资产 / `soft` 软资产）**落库**（`save()` 按 `ci_type` 派生回填，
+`editable=False`）——大类现在有功能职责：决定启用哪组大类级属性。组合的唯一权威定义是
+`KIND_ATTRS` 常量（模型层，序列化器 / admin / API 过滤从它派生）：
+
+| 大类 | 判据 | 类型 | 大类级属性（主表列） | 专属位置信息 |
+|---|---|---|---|---|
+| 硬资产 `physical` | 有物理实体 | `DEVICE`、`PHYSICAL_SERVER` | `owner` 负责人 | 实体表的机柜链 U 位 / 存储位置二态（`racked` / `location_display`），**不上收主表**（避免与实体表双写漂移） |
+| 软资产 `soft` | 无物理实体，身份来自自身全局标识，设备只是部署位置之一 | `VIRTUAL_MACHINE`、`DATABASE_INSTANCE`、`APPLICATION_SERVICE`、`SUBNET`、`IP_ADDRESS`、`DOMAIN`、`LOAD_BALANCER_SERVICE` | `applicant` 申请人 | 无（部署关系归 T3） |
+
+`save()` 按 `KIND_ATTRS` 清空对侧属性（硬资产的 `applicant`、软资产的 `owner`）——大类决定
+属性集，不靠 UI 约束；对侧写入会被静默清掉，契约测试锁住。MTI（`CI → PhysicalAsset → 类型表`）
+被否：Device / IPAddress / Subnet 走登记旁路不在继承树内，大类层会撕裂；类型表 mixin 被否：
+跨类查询要 UNION。主表列组合 + `KIND_ATTRS` 显式映射兼得可读性与零 JOIN 单表查询。
+
+### 软资产唯一性定义
+
+| 软资产类型 | 唯一键 | 层级 |
+|---|---|---|
+| `virtual_machine` | `hostname`（必填） | `uni_vm_hostname`（迁移 0047） |
+| `database_instance` | `(host_name, port)`（必填） | `uni_db_host_port`；`port` 为 NULL 不参与唯一（MySQL NULL 互不相等），必填由序列化器强制 |
+| `application_service` | `name` | 主表 `uni_ci_type_name` |
+| `domain` | `fqdn`（小写去尾点） | T4 归一键，已有 |
+| `load_balancer_service` | `asset_key`（VIP#port） | T4 归一键，已有 |
+| `subnet` / `ip_address` | `network` / `ip_address` | 来源表唯一，已有 |
+| **全类型兜底** | `(ci_type, name)` | 主表 `uni_ci_type_name`（迁移 0046），防任何路径下同名同类型重复登记 |
+
+存量清洗在迁移内完成：`asset_kind` 回填、`(ci_type, name)` 重名与 VM / DB 空值 / 重复组合
+按「老者保留、新者追加 `-N` 后缀」改名；迁移前用 mysqldump 全库备份，数据恢复以 dump 为准。
 
 ### 资产分类边界
 
-`CIType` **只登记资产**，按 `PHYSICAL_TYPES` / `SOFT_TYPES` 两个 frozenset 分组（零迁移的常量分组，
-不落 `asset_kind` 字段）：
+`CIType` **只登记资产**，按 `PHYSICAL_TYPES` / `SOFT_TYPES` 两个 frozenset 分组
+（`asset_kind` 落库值由它派生）：
 
 | 类 | 判据 | 类型 |
 |---|---|---|
-| 实物资产 | 有物理实体 | `DEVICE`、`PHYSICAL_SERVER` |
+| 硬资产 | 有物理实体 | `DEVICE`、`PHYSICAL_SERVER` |
 | 软资产 | 无物理实体，身份来自自身全局标识，设备只是部署位置之一 | `VIRTUAL_MACHINE`、`DATABASE_INSTANCE`、`APPLICATION_SERVICE`、`SUBNET`、`IP_ADDRESS`、`DOMAIN`、`LOAD_BALANCER_SERVICE` |
 | 设备内部功能 / 状态 | 身份是 `(设备, 名称/编号)`，强依赖所属设备、跨设备无独立身份 | `Vlan` / `Vrf` / `Interface` / `Route` / `ArpMac` 及 25 个 `ConfigBase` 子类的其余部分（模型现居 `configs.models`，判据不变） |
 | 位置维度 | 不是资产，是位置 | DCIM：`DataCenter` / `Room` / `Cabinet` |
@@ -119,9 +167,28 @@ T3 统一关系表、T6 统一资产目录的基础。
 - **关系不在这里建外键**：VM→宿主机、DB→主机等归 T3 统一关系表（只存 `ci_id` + 关系类型），
   扩展模型里只留 `host_name` 之类的名字字段，避免每加一类资产都回改字段。
 
-API（`/api/assets/`）：`configuration-items/`（列表支持 `?ci_type=`、`search`、分页）、
+API（`/api/assets/`）：`configuration-items/`（列表支持 `?ci_type=`、`?kind=physical|soft`、
+`?owner=`、`?applicant=`、`search`（含 owner / applicant）、分页）、
 `physical-servers/`、`virtual-machines/`、`database-instances/`、`application-services/`。
-列表分页走全局 `StandardPagination`，统一检索直接在主表上做，不需要把配置链全量算进内存。
+列表分页走全局 `StandardPagination`，统一检索直接在主表上做（大类与归属列都在主表，
+**零 JOIN**），不需要把配置链全量算进内存。
+
+### 实物资产位置二态（上架 ⇄ 存储）
+
+实物资产只有 `Device` 与 `PhysicalServer` 两类载体，位置口径同款：**上架状态不落字段，
+由 `cabinet` 是否为空派生**（`racked` 属性）——落状态字段必然与机柜外键漂移。
+
+| 状态 | 判据 | 展示（`location_display`） | 字段 |
+|------|------|------|------|
+| 已上架 | `cabinet` 非空 | `数据中心 / 机房 / 机柜 U<起始U位>`（`cabinet_location_label` 拼 `Cabinet.__str__` 链） | `cabinet` FK（`SET_NULL`）+ `u_position`；占用 U 数设备侧是 `height`、物理机侧是 `u_size` |
+| 未上架 | `cabinet` 为空 | `storage_location` 文本（库房 / 货架，自由录入） | `storage_location`；两者都空给空串（未录入，不算错误） |
+
+- 下架 = 清空 `cabinet`，`storage_location` 保留作去向记录；机柜删除 `SET_NULL`，不连带删资产台账。
+- API：序列化器带只读 `racked` / `location_display`；`devices/` 与 `physical-servers/` 都支持
+  `?racked=true|false`（机柜容量统计用 true、库存盘点用 false；其它值忽略）。
+- 软资产没有位置概念：虚拟机 / 数据库实例 / 应用服务的「在哪」是部署关系，归 T3（`runs_on` 等），
+  不为它们造位置字段，也不需要「物理资产 / 软资产」中间分类层——位置是实物资产专属属性，放各自表上。
+- 迁移 `0045_device_storage_location_physicalserver_cabinet_and_more`：`Device.storage_location` + `PhysicalServer` 位置四字段。
 
 ## 统一关系表（T3）
 
@@ -254,7 +321,12 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 - 命令：`python manage.py register_assets [--type all|device|ip|subnet] [--dry-run]`；
 - 幂等：按映射 upsert；源记录改名只更新 `name`，`ci_id` 不变；批量 `bulk_create` /
   `bulk_update`，IPAM 万级也能一次跑完；并发用 PG 事务级咨询锁（键 `REGI`，与软资产的
-  `SOFT` 分开）；
+  `SOFT` 分开）；bulk 路径绕过模型 `save()`，登记时显式补 `asset_kind`；
+- **日常触发靠信号**（2026-12 起）：`assets/signals.py` 挂 `Device` 的 `post_save`
+  （`dispatch_uid=device_register_ci`），admin / API / ORM / Excel 导入全入口自动登记
+  （`ensure_ci_for_device` 幂等，改名同步 CI.name）；`raw=True`（loaddata）跳过；
+  `bulk_create` / `bulk_update` 不发信号——`register_assets` 命令与 admin action
+  「登记选中设备进 CI」是对账兜底；
 - 生命周期：源记录删除后 CI **不删**（与软资产「配置消失不删资产」同策略）；需要清理时另做；
 - 映射表不继承 `ConfigBase`，`purge_configs` 不会清掉台账；`ci_type` 与 `source_type`
   不一致时 `save()` 抛 `ValueError`（与 `_CIExtension` 同一道防线）。

@@ -1,4 +1,4 @@
-from django.contrib import admin
+from django.contrib import admin, messages
 
 from .models import (
     AliyunVPC,
@@ -145,6 +145,16 @@ class DeviceAdmin(admin.ModelAdmin):
     search_fields = ("hostname", "remark")
     list_select_related = ("device_model", "idc", "cabinet", "security_zone")
     date_hierarchy = "created_at"
+    actions = ("register_selected_to_ci",)
+
+    @admin.action(description="登记选中设备进 CI 主表")
+    def register_selected_to_ci(self, request, queryset):
+        """批量补登记（幂等）：信号覆盖不到的 bulk / 修复路径从这里走。"""
+        from assets.services.access import ensure_ci_for_device
+
+        for device in queryset:
+            ensure_ci_for_device(device)
+        self.message_user(request, f"已登记 {queryset.count()} 台设备进 CI 主表", level=messages.SUCCESS)
 
 
 @admin.register(AssetAccess)
@@ -305,10 +315,10 @@ class ServerOwnerAdmin(admin.ModelAdmin):
 # 统一配置项体系（T1）：ci_id 只读
 @admin.register(ConfigurationItem)
 class ConfigurationItemAdmin(admin.ModelAdmin):
-    list_display = ("id", "ci_id", "ci_type", "name", "monitor_status", "created_at")
-    list_filter = ("ci_type", "created_at")
-    search_fields = ("ci_id", "name", "description")
-    readonly_fields = ("ci_id", "created_at", "updated_at")
+    list_display = ("id", "ci_id", "asset_kind", "ci_type", "name", "owner", "applicant", "monitor_status", "created_at")
+    list_filter = ("asset_kind", "ci_type", "created_at")
+    search_fields = ("ci_id", "name", "description", "owner", "applicant")
+    readonly_fields = ("ci_id", "asset_kind", "created_at", "updated_at")
     date_hierarchy = "created_at"
 
 

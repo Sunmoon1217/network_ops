@@ -54,12 +54,17 @@ def test_lb_asset_key_uses_hash_separator():
 
 @pytest.mark.django_db
 def test_build_drafts_is_pure_and_carries_no_assets_knowledge():
-    """计算段只读：产出 draft，不碰 CI 台账；kind 是字符串而非 CIType 常量"""
+    """计算段只读：产出 draft，不碰 CI 台账；kind 是字符串而非 CIType 常量
+
+    造 Device 的 fixture 会经登记信号建 CI，所以断言口径是「build 前后 CI 数量不变」，
+    而不是「CI 表为空」。
+    """
     _gtm_wideip(_device("gtm-a", "gslb"), "A.Example.COM.")
+    ci_count_before = ConfigurationItem.objects.count()
 
     result = build_domain_drafts()
 
-    assert not ConfigurationItem.objects.exists()
+    assert ConfigurationItem.objects.count() == ci_count_before
     assert not DomainAsset.objects.exists()
     draft = result.drafts[0]
     assert (draft.kind, draft.key) == ("domain", "a.example.com")
@@ -210,11 +215,13 @@ def test_merged_assets_are_not_config_products():
 
 @pytest.mark.django_db
 def test_lb_drafts_carry_no_ci_type():
-    """计算段不 import assets 的 CIType：kind 是普通字符串"""
+    """计算段不 import assets 的 CIType：kind 是普通字符串（Device fixture 会经信号登记
+    CI，这里只断言 build 不新增 CI，见 test_build_drafts_is_pure_and_carries_no_assets_knowledge）"""
     _ltm_service(_device("slb-a", "slb"), "10.1.1.10", "443")
+    ci_count_before = ConfigurationItem.objects.count()
 
     result = build_lb_drafts()
 
     assert result.drafts[0].kind == "lb_service"
     assert result.drafts[0].key == "10.1.1.10#443"
-    assert not ConfigurationItem.objects.exists()
+    assert ConfigurationItem.objects.count() == ci_count_before

@@ -38,7 +38,7 @@ network_ops/
 ├── netops/          # settings/（base 集中 env 动态项 + dev/prod）、urls、asgi、lifespan、views、schema（外部 DTO 基类）
 ├── apps/
 │   ├── core/        # 用户与认证、Task/Stage、外部连接实例（integrations/）、Git 配置仓库、运维命令
-│   ├── assets/      # 网络域模型（models/ 包，__init__ 只做 re-export）+ 序列化器 + API
+│   ├── assets/      # 资产模型（models/ 包按域分文件，__init__ 只做 re-export）+ 序列化器 + API
 │   ├── configs/     # 配置行家族（ConfigBase 25 子类 + DeviceConfig + 云平台 SLB）+ TTP 解析 / Saver / 归一 / 序列化器 / API
 │   ├── ingest/      # 采集与入库编排：pipeline / workflow / device_import(Excel) / 配置仓库读接口 + collectors/（外部数据源）；models/ 是包（大屏供数 + 巡检）
 │   ├── analysis/    # 只读消费侧：路径追踪、访问流、互联网资产、监控；models/ 是包（大屏 / 巡检已迁 ingest）
@@ -184,7 +184,9 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   注释，双引号不保护 `$`）。技能 `docker-compose-behavior`。
 - **模型包入口**：`assets` 与 `analysis` 都用 `models/` 包，`__init__.py` **只做 re-export、
   不写模型定义**，并用 `__all__` 声明公开名字（**不要**用文件级 `noqa: F401` 抑制 re-export，
-  那会把整个文件的未使用导入检查一起关掉）。`assets` 的模型定义在 `network.py`（历史网络域模型）与 `ci.py`（统一配置项），
+  那会把整个文件的未使用导入检查一起关掉）。`assets` 的模型定义按域分文件
+  （`dcim.py` / `device.py` / `ipam.py` / `topology.py` / `ci.py` / `access.py` /
+  `registry.py` / `relations.py` / `soft_assets.py` / `cloud.py`，配置行已全迁 `configs`），
   `analysis` 在 `accessflow` / `internet` / `dashboard`。`from assets.models import X`
   与 `app_label` 保持不变、历史迁移不受影响；新增内聚模块独立成子文件，`__init__.py` 不写实现。
   **不能同时留 `models.py` 与 `models/`**（包优先，单文件被静默忽略）。细节：[`handbook/assets.md`](handbook/assets.md)。

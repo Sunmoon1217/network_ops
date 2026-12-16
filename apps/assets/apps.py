@@ -18,7 +18,10 @@ class AssetsConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
 
     def ready(self):
-        # 软资产刷新入口在 configs.refresh（assets 不认识 configs），本域不注册任何接收器
+        # 设备 CI 登记信号（admin / API / ORM 全入口兜底）；软资产刷新入口在
+        # configs.refresh（assets 不认识 configs），本域除此之外不注册其它接收器
+        from . import signals  # noqa: F401 —— 引入即注册信号接收器
+
         self._register_task_target()
 
     def _register_task_target(self):

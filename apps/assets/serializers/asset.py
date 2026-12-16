@@ -80,6 +80,11 @@ class DeviceSerializer(ParentClass):
 
     room_name = serializers.CharField(source="cabinet.room.name", read_only=True, default="")
 
+    # 位置二态：已上架（cabinet 非空）给机柜链，未上架给存储位置
+    racked = serializers.BooleanField(read_only=True)
+
+    location_display = serializers.CharField(read_only=True)
+
     security_zone_name = serializers.CharField(source="security_zone", read_only=True, default="")
 
     device_model_name = serializers.CharField(source="device_model", read_only=True, default="")
@@ -156,15 +161,20 @@ class ConfigurationItemSerializer(ParentClass):
             "ci_id",
             "ci_type",
             "ci_type_display",
+            "asset_kind",
             "name",
             "description",
             "tags",
             "monitor_status",
+            "owner",
+            "applicant",
             "created_at",
             "updated_at",
         )
-        # ci_id 由服务端生成且不可变；monitor_status 是 T15 状态回写的预留字段，不开放录入
-        read_only_fields = ("id", "ci_id", "monitor_status", "created_at", "updated_at")
+        # ci_id 由服务端生成且不可变；monitor_status 是 T15 状态回写的预留字段；
+        # asset_kind 由 save() 按 ci_type 派生；owner / applicant 按 KIND_ATTRS 启用，
+        # 写入对侧会被模型清空
+        read_only_fields = ("id", "ci_id", "asset_kind", "monitor_status", "created_at", "updated_at")
 
 
 class CIExtensionSerializerMixin:
@@ -185,6 +195,11 @@ class CIExtensionSerializerMixin:
 @model(model=models.PhysicalServer)
 class PhysicalServerSerializer(CIExtensionSerializerMixin, ParentClass):
     EXPECTED_CI_TYPE = models.CIType.PHYSICAL_SERVER
+
+    # 位置二态：已上架（cabinet 非空）给机柜链，未上架给存储位置
+    racked = serializers.BooleanField(read_only=True)
+
+    location_display = serializers.CharField(read_only=True)
 
 
 @model(model=models.VirtualMachine)
