@@ -85,11 +85,6 @@ node_modules
 # Docker
 docker-compose.override.yml
 
-# nginx TLS 证书（配置文件提交，证书与私钥不提交）
-nginx/ssl/*.crt
-nginx/ssl/*.key
-nginx/ssl/*.pem
-
 # OS
 .DS_Store
 Thumbs.db

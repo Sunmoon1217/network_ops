@@ -72,7 +72,7 @@
 |------|------|------|
 | `DJANGO_SECRET_KEY` / `DJANGO_SECRET_KEY_FILE` | 内置开发期密钥 | 走凭据链；生产必须给出其一（`prod.py` 查原始值，不吃 fallback）。密钥文件 `envs/secrets/django_secret_key`，生成与轮换见 `envs/secrets/README.md` |
 | `DJANGO_DEBUG` | `1` | `0/false/no` 收紧；prod 硬覆盖为 `False`，此变量无效 |
-| `DJANGO_ALLOWED_HOSTS` | `*` | 逗号分隔；nginx 用 `proxy_set_header Host $http_host` 透传原样 Host（含端口），Django 校验时剥端口再比对，所以必须放行；prod 必填且不许 `*` |
+| `DJANGO_ALLOWED_HOSTS` | `*` | 逗号分隔；浏览器访问的 Host（含宿主映射端口）就是 Django 收到的原样值，Django 校验时剥端口再比对，所以必须放行；prod 必填且不许 `*` |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | 空 | 正常拓扑留空（Origin 天然等于当前 host）。只在「浏览器看到的来源 ≠ 转给 Django 的 Host」时才需要（外层 LB 改写 Host、TLS 提前终结）；值带 scheme，逗号分隔 |
 | `DJANGO_LOG_LEVEL` | `INFO` | 业务命名空间（`core/ingest/assets/analysis/docs/llmtools/netops`）的日志级别，见下方 `LOGGING` |
 | `DJANGO_API_DOCS_REQUIRE_LOGIN` | dev 开、prod 关 | 控制 `/api/schema/*` 是否收紧成 `IsAuthenticated`；默认值在 `settings/defaults.py`，env 可覆盖 |
@@ -249,7 +249,7 @@ WARNING 以上，INFO 全被静默丢弃。常驻的 consumer 运行期输出全
 
 `REST_FRAMEWORK.DEFAULT_SCHEMA_CLASS` 指向 `drf_spectacular.openapi.AutoSchema`；
 `SPECTACULAR_SETTINGS` 的 UI 资源一律 `SIDECAR`（内网不通外网，随 `collectstatic` 进
-`/static/` 由 nginx 直出），`SERVE_INCLUDE_SCHEMA=False`；权限取 `API_DOCS_PERMISSION`
+`/static/` 由 whitenoise 直出），`SERVE_INCLUDE_SCHEMA=False`；权限取 `API_DOCS_PERMISSION`
 （dev 默认 `AllowAny`、prod 默认 `IsAuthenticated`，见 `settings/defaults.py`；
 env 设 `DJANGO_API_DOCS_REQUIRE_LOGIN` 可覆盖）。
 路由见 [`api.md`](api.md)。

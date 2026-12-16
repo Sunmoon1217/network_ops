@@ -1,7 +1,7 @@
 """`/api/auth/login/` 不能被 CSRF 拦住。
 
 起因（实测）：浏览器里登录过 `/admin/` 之后，`/api/auth/login/` 会 403，而同一个地址换成
-`127.0.0.1` 就能登录。差别不在 nginx，而在 **cookie 的作用域**：
+`127.0.0.1` 就能登录。差别不在服务端，而在 **cookie 的作用域**：
 
 - `localhost:8000` → 浏览器带上 `localhost` 的 `sessionid`
 - `127.0.0.1:8000` → cookie 主机不匹配，带不上

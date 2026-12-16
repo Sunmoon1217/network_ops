@@ -18,8 +18,8 @@ Excel 导入 / 人工维护）与信息查询（跨类型检索 / 关系 / 详�
   `ingest/collectors/` 接 Zabbix / Autotask 给总览大屏供数；大屏供数域（模型 / 写库 /
   免认证读接口）与巡检域都在 `ingest`。
 - 前端：Vite **双入口**（`index.html` 主站 / `dashboard.html` 大屏），构建产物可由 Django 直接托管（开发调试）。
-- 生产：`docker compose -f docker/compose.yml` 起 db / redis / code-init（一次性把代码与静态成品铺进命名卷）/ app / worker /
-  worker-fast / consumer / beat / nginx；nginx 统一入口（静态直出，`/api`、`/mcp` 反代 app）。
+- 生产：`docker compose -f docker/compose.yml` 起 db / redis / code-init（一次性把代码与静态成品铺进 code 卷）/ app / worker /
+  worker-fast / consumer / beat；app 直接对外（`WEB_PORT` 映射容器内 8000），静态由 whitenoise 与 SPA 视图直出。
   宿主直跑 `scripts/deploy-host.sh`，与容器共用 `envs/*.env`。
 
 ## 项目拓扑
@@ -44,8 +44,7 @@ network_ops/
 │   ├── analysis/    # 只读消费侧：路径追踪、访问流、互联网资产、监控；models/ 是包（大屏 / 巡检已迁 ingest）
 │   └── docs/        # 功能域：表格编辑 + 文档转换 + Dify 推送（与 handbook/ 无关）
 ├── llmtools/        # MCP 工具子系统（根目录包、非 app）：server / registry / query / entities / tools / domains
-├── frontend/        # Vue 3 + TS + Vite 双入口；src/{shared,netops,dashboard} 三层，dist/ 由 nginx 直出
-├── nginx/           # 反向代理（静态直出 + API/MCP 代理 + 启动时 resolver 推导）
+├── frontend/        # Vue 3 + TS + Vite 双入口；src/{shared,netops,dashboard} 三层，dist/ 由 Django（whitenoise / SPA 视图）托管
 ├── docker/          # 容器编排与镜像：compose.yml（+ compose.db.yml PG 覆盖）/ dockerfile{,.base,.venv,.code} / entrypoint/（容器入口脚本 + 容器化构建手册）/ .env 插值文件
 ├── envs/            # common.env 唯一维护点（现场值 + 本机部署拓扑 + DJANGO_ENV）+ db.env/gunicorn.env + secrets/（凭据，不入库）
 ├── conf/            # 链路种子 links.json 的可选位置（不入库，缺失时 migrate_links_to_db 跳过）；运行时只读挂 /etc/netops/conf
@@ -68,7 +67,7 @@ network_ops/
 | 想知道 | 看 |
 |--------|-----|
 | 全是 HTTP 接口 / 认证与注册约定 / 分页搜索 | [`handbook/api.md`](handbook/api.md) |
-| 部署、容器、nginx、卷、健康检查、凭据、镜像 | [`handbook/deploy.md`](handbook/deploy.md) |
+| 部署、容器、卷、健康检查、凭据、镜像 | [`handbook/deploy.md`](handbook/deploy.md) |
 | settings 分层、环境变量全表、守卫矩阵 | [`handbook/settings.md`](handbook/settings.md) |
 | 采集/解析/入库链路、阶段推进、Saver 契约、并发与性能、巡检 | [`handbook/ingest.md`](handbook/ingest.md) |
 | 路径追踪、访问流、资产分析、队列监控（大屏 / 巡检已迁 ingest） | [`handbook/analysis.md`](handbook/analysis.md) |
@@ -96,7 +95,6 @@ network_ops/
 | `git-in-containers` | 提交身份（root 也一样失败）、dubious ownership 与 `safe.directory`、`getpwuid` KeyError |
 | `django-drf-gotchas` | `SessionAuthentication` 自己调 `enforce_csrf()`、迁移命名锁、`Path` 按 CWD 解析、pytest 资源定位 |
 | `container-healthchecks` | healthcheck 的执行用户、`pg_isready -U`、`celery inspect -d`、`--noproxy '*'`、secrets vs 环境变量 |
-| `nginx-container-proxy` | `resolver` 推导、变量式 upstream、envsubst 静默失效、`$http_host`、静态卷布局 |
 | `uv-package-and-lockfile` | uv 不读 pip 配置（只有 `UV_DEFAULT_INDEX` 有效）、`uv.lock` 固化 registry、依赖层镜像的重建时机 |
 | `ttp-template-gotchas` | 模板按 **XML** 解析（注释里的尖括号会炸）、`re()` 可内联正则、**单条命中给 dict / 多条给 list**、内置 `IPV6` 不含点号 |
 | `frontend-types` | 具名类型进 `src/shared/types/` + barrel、撞名语义化改名、`.ts` / `.d.ts` 分工 |
@@ -223,21 +221,21 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `propagate` 保持 True（`caplog` 仍可捕获）。
 - **DeviceConfig 解析入库在创建点显式投递**：后台新增经 `configs.hooks` 在事务提交后投「导入配置」Task；
   **批量导入**按份建 Task，阶段里跑同一条 pipeline。模型 `save()` 不再有隐式联动。
-- **部署**：nginx 是统一入口；静态资源走「宿主机构建 → 镜像 COPY → `code-init` 铺进命名卷 →
-  nginx 只读挂载」（**换代码镜像或改源码后必须重跑 `code-init`**：app 挂的是 `code` 卷，不是镜像里的
-  `/app`）。`repo` 命名卷、`data` 只读 bind（首次先 `mkdir -p data`）、`conf/` 只读 bind（重跑
+- **部署**：app 直接对外（`WEB_PORT` 映射容器内 8000，`--bind 0.0.0.0:8000` 写死在 app.sh）；
+  静态资源走「宿主机构建 → 镜像 COPY → `code-init` 铺进 code 卷」（**换代码镜像或改源码后必须
+  重跑 `code-init`**：app 挂的是 `code` 卷，不是镜像里的 `/app`；whitenoise 在进程启动时索引
+  静态目录，换静态也要重启 app）。`repo` 命名卷、`data` 只读 bind（首次先 `mkdir -p data`）、`conf/` 只读 bind（重跑
   `code-init` 都不覆盖）。app / worker / worker-fast / consumer / **beat** 五进程并存：worker 消费
   `celery,access_flow`，worker-fast 只消费 `fast`（beat 周期心跳，路由在 `CELERY_TASK_ROUTES`）；
   beat 单实例、调度持久化在 django_celery_beat 的 DB 表（条目由 `seed_periodic_tasks`
   启动时播种，只在缺失时创建、之后以 DB 为准），启动先播种、再刷链路缓存。
-  nginx 用**变量式** upstream + 启动时推 `resolver`；conf.d 必须 `$http_host` 透传 Host（否则后台
-  登录 403）。细节：[`handbook/deploy.md`](handbook/deploy.md)。
+  细节：[`handbook/deploy.md`](handbook/deploy.md)。
 - **双入口静态托管**：`frontend/dist/` 有 `index.html`（主站 `#app`）与 `dashboard.html`
-  （大屏 `#dashboard`），共用 `/assets/*` 的 main chunk。**nginx 与 Django 都必须单独返回
-  `dashboard.html`**（Django 兜底前的 `vue_dashboard`），SPA 兜底只回主站 `index.html`；
-  `/dashboard` 是三处（Vite dev / nginx / Django）一致的友好 URL。漏配表现「大屏变主站登录页 / 空白」。
-- **代理感知**：`SECURE_PROXY_SSL_HEADER` 让 Django 识别 nginx 传来的原始协议；`ALLOWED_HOSTS`
-  默认 `*`；`DJANGO_CSRF_TRUSTED_ORIGINS` 正常拓扑**留空即可**。
+  （大屏 `#dashboard`），共用 `/assets/*` 的 main chunk。**Django 必须在 SPA 兜底前单独返回
+  `dashboard.html`**（`vue_dashboard`），SPA 兜底只回主站 `index.html`；
+  `/dashboard` 是两处（Vite dev / Django）一致的友好 URL。漏配表现「大屏变主站登录页 / 空白」。
+- **代理感知**：`SECURE_PROXY_SSL_HEADER` 让 Django 识别外层反代传来的原始协议（直连时无感）；
+  `ALLOWED_HOSTS` 默认 `*`；`DJANGO_CSRF_TRUSTED_ORIGINS` 正常拓扑**留空即可**。
 - **「账号密码换 token」的接口必须 `@authentication_classes([])`**（login / register），否则带
   `sessionid` 打过来会被 DRF 拦成 403；注册只创建普通账号。
 - **前端**：请求路径以 `/api/` 开头；自动导入用 `unplugin-auto-import` + `unplugin-vue-components`；

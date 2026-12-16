@@ -3,7 +3,7 @@
 挂在 /api/schema/ 下而不是 /api/docs/：后者是 docs 业务域（表格编辑 / 文档转换）的前缀。
 /api/schema/ 是浏览器入口（302 → Swagger UI），描述文件在 /api/schema/openapi.yaml：
 两个 UI 靠 name="schema" 反解取数，这条不能断，否则 UI 会拉到重定向后的 HTML。
-四条路由都在 /api/ 下 → nginx 的 /api/ 代理与 SPA_EXCLUDE_PREFIXES 都不用改
+四条路由都在 /api/ 下 → SPA_EXCLUDE_PREFIXES 不用改
 （保留前缀的行为由 tests/test_urls.py 守）。
 """
 

@@ -15,7 +15,7 @@ import type {
  * - 后端返回 {status, message, result} 包装（全站唯一例外），这里显式取 data.result。
  * - group=linechart 或 name=bandwidth-* 时，后端把最近 3 小时的 link_bandwidth
  *   样本聚合成一行一个时间点的 EAV 数据（list_value[0] = {time, data}）。
- * - 走同源相对路径：开发由 vite 代理 /api → :8000，生产由 nginx 反代。
+ * - 走同源相对路径：开发由 vite 代理 /api → :8000，生产同源直连。
  */
 const client = axios.create({
   baseURL: '/api/dashboard/',

@@ -11,7 +11,7 @@ import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 // 否则 ref / ElMessage 全被判成 Cannot find name；产物丢 node_modules/.cache，不污染 dist。
 const DTS_ONLY_MODE = 'gen-dts'
 
-// dev 下把 /dashboard 归一到 dashboard.html，并让 / 302 到大屏，与 nginx / Django 一致。
+// dev 下把 /dashboard 归一到 dashboard.html，并让 / 302 到大屏，与 Django 一致。
 // configureServer 的中间件早于 Vite 自带 SPA fallback，否则会被改写成 /index.html。
 const dashboardEntryPlugin: Plugin = {
   name: 'netops-dashboard-entry',

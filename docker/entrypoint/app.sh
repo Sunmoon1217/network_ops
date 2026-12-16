@@ -15,7 +15,7 @@ fi
 #    注意：当前显式传了 --password；要恢复随机密码，去掉该参数即可。
 python manage.py ensure_superuser --username admin --password 'admin123'
 
-# 3) 启动。--bind / --worker-class 是与 nginx、ASGI 耦合的硬要求，写死；
+# 3) 启动。--bind / --worker-class 是与容器端口映射（compose 的 WEB_PORT）、ASGI 耦合的硬要求，写死；
 #    其余参数取环境变量（默认值只在 entrypoint 写一份）。
 if [ "$#" -eq 0 ] || [ "${1#-}" != "$1" ]; then
     set -- gunicorn netops.asgi:application \

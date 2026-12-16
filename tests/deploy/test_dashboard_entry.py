@@ -1,11 +1,11 @@
-"""双入口静态托管契约：nginx 直出与 Django 托管都必须单独处理大屏。
+"""双入口静态托管契约：Django 托管必须单独处理大屏。
 
 `index.html` / `dashboard.html` 是 Vite 的两个入口，共用同一份 main chunk，靠页面里的
 `#app` / `#dashboard` 决定挂载哪个应用。只要大屏请求被 SPA 兜底换成主站 index.html，
 页面里就没有 `#dashboard`，大屏表现为空白（甚至被主站路由守卫弹回登录）。
 
-两条链路各自都要认得 dashboard.html：nginx 的 `try_files ... /index.html` 只兜主站，
-Django 的 `vue_index` 兜底也只回主站，谁都不能把大屏请求交给它。
+Django 的 `vue_index` 兜底只回主站，谁都不能把大屏请求交给它；vite dev 由
+dashboardEntryPlugin（frontend/vite.config.ts）做同一件事。
 """
 
 import re
@@ -16,8 +16,6 @@ from django.test import Client
 from django.urls import resolve
 
 from netops import views
-
-NGINX_CONF = settings.BASE_DIR / "nginx" / "conf.d" / "netops.conf"
 
 
 @pytest.mark.django_db
@@ -53,20 +51,6 @@ def test_django_dashboard_entry_missing_is_not_replaced_by_index(tmp_path, monke
     res = Client().get("/dashboard.html")
     assert res.status_code == 404
     assert b'id="app"' not in res.content
-
-
-def test_nginx_routes_dashboard_entry_separately():
-    """大屏有独立 location（含友好 URL 与 no-cache），主站兜底不被改写。"""
-    text = NGINX_CONF.read_text(encoding="utf-8")
-
-    assert "location = /dashboard.html {" in text
-    assert "location = /dashboard {" in text
-    assert "location = /dashboard/ {" in text
-    assert text.count("try_files /dashboard.html =404;") == 2
-
-    dashboard_block = text.split("location = /dashboard.html {")[1].split("}")[0]
-    assert "no-cache, no-store, must-revalidate" in dashboard_block
-    assert "try_files $uri $uri/ /index.html;" in text
 
 
 @pytest.mark.parametrize("dockerfile_name", ["dockerfile", "dockerfile.code"])

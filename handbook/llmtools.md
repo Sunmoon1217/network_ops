@@ -142,9 +142,9 @@ LifespanApp(_dispatch, [mcpserver.session_manager.run])
   端点叠成 `/mcp/mcp`，`Mount("/", …)` 又会被 Django 侧整体吞掉。
 - 钩子清单只在 `asgi.py` 组合（基建不自己注册），由 `tests/deploy/test_asgi_lifespan.py` 守；
   换掉 `--worker-class uvicorn_worker.UvicornWorker` 就等于没有 lifespan（首个请求上告警一次）。
-- nginx 与 Vite 都已代理 `/mcp`（漏了会落到 SPA 兜底返回 `index.html`，表现为「被路由守卫跳
-  登录」）；流式响应用 SSE 分块下发，反代要 `proxy_buffering off` + 长读超时，由
-  `tests/deploy/test_reverse_proxy_config.py` 守。
+- `/mcp` 由 `netops/asgi.py` 直接应答（生产无需反代层）；Vite dev 也代理了 `/mcp`（漏了会落到
+  SPA 兜底返回 `index.html`，表现为「被路由守卫跳登录」）。若在平台外再套反代层，流式响应是
+  SSE 分块下发，要 `proxy_buffering off` + 长读超时。
 
 ## 出口（`/mcp`）：匿名 + 按 IP 限流
 
@@ -161,6 +161,6 @@ LifespanApp(_dispatch, [mcpserver.session_manager.run])
   每个请求都要重新带 `Authorization`——归属比对看的是**本请求**的 `scope["user"]`。
 - **限流口径**：按 IP 的分钟固定窗口（`INCR` + `EXPIRE`，跨分钟最多宽限一个窗口），默认
   60 次/分钟，`0` = 不限流。IP 取值顺序 `X-Real-IP` → `X-Forwarded-For` 首跳 → ASGI `client`：
-  nginx 用 `$remote_addr` 覆盖前者（伪造不了），而 `$proxy_add_x_forwarded_for` 会保留客户端
-  自带的前缀。不经 nginx 直连时两者都可伪造，此时限流只是「防手滑」，不是防护墙。
+  可信的反代会用真实来源覆盖前者（伪造不了），而 `X-Forwarded-For` 会保留客户端
+  自带的前缀。直连或反代没覆盖这两个头时两者都可伪造，此时限流只是「防手滑」，不是防护墙。
 - **Redis 故障 fail-open**：只记 warning 后放行。限流是护栏不是业务，不该把出口搞挂。

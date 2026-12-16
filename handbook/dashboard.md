@@ -242,7 +242,7 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 
 - `dashboard.html` 挂 `#dashboard`；`main.ts` 按 `#app` / `#dashboard` 各自建 app + pinia
   （**大屏没有 router**，`App.vue` 直接渲染 `views/Dashboard.vue`）。Vite 双 html input，
-  `/dashboard` 友好 URL 三处一致（vite 插件 / nginx / Django `vue_dashboard`）。
+  `/dashboard` 友好 URL 两处一致（vite 插件 / Django `vue_dashboard`）。
 - API client `src/shared/api/dashboard.ts`：独立 axios 实例（`baseURL=/api/dashboard/`、
   无 token、401 不跳登录），`getDashboard(query)` / `getLinkSeries()` /
   `getLinkLatest(time)` / `getDashboardCabinets()`，直接取包装里的 `result` / `meta`。

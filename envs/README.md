@@ -13,7 +13,7 @@
 | `db.env` | **数据库层（自包含）** | compose `env_file`：**db 服务只加载它**；四个应用进程与宿主 Django 由 `base.py` `load_dotenv` 补读 | 库名与账号（`DB_NAME`/`DB_USER`，不算密钥）+ docker secrets 路径 `/run/secrets/*` + 同文件内 `${}` 嵌套出镜像认的 `POSTGRES_*` / `MYSQL_*`。凭据路径是容器语义，宿主直跑由 `settings` 自动优先落到 `envs/secrets/<同名>`（见「凭据链」） |
 | `gunicorn.env` | 服务层 | compose `env_file`（只给 app）+ `deploy-host.sh` source | gunicorn 启动参数，与部署方式无关（celery 旋钮已并入 `common.env`） |
 | `secrets/*` | 密钥 | 容器：`secrets` 挂载 `/run/secrets/*`；宿主/混合：经 common.env 的相对 `*_FILE` | 数据库凭据 + `django_secret_key`；只有密钥被 `.gitignore` 排除，见 `secrets/README.md` |
-| `docker/.env` | **compose 插值层** | **compose 自己**（`${VAR}`） | 宿主映射端口（`NGINX_PORT` / `DB_PORT_POSTGRES` / `DB_PORT_MYSQL` / `REDIS_HOST_PORT`）、镜像 tag（`DB_IMAGE_*`）、`DJANGO_ENV`、secrets 文件路径 |
+| `docker/.env` | **compose 插值层** | **compose 自己**（`${VAR}`） | 宿主映射端口（`WEB_PORT` / `DB_PORT_POSTGRES` / `DB_PORT_MYSQL` / `REDIS_HOST_PORT`）、镜像 tag（`DB_IMAGE_*`）、`DJANGO_ENV`、secrets 文件路径 |
 
 > **策略参数不进 env 文件**：MCP 开关与限流、API 文档鉴权、AccessFlow 阈值、大屏采集周期、
 > 各 HTTP 超时、Dify 分段等，默认值集中在 `netops/settings/defaults.py`（按 `DJANGO_ENV`
@@ -50,8 +50,7 @@ worker / worker-fast / consumer / beat:
 | **worker-fast** | 同 worker；environment 另注 `CELERY_QUEUES=fast`、`CELERY_NODENAME` | 同 worker，队列被 environment 覆盖为 fast |
 | **consumer** | `common.env` + `db.env`；environment 同 app | Django settings（`DB_*`、`REDIS_*`：访问流 Stream 消费、`DJANGO_SECRET_KEY(_FILE)` 等）；`access_flow_consumer` 不读 celery 旋钮 |
 | **beat** | `common.env` + `db.env`；environment 同 app | 同 worker + DatabaseScheduler（经 `DB_*` 连库）；启动钩子跑 `seed_periodic_tasks` / `refresh_link_cache` / `collect_dashboard`（消费 `DASHBOARD_*` 等任务变量） |
-| **code-init** | 无 env_file | 不读 envs（只把代码与静态成品铺进命名卷） |
-| **nginx** | 无 env_file | 不读 envs（resolver 由 `nginx/docker-entrypoint.d/05-netops-resolver.sh` 运行时推导；端口映射走 `docker/.env` 插值） |
+| **code-init** | 无 env_file | 不读 envs（只把代码与静态成品铺进 code 卷） |
 
 两个刻意的设计点：**db 服务只加载 db.env**（自包含，不依赖 common.env，覆盖文件替换也不会
 带上现场值）；`GUNICORN_*` 只进 app——worker 的入口脚本不认这些键，注入了也没人读。
@@ -79,8 +78,8 @@ docker compose -f docker/compose.yml up -d db redis     # 只起基础设施（�
 ./scripts/deploy-host.sh deploy   # 五个应用进程照旧
 ```
 
-nginx / 静态不走 compose 的 nginx 服务（它依赖 code 卷 + static 卷，宿主进程喂不到），
-宿主侧由 gunicorn 直接对外或宿主 nginx 托管 `www/`（`deploy-host.sh build` 的 collectstatic 产物）。
+静态托管两种形态一致：都由 Django 进程内的 whitenoise（`/static`）与 SPA 视图（入口 html、
+`/assets/*`）直出，宿主侧成品是 `deploy-host.sh build` 的 collectstatic 产物。
 
 ## 加载与优先级（宿主侧）
 
