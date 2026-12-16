@@ -22,6 +22,7 @@ dependencies = [
     "drf-spectacular-sidecar>=2026.10.1",
     "gitpython>=3.1.61",
     "gunicorn>=26.2.0",
+    "httpx2>=2.16.0",
     "markdown>=3.11.2",
     "mcp>=2.3.0",
     "openpyxl>=3.1.5",
