@@ -61,5 +61,8 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RunPython(convert_to_target, convert_to_default),
+        # atomic=False：MySQL 不能回滚 DDL，Django 禁止在事务里执行 ALTER DATABASE /
+        # CONVERT（TransactionManagementError），同 assets.0029。逐表跳过已一致的
+        # 表，失败重跑安全（跑过的表不再重复 CONVERT）。
+        migrations.RunPython(convert_to_target, convert_to_default, atomic=False),
     ]
