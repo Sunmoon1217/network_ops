@@ -15,46 +15,18 @@ import { useCrudApi } from '@/composables/useCrudApi'
 import { getInternetAssetSoftRows } from '@/api/asset'
 import api from '@/api/index'
 
-import type { GslbDeviceOption } from '@/types'
-
 const { data, loading, search, page, pageSize, total, fetchData, refetch, pageParams, resetAndFetch } = useCrudApi()
 
 const onlyInconsistent = ref(false)
-/** 过滤值是设备主机名（域名资产 API 的 device 参数按 hostname 精确过滤） */
-const filterDevice = ref('')
-const devices = ref<GslbDeviceOption[]>([])
-const devicesLoading = ref(false)
 
+// 域名资产是软资产（归一键 FQDN），查询与设备无关：链路按 FQDN 跨设备解析
+// 全部部署，页面只挂资产标识（search）与归并质量（仅看配置不一致）两个过滤器
 const fetchAll = () =>
   fetchData(() =>
-    getInternetAssetSoftRows(
-      pageParams({
-        inconsistent: onlyInconsistent.value ? 'true' : undefined,
-        device: filterDevice.value || undefined,
-      }),
-    ),
+    getInternetAssetSoftRows(pageParams({ inconsistent: onlyInconsistent.value ? 'true' : undefined })),
   )
 
-watch([onlyInconsistent, filterDevice], resetAndFetch)
-
-/** 下拉项文案：主机名（· 安全区） */
-const deviceLabel = (device: GslbDeviceOption) => {
-  const zone = device.security_zone_name ? ` · ${device.security_zone_name}` : ''
-  return `${device.hostname}${zone}`
-}
-
-/** 加载 GSLB 设备下拉（仅 gslb 类型），用于按部署设备过滤 */
-const fetchDevices = async () => {
-  devicesLoading.value = true
-  try {
-    const res = await api.get('/api/assets/devices/', { params: { device_type: 'gslb', page_size: 500 } })
-    devices.value = res.data?.results ?? res.data ?? []
-  } catch {
-    devices.value = []
-  } finally {
-    devicesLoading.value = false
-  }
-}
+watch(onlyInconsistent, resetAndFetch)
 
 /**
  * 导出当前过滤条件下的全字段大表为 xlsx（列序与页面展示列一致）。
@@ -69,7 +41,6 @@ const handleExport = async () => {
     const res = await api.get('/api/analysis/internet-analysis-soft/export/', {
       params: {
         search: search.value || undefined,
-        device: filterDevice.value || undefined,
         inconsistent: onlyInconsistent.value ? 'true' : undefined,
       },
       responseType: 'blob',
@@ -161,25 +132,12 @@ const levelColumns: SoftColumn[] = [
 const levels = ['l1', 'l2', 'l3'] as const
 const levelLabels: Record<(typeof levels)[number], string> = { l1: '一级', l2: '二级', l3: '三级' }
 
-onMounted(() => {
-  fetchDevices()
-  fetchAll()
-})
+onMounted(fetchAll)
 </script>
 
 <template>
   <PageLayout title="域名资产关联关系查询（全字段）">
     <template #actions>
-      <el-select
-        v-model="filterDevice"
-        filterable
-        clearable
-        placeholder="按部署设备过滤"
-        style="width: 220px"
-        :loading="devicesLoading"
-      >
-        <el-option v-for="device in devices" :key="device.id" :label="deviceLabel(device)" :value="device.hostname" />
-      </el-select>
       <el-switch v-model="onlyInconsistent" active-text="仅看配置不一致" />
       <el-input v-model="search" placeholder="搜索域名" clearable style="width: 200px" />
       <el-button :loading="exportLoading" @click="handleExport">导出 xlsx</el-button>

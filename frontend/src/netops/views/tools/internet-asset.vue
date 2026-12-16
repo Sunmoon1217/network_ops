@@ -19,27 +19,18 @@ import api from '@/api/index'
 
 import { formatTarget } from '@/types'
 
-import type { DomainAsset, GslbDeviceOption, InternetChainPayload, InternetChainRow } from '@/types'
+import type { DomainAsset, InternetChainPayload, InternetChainRow } from '@/types'
 
 const { data, loading, search, page, pageSize, total, fetchData, refetch, pageParams, resetAndFetch } = useCrudApi()
 
 const onlyInconsistent = ref(false)
-/** 过滤值是设备主机名（域名资产 API 的 device 参数按 hostname 精确过滤） */
-const filterDevice = ref('')
-const devices = ref<GslbDeviceOption[]>([])
-const devicesLoading = ref(false)
 
+// 域名资产是软资产（归一键 FQDN），查询与设备无关：链路按 FQDN 跨设备解析
+// 全部部署，页面只挂资产标识（search）与归并质量（仅看配置不一致）两个过滤器
 const fetchAll = () =>
-  fetchData(() =>
-    getDomainAssets(
-      pageParams({
-        inconsistent: onlyInconsistent.value ? 'true' : undefined,
-        device: filterDevice.value || undefined,
-      }),
-    ),
-  )
+  fetchData(() => getDomainAssets(pageParams({ inconsistent: onlyInconsistent.value ? 'true' : undefined })))
 
-watch([onlyInconsistent, filterDevice], resetAndFetch)
+watch(onlyInconsistent, resetAndFetch)
 
 /** 链路按需加载：展开某一行时才解析该域名的链路（避免整页 N+1） */
 const chainMap = ref<Record<number, InternetChainPayload>>({})
@@ -75,25 +66,6 @@ const noteTag = (note: string | undefined): { type: 'success' | 'danger' | 'warn
   return { type: 'info', text: note }
 }
 
-/** 下拉项文案：主机名（· 安全区） */
-const deviceLabel = (device: GslbDeviceOption) => {
-  const zone = device.security_zone_name ? ` · ${device.security_zone_name}` : ''
-  return `${device.hostname}${zone}`
-}
-
-/** 加载 GSLB 设备下拉（仅 gslb 类型），用于按部署设备过滤 */
-const fetchDevices = async () => {
-  devicesLoading.value = true
-  try {
-    const res = await api.get('/api/assets/devices/', { params: { device_type: 'gslb', page_size: 500 } })
-    devices.value = res.data?.results ?? res.data ?? []
-  } catch {
-    devices.value = []
-  } finally {
-    devicesLoading.value = false
-  }
-}
-
 /**
  * 导出当前过滤条件下的链路为 xlsx。
  *
@@ -107,7 +79,6 @@ const handleExport = async () => {
     const res = await api.get('/api/analysis/internet-analysis/export/', {
       params: {
         search: search.value || undefined,
-        device: filterDevice.value || undefined,
         inconsistent: onlyInconsistent.value ? 'true' : undefined,
       },
       responseType: 'blob',
@@ -125,25 +96,12 @@ const handleExport = async () => {
   }
 }
 
-onMounted(() => {
-  fetchDevices()
-  fetchAll()
-})
+onMounted(fetchAll)
 </script>
 
 <template>
   <PageLayout title="域名资产关联关系查询">
     <template #actions>
-      <el-select
-        v-model="filterDevice"
-        filterable
-        clearable
-        placeholder="按部署设备过滤"
-        style="width: 220px"
-        :loading="devicesLoading"
-      >
-        <el-option v-for="device in devices" :key="device.id" :label="deviceLabel(device)" :value="device.hostname" />
-      </el-select>
       <el-switch v-model="onlyInconsistent" active-text="仅看配置不一致" />
       <el-input v-model="search" placeholder="搜索域名 / CI 标识" clearable style="width: 220px" />
       <el-button :loading="exportLoading" @click="handleExport">导出 xlsx</el-button>
