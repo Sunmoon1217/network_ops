@@ -134,6 +134,7 @@ const router = createRouter({
         { path: 'inspection', name: 'monitor-inspection-overview', component: () => import('@netops/views/tools/inspection/InspectionOverview.vue') },
         { path: 'inspection/history', name: 'monitor-inspection-history', component: () => import('@netops/views/tools/inspection/InspectionHistory.vue') },
         { path: 'inspection/config', name: 'monitor-inspection-config', component: () => import('@netops/views/tools/inspection/InspectionConfig.vue') },
+        { path: 'inspection/quarterly', name: 'monitor-inspection-quarterly', component: () => import('@netops/views/common/UnderConstruction.vue'), meta: { title: '季度报表' } },
         {
           path: 'inspection/device',
           name: 'monitor-inspection-device',

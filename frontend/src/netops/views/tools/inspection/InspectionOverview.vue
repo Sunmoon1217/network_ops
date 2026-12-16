@@ -66,6 +66,7 @@ onMounted(loadAll)
 
 const goDetail = () => router.push('/monitor/inspection/device')
 const goConfig = () => router.push('/monitor/inspection/config')
+const goQuarterly = () => router.push('/monitor/inspection/quarterly')
 </script>
 
 <template>
@@ -78,6 +79,7 @@ const goConfig = () => router.push('/monitor/inspection/config')
         </div>
         <div class="head-right">
           <el-button @click="goDetail">查看详情</el-button>
+          <el-button @click="goQuarterly">季度报表</el-button>
           <el-button type="primary" @click="goConfig">巡检配置</el-button>
         </div>
       </div>
