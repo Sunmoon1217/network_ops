@@ -33,3 +33,7 @@ export const getLoadBalancerServiceEvidence = (id: number) =>
 /** 互联网资产分析（资产驱动）：按域名资产现算该 FQDN 的完整链路 */
 export const getInternetAssetChain = (id: number) =>
   api.get(`/api/analysis/internet-analysis/domains/${id}/chain/`)
+
+/** 互联网资产明细（软资产全字段大表）：一次解析全部链路，后端分页返回扁平行 */
+export const getInternetAssetSoftRows = (params?: Record<string, any>) =>
+  api.get('/api/analysis/internet-analysis-soft/', { params })

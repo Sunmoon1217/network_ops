@@ -266,6 +266,32 @@ SLB_Rule规则 / 服务器地址#端口 / 负责人。几个别顺手改坏的�
   `row` 是它自己的 `DefaultRow`，传给形参类型为 `PathRow` 的函数会 `vue-tsc` 报错；把拼好的值
   预先算进行字段（`llbTarget` / `slbTarget` / `serverTarget`）再读属性即可。
 
+### 软资产全字段大表（internet-asset-soft，2026-12）
+
+`GET /api/analysis/internet-analysis-soft/` 按域名资产同款过滤参数（search / device /
+inconsistent）一次解析全部链路，扁平成「一行 = 一条完整链路」的全字段宽表（内存分页，
+后端 `build_soft_rows` / `internet_analysis_soft`）。与 7 列链路表的差别：
+
+- **LTM 三级同构列**：`l1_*` / `l2_*` / `l3_*`（LLB / SLB / 三级级联），列组 = 设备名 /
+  VS名 / 地址 / 端口 / 掩码 / 协议 / 状态 / 源地址 / SNAT / 会话保持 / Profile / iRule /
+  池名 / 池算法 / 池监控 / 成员名 / 成员地址 / 成员端口 + `matched`（是否级联到下一级）。
+  深度上限与 `MAX_NESTED_DEPTH` 一致（`SOFT_LEVEL_COUNT`）。
+- **终点语义修正**：`final_target` 按路径**最后一级**的池成员取（`final_type`：
+  `server` 真实服务器 / `vs` 无成员的 VS 终点 / `gtm_vip` 断链回退），负责人按它反查——
+  修掉了 7 列表「多层链路终点取中间 VS 地址、负责人跟着错位」的问题。
+- **地址与端口合并**：`gtm_target` / `l{n}_target` / `l{n}_member_target` / `final_target`
+  都是 `地址#端口`（分列字段仍保留）。
+- **后端保留、前端不展示**的字段：CI（走域名资产列表接口）、各段设备名
+  （`device_hostname`）、`is_active`、`mask`、`snat_type` / `snat_pool`。
+- **负责人三列**：`owner` / `owner_hostname` / `owner_status`——`_load_owner_records`
+  含停用记录（`owner_status=disabled`），与 7 列表只认 enabled 的口径不同。
+- 前端页面 `frontend/src/netops/views/tools/internet-asset-soft.vue`
+  （`/tools/internet-asset-soft`，菜单「互联网资产明细」）。
+- GTM 段列：WideIP（域名 / rtype / 算法 / 部署设备 / is_active）+ 池（条目 order/ratio、
+  名 / 算法 / 备选 / 回退 / 回退IP / TTL / 监控 / is_active）+ 成员（order / ratio /
+  状态 / 监控）+ GTM 服务器（名 / 数据中心 / 监控 / 产品类型）+ GTM VS（名 / 地址端口 /
+  监控 / 启用位）。
+
 ## 设备组配置合并（`api/groups/common.py` + `groups/ltm` / `groups/gslb` / `groups/firewall`）
 
 三处共用一套组口径与合并信封，差异只在「同一条配置怎么认」与「冲突怎么取值」：

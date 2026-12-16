@@ -169,6 +169,7 @@ const router = createRouter({
         { path: 'subnet-calc', name: 'tools-subnet-calc', component: () => import('@netops/views/tools/subnet-calc.vue') },
         { path: 'dns-query', name: 'tools-dns-query', component: () => import('@netops/views/tools/dns-query.vue') },
         { path: 'internet-asset', name: 'tools-internet-asset', component: () => import('@netops/views/tools/internet-asset.vue') },
+        { path: 'internet-asset-soft', name: 'tools-internet-asset-soft', component: () => import('@netops/views/tools/internet-asset-soft.vue') },
         { path: 'parser-mapping', name: 'tools-parser-mapping', component: () => import('@netops/views/tools/parser-mapping.vue') },
       ],
     },

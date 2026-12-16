@@ -134,6 +134,7 @@ export const menuOptions: MenuItem[] = [
       { index: '/tools/subnet-calc', label: '子网计算器', icon: renderIcon(IconSubnet) },
       { index: '/tools/dns-query', label: 'DNS 查询', icon: renderIcon(IconDns) },
       { index: '/tools/internet-asset', label: '互联网资产分析', icon: renderIcon(DataAnalysis) },
+      { index: '/tools/internet-asset-soft', label: '互联网资产明细', icon: renderIcon(DataAnalysis) },
       { index: '/tools/parser-mapping', label: '解析映射', icon: renderIcon(Connection) },
     ],
   },
