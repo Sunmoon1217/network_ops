@@ -142,8 +142,6 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 | `/api/analysis/trace/route-collect-raw/` | 路由采集（原始输出） |
 | `/api/analysis/trace/routes/` | 路由列表 |
 | `/api/analysis/trace/dns-query/` | DNS 查询 |
-| `/api/analysis/internet-analysis/domains/<pk>/chain/` | 按域名资产现算该 FQDN 的完整链路（2026-12 资产驱动，扁平化行 + 负责人现查） |
-| `/api/analysis/internet-analysis/export/` | 导出链路为 xlsx，过滤参数与域名资产列表一致（search / device / inconsistent） |
 | `/api/analysis/internet-analysis-soft/` | 域名资产关联关系查询（全字段大表）：一次解析全部链路 + 内存分页，行是全量口径（列口径见 handbook/analysis.md） |
 | `/api/analysis/internet-analysis-soft/export/` | 导出全字段大表 xlsx（列序与前端展示列一致），过滤参数同列表接口 |
 | `/api/analysis/access-flows/` | 访问流（策略展开结果）**只读**列表，`?device=` / `?policy=` 走 GIN 包含过滤 |

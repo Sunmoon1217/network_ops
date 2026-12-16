@@ -211,11 +211,12 @@ GSLB 设备
 
 **2026-12 起资产驱动**：域名清单与归一键（FQDN）来自 `assets.DomainAsset`
 （`sync_soft_assets` 从 GTM 配置行归并产出），不再按 GSLB 设备触发分析。
-`GET /api/analysis/internet-analysis/domains/<pk>/chain/` 在资产页展开时**现算**
-单个域名的链路——只涉及该 FQDN 的少量配置行，无需缓存；导出
-`GET /api/analysis/internet-analysis/export/` 按域名资产列表同款过滤参数
-（search / device / inconsistent）一次解析全部，全量复用一个 `_AssetIndex`。
-原先按设备分析的 `InternetAnalysis` 缓存表与 `analyze` 端点已删。
+`GET /api/analysis/internet-analysis-soft/` 按域名资产同款过滤参数
+（search / device / inconsistent）一次解析全部链路 + 内存分页，
+`GET /api/analysis/internet-analysis-soft/export/` 出 xlsx，
+全量复用一个 `_AssetIndex`。原先按设备分析的 `InternetAnalysis` 缓存表与
+`analyze` 端点、以及 7 列链路页用的按域名链路 / 7 列导出端点均已删
+（7 列口径被全字段大表覆盖；旧路由 `/tools/internet-asset` 重定向到新页）。
 
 ### 三个容易踩的点
 
@@ -229,48 +230,15 @@ GSLB 设备
   「找不到对应的 LLB 虚拟服务器」。
 - **地址与端口分隔符是 `#`，不是 `:`**：IPv6 本身带冒号，`2001:db8::1:80` 分不清哪段
   是端口（`[...]:80` 虽标准，但 IPv4 用方括号又多余）。`#` 不可能出现在地址里，
-  含义唯一且紧凑。前端 `internet-asset.vue` 的 `TARGET_SEPARATOR` 与后端保持一致。
-
-### 负责人列
-
-按链路**最后的 IP** 反查 `ServerOwner`，回退顺序是
-`slb_member_address → llb_member_address → gtm_ip`（见 `_final_ip`）。匹配前两边都过
-`_normalize_ip`，否则 `2001:DB8::1` 与压缩写法对不上。负责人在 `build_path_rows` 出表时
-**现查**（不落任何缓存），链路接口返回的每一行都带 `owner`——改了负责人展开即见，
-前端不必再自己反查（2026-12 前的 `owners` 映射随客户端扁平化一并删除）。
-
-### 扁平表与导出
-
-一行 = 一条从域名到最终后端的完整链路。只保留 LLB / SLB 两级虚拟服务器与最后一跳的
-服务器：**LLB 的池成员就是 SLB 的虚拟服务器**（同一份地址:端口），占两组列是重复的，
-所以合并成 `LLB_VS` / `SLB_VS` / 服务器 三段。
-
-导出是 openpyxl 后端生成 xlsx、前端只下载 Blob（与互联网资产分析同模式）。
-**列序与前端 `slb.vue` / `gslb.vue` 的扁平列组手工保持一致**——表格渲染在前端、
-导出在后端的两份扁平化并存是项目既定先例（见 internet-asset 的 `build_path_rows`），
-改列时两边一起改。
-
-互联网资产分析当前 7 列：域名 / LLB_VS地址#端口 / LLB_Rule规则 / SLB_VS地址#端口 /
-SLB_Rule规则 / 服务器地址#端口 / 负责人。几个别顺手改坏的细节：
-
-- **「服务器地址#端口」是链路最后一跳的池成员**：两级取 SLB 的、一级取 LLB 的，断链时回退到
-  GTM 地址（见 `_final_target`）。有测试 `test_llb_member_equals_slb_virtual_server` 守这个前提。
-- 行字典里仍保留 `llb_address` / `llb_port` / `slb_member_address` 这类**分列字段**（导出与展示时
-  再按 `TARGET_SEPARATOR` 拼成 `地址#端口`）；`note` / `rtype` / `gtm_ip` 也仍在行里，只是不再
-  出现在表格与导出中——`note` 还被前端用来算「已解析」条数，删列时别顺手删字段。
-- `EXPORT_COLUMN_WIDTHS` 的条数必须与 `EXPORT_HEADERS` 相同（有测试守），列宽按序号用
-  `get_column_letter` 生成，别写死 `"ABCDEFGHIJKLM"`。
-- 分隔符是两端各一个常量（后端 `TARGET_SEPARATOR`、前端 `internet-asset.vue` 同名常量），
-  改要一起改；有测试守「`#` 不可能出现在 IP 里、且能唯一切回」。
-- 前端模板里**不要把 `row` 作为参数传给函数**（`serverTarget(row)`）：Element Plus 插槽给的
-  `row` 是它自己的 `DefaultRow`，传给形参类型为 `PathRow` 的函数会 `vue-tsc` 报错；把拼好的值
-  预先算进行字段（`llbTarget` / `slbTarget` / `serverTarget`）再读属性即可。
+  含义唯一且紧凑。展示层的 `地址#端口` 拼接在后端 `*_target` 字段完成，
+  前端直接读属性（原 `internet-asset.vue` 的同名前端常量随 7 列页删除）。
 
 ### 软资产全字段大表（internet-asset-soft，2026-12）
 
-`GET /api/analysis/internet-analysis-soft/` 按域名资产同款过滤参数（search / device /
-inconsistent）一次解析全部链路，扁平成「一行 = 一条完整链路」的全字段宽表（内存分页，
-后端 `build_soft_rows` / `internet_analysis_soft`）。与 7 列链路表的差别：
+`GET /api/analysis/internet-analysis-soft/` 按域名资产同款过滤参数（search /
+inconsistent）一次解析全部链路，扁平成「一行 = 一条完整链路」的全字段宽表
+（内存分页，后端 `build_soft_rows` / `internet_analysis_soft`）。这是唯一的
+链路查询页，原先 7 列链路表的口径已并入。列口径要点：
 
 - **LTM 三级同构列**：`l1_*` / `l2_*` / `l3_*`（LLB / SLB / 三级级联），列组 = 设备名 /
   VS名 / 地址 / 端口 / 掩码 / 协议 / 状态 / 源地址 / SNAT / 会话保持 / Profile / iRule /
@@ -278,23 +246,24 @@ inconsistent）一次解析全部链路，扁平成「一行 = 一条完整链�
   深度上限与 `MAX_NESTED_DEPTH` 一致（`SOFT_LEVEL_COUNT`）。
 - **终点语义修正**：`final_target` 按路径**最后一级**的池成员取（`final_type`：
   `server` 真实服务器 / `vs` 无成员的 VS 终点 / `gtm_vip` 断链回退），负责人按它反查——
-  修掉了 7 列表「多层链路终点取中间 VS 地址、负责人跟着错位」的问题。
+  多层链路下终点不是中间 VS 地址，负责人不错位。
 - **地址与端口合并**：`gtm_target` / `l{n}_target` / `l{n}_member_target` / `final_target`
   都是 `地址#端口`（分列字段仍保留）。
 - **后端保留、前端不展示**的字段：CI（走域名资产列表接口）、各段设备名
   （`device_hostname`）、`is_active`、`mask`、`snat_type` / `snat_pool`。
 - **负责人三列**：`owner` / `owner_hostname` / `owner_status`——`_load_owner_records`
-  含停用记录（`owner_status=disabled`），与 7 列表只认 enabled 的口径不同。
+  含停用记录（`owner_status=disabled`），出表时现查、不落缓存；未登记三列全空。
 - 前端页面 `frontend/src/netops/views/tools/internet-asset-soft.vue`
-  （`/tools/internet-asset-soft`，菜单「域名资产关联关系查询（全字段）」；
-  老页面 `/tools/internet-asset` 同批改名为「域名资产关联关系查询」，URL 不变）。
+  （`/tools/internet-asset-soft`，菜单「域名资产关联关系查询」——唯一的链路查询页，
+  7 列链路页已删，旧路径 `/tools/internet-asset` 重定向至此；资产浏览本身在
+  `/asset/domain` 域名资产页，与本页「资产 → 链路」的定位互补）。
 - **导出**：`GET /api/analysis/internet-analysis-soft/export/` 按同款过滤参数出
   xlsx，列序与页面展示列一致——表头 / 行值 / 列宽同出 `_build_soft_export_columns`
   一份 spec，加列不会漏设宽度；CI / 设备名 / is_active / mask / SNAT 不进导出
   （与展示口径一致，接口响应里仍保留）。
-- **页面过滤器**：两个页面只挂 search（域名 / CI 标识）与「仅看配置不一致」——
+- **页面过滤器**：页面只挂 search（域名 / CI 标识）与「仅看配置不一致」——
   域名资产是软资产（归一键 FQDN），资产查询与设备无关，链路按 FQDN 跨设备解析
-  全部部署；部署设备只是资产上的展示属性（老页「部署设备」列），不作为过滤维度。
+  全部部署；部署设备只是资产上的展示属性，不作为过滤维度。
   接口的 ``device`` 参数保留（``_filter_domains`` 未动），页面不再暴露。
 - GTM 段列：WideIP（域名 / rtype / 算法 / 部署设备 / is_active）+ 池（条目 order/ratio、
   名 / 算法 / 备选 / 回退 / 回退IP / TTL / 监控 / is_active）+ 成员（order / ratio /

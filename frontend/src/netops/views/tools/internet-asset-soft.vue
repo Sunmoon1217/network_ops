@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
- * 域名资产关联关系查询（全字段）（/tools/internet-asset-soft，原「互联网资产明细」）：
- * 域名 → 负载均衡 → 服务所有者的软资产全字段大表，一行 = 一条完整链路。
+ * 域名资产关联关系查询（/tools/internet-asset-soft）：域名 → 负载均衡 → 服务所有者的
+ * 软资产全字段大表，一行 = 一条完整链路。2026-12 原先的 7 列链路页已并入本页
+ * （旧路径 /tools/internet-asset 重定向至此）。
  * 后端 /api/analysis/internet-analysis-soft/ 全量解析 + 分页返回（build_soft_rows），
  * 行是全量口径——CI、各段设备名、is_active、mask、SNAT 等字段后端保留但本页不
  * 展示；地址与端口已合并成 `地址#端口`。列口径见 handbook/analysis.md「软资产全字段大表」。
@@ -136,7 +137,7 @@ onMounted(fetchAll)
 </script>
 
 <template>
-  <PageLayout title="域名资产关联关系查询（全字段）">
+  <PageLayout title="域名资产关联关系查询">
     <template #actions>
       <el-switch v-model="onlyInconsistent" active-text="仅看配置不一致" />
       <el-input v-model="search" placeholder="搜索域名" clearable style="width: 200px" />

@@ -1,10 +1,10 @@
 """互联网资产分析：按域名资产（DomainAsset）把 FQDN 逐层解析到最终后端地址。
 
 2026-12 起资产驱动：域名清单与归一键（FQDN）来自 ``assets.DomainAsset``，
-链路仍按配置行（GTM/LTM）实时解析，不再按 GSLB 设备触发分析并缓存
-（原 ``InternetAnalysis`` 缓存已删）。页面直接列出域名资产，展开时调
-``GET /api/analysis/internet-analysis/domains/<pk>/chain/`` 现算该域名
-的链路；导出按域名资产过滤参数一次解析全部。
+链路仍按配置行（GTM/LTM）实时解析。唯一页面是全字段大表
+（``/tools/internet-asset-soft``）：``GET /api/analysis/internet-analysis-soft/``
+全量解析 + 内存分页，``/export/`` 出 xlsx；旧的 7 列链路页与按域名链路 /
+7 列导出端点已删（原 7 列口径被全字段大表覆盖）。
 
 链路图、成员三种形态、IPv6 规范化与分隔符的取舍见 handbook/analysis.md
 """
@@ -19,9 +19,7 @@ from django.http import HttpResponse
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
-from rest_framework import status as http_status
 from rest_framework.decorators import api_view
-from rest_framework.response import Response
 
 from assets.models import DomainAsset
 from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
@@ -30,19 +28,6 @@ from netops.pagination import StandardPagination
 
 # 级联展开层数上限，防止 LTM 之间互相指向造成死循环
 MAX_NESTED_DEPTH = 3
-
-# 一行 = 一条从域名到最终后端的完整链路；为什么合并成 LLB_VS / SLB_VS / 服务器 三段，
-# 见 handbook/analysis.md。字段来源见每列注释。
-EXPORT_HEADERS = [
-    "域名",  # GtmWideip.name
-    "LLB_VS地址#端口",  # LtmVirtualServer.vs_address#vs_port
-    "LLB_Rule规则",  # LtmVirtualServer.rules
-    "SLB_VS地址#端口",  # 级联下一级的 LtmVirtualServer.vs_address#vs_port
-    "SLB_Rule规则",  # 级联下一级的 LtmVirtualServer.rules
-    "服务器地址#端口",  # 链路最后一跳的池成员地址#端口
-    "负责人",  # ServerOwner.owner，按服务器地址反查
-]
-EXPORT_COLUMN_WIDTHS = (28, 26, 30, 26, 30, 26, 16)
 
 
 def _parse_member_entry(entry) -> tuple[str, str, dict]:
@@ -192,8 +177,8 @@ def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dic
     """解析一个域名资产（FQDN）在所有设备上的互联网资产链路。
 
     ``index`` 可注入：导出多个域名时复用一次构建的索引，避免逐域名全表扫。
-    结果结构与旧按设备分析一致（wideips → pools → members → vserver/ltm），
-    ``build_path_rows`` 两种来源通吃。
+    结果结构（wideips → pools → members → vserver/ltm）由 ``build_soft_rows``
+    扁平成大表行。
     """
     index = index or _AssetIndex()
     wideips = _fqdn_wideips(domain.fqdn)
@@ -333,30 +318,6 @@ def _filter_domains(params) -> list[DomainAsset]:
     return list(qs)
 
 
-@api_view(["GET"])
-def internet_analysis_domain_chain(request, pk: int):
-    """按域名资产解析链路: GET /api/analysis/internet-analysis/domains/<pk>/chain/
-
-    每次现算（单个域名只涉及少量配置行，无需缓存），负责人现查——配置或
-    负责人改了立刻反映到页面。
-    """
-    domain = DomainAsset.objects.filter(pk=pk).first()
-    if domain is None:
-        return Response({"error": "域名资产不存在"}, status=http_status.HTTP_404_NOT_FOUND)
-    domain = cast(DomainAsset, domain)
-    result = analyze_domain(domain)
-    return Response(
-        {
-            "id": domain.pk,
-            "fqdn": domain.fqdn,
-            "rtypes": list(domain.rtypes or []),
-            "devices": list(domain.devices or []),
-            "wideip_count": len(result["wideips"]),
-            "rows": build_path_rows(result),
-        }
-    )
-
-
 # 扁平化：一行 = 一条从 WideIP 到最终后端的完整链路
 
 
@@ -389,215 +350,6 @@ def _walk_ltm_paths(node: dict, prefix: list[tuple[dict, dict | None]]) -> list[
         else:
             paths.append([*prefix, step])
     return paths
-
-
-def _ltm_rules(path: list[tuple[dict, dict | None]], index: int) -> str:
-    """取路径第 index 级虚拟服务器的 iRules，多条用逗号连接"""
-    if index >= len(path):
-        return ""
-    node, _ = path[index]
-    return ", ".join(str(rule) for rule in (node.get("rules") or []))
-
-
-def _final_target(row: dict) -> tuple[str, str]:
-    """链路最后一跳的 (地址, 端口)。
-
-    两级链路取 SLB 的池成员，一级链路取 LLB 的池成员；链路中断（没有对应的 LTM
-    虚拟服务器）时回退到 GTM 虚拟服务器——那种情况下它的地址就是最终地址。
-    """
-    for address_key, port_key in (
-        ("slb_member_address", "slb_member_port"),
-        ("llb_member_address", "llb_member_port"),
-        ("gtm_ip", "gtm_port"),
-    ):
-        address = row.get(address_key) or ""
-        if address:
-            return str(address), str(row.get(port_key) or "")
-    return "", ""
-
-
-def _final_ip(row: dict) -> str:
-    """只取链路最后的 IP，用于反查负责人"""
-    return _final_target(row)[0]
-
-
-def _load_owner_index() -> dict[str, str]:
-    """规范化 IP -> 负责人。
-
-    只取启用的记录；两边都过 ``_normalize_ip``，否则 ``2001:DB8::1`` 这类写法
-    与实际入库的压缩形式对不上。
-    """
-    from assets.models import ServerOwner
-
-    return {_normalize_ip(item.ip): item.owner for item in ServerOwner.objects.filter(status="enabled") if item.owner}
-
-
-def _ltm_columns(path: list[tuple[dict, dict | None]], index: int) -> tuple[str, str, str, str]:
-    """取路径第 index 级的 (虚拟服务器地址, 端口, 池成员地址, 池成员端口)"""
-    if index >= len(path):
-        return ("", "", "", "")
-    node, member = path[index]
-    if member is None:
-        # 该级没有池成员，虚拟服务器自己就是终点
-        return (str(node.get("vs_address") or ""), str(node.get("vs_port") or ""), "", "")
-    return (
-        str(node.get("vs_address") or ""),
-        str(node.get("vs_port") or ""),
-        str(member.get("address") or ""),
-        str(member.get("port") or ""),
-    )
-
-
-def _blank_row(wideip: dict) -> dict:
-    return {
-        "wideip": wideip.get("name") or "",
-        "rtype": wideip.get("rtype") or "",
-        "gtm_ip": "",
-        "gtm_port": "",
-        "llb_address": "",
-        "llb_port": "",
-        "llb_rules": "",
-        "llb_member_address": "",
-        "llb_member_port": "",
-        "slb_address": "",
-        "slb_port": "",
-        "slb_rules": "",
-        "slb_member_address": "",
-        "slb_member_port": "",
-        "owner": "",
-        "note": "",
-    }
-
-
-def _member_path_rows(wideip: dict, member: dict) -> list[dict]:
-    """单个 GTM 池成员展开成 1..N 行（LTM 分叉时一条成员对应多行）"""
-    status = member.get("status") or ""
-
-    def _base() -> dict:
-        row = _blank_row(wideip)
-        vserver = member.get("vserver")
-        if vserver:
-            row["gtm_ip"] = str(vserver.get("ip_address") or "")
-            row["gtm_port"] = str(vserver.get("port") or "")
-        return row
-
-    # ① GTM 虚拟服务器缺失：链路在此中断
-    if status == "vserver_not_found":
-        row = _base()
-        row["note"] = "GTM 虚拟服务器未找到"
-        return [row]
-
-    # ② 无对应 LTM 虚拟服务器：GTM VS 的地址即最终地址，LTM 两段留空
-    if status == "ltm_not_found":
-        row = _base()
-        row["note"] = _note("无对应 LTM 虚拟服务器", "GTM 虚拟服务器地址即最终地址")
-        return [row]
-
-    # ③ 解析成功：LTM 子树的每条路径各占一行
-    ltm = member.get("ltm")
-    paths = _walk_ltm_paths(ltm, []) if ltm else []
-    if not paths:
-        return [_base()]
-
-    rows: list[dict] = []
-    for path in paths:
-        row = _base()
-        (row["llb_address"], row["llb_port"], row["llb_member_address"], row["llb_member_port"]) = _ltm_columns(path, 0)
-        (row["slb_address"], row["slb_port"], row["slb_member_address"], row["slb_member_port"]) = _ltm_columns(path, 1)
-        row["llb_rules"] = _ltm_rules(path, 0)
-        row["slb_rules"] = _ltm_rules(path, 1)
-        notes = []
-        if len(path) < 2:
-            notes.append("仅一级 LTM")
-        elif len(path) > 2:
-            # 表格只留两级，更深的级联在这里说明，避免信息凭空消失
-            notes.append(f"还有 {len(path) - 2} 层级联未展开")
-        row["note"] = _note(*notes)
-        rows.append(row)
-    return rows
-
-
-def build_path_rows(result: dict, owner_index: dict[str, str] | None = None) -> list[dict]:
-    """把 analyze_domain 的结果扁平化成「一行一条链路」的表格行。
-
-    列固定为 GTM 四列 + LTM 两级（LLB / SLB）各 5 列 + 负责人 + 说明。
-
-    负责人按链路最后的 IP 反查 ``ServerOwner``。这里不把它写进任何缓存，而是
-    出表时现查：改了负责人不必刷新就有。``owner_index`` 可注入，便于测试与
-    批量导出复用。
-    """
-    if owner_index is None:
-        owner_index = _load_owner_index()
-
-    rows: list[dict] = []
-
-    for wideip in result.get("wideips", []):
-        for pool in wideip.get("pools", []):
-            members = sorted(pool.get("members") or [], key=_member_sort_key)
-            if not members:
-                # 池没有成员时也保留一行，避免这条记录从表里凭空消失
-                row = _blank_row(wideip)
-                row["note"] = "该池没有成员" if pool.get("found") else "池未找到"
-                rows.append(row)
-                continue
-
-            for member in members:
-                rows.extend(_member_path_rows(wideip, member))
-
-    for row in rows:
-        # final_ip 只用于反查负责人（以及给前端做同一份映射），不进导出列
-        row["final_ip"] = _final_ip(row)
-        row["owner"] = owner_index.get(_normalize_ip(row["final_ip"]), "")
-
-    return rows
-
-
-@api_view(["GET"])
-def internet_analysis_export(request):
-    """导出域名资产链路为 xlsx: GET /api/analysis/internet-analysis/export/
-
-    过滤参数与域名资产列表一致（search / device / inconsistent）；手动低频
-    操作，全量解析一次构建索引、逐域名展开。
-    """
-    domains = _filter_domains(request.query_params)
-
-    index = _AssetIndex()
-    owner_index = _load_owner_index()
-
-    workbook = Workbook()
-    sheet = workbook.active
-    if sheet is None:
-        sheet = workbook.create_sheet()
-    sheet.title = "互联网资产分析"
-    sheet.append(EXPORT_HEADERS)
-    for domain in domains:
-        result = analyze_domain(domain, index)
-        for row in build_path_rows(result, owner_index):
-            sheet.append(
-                [
-                    row["wideip"],
-                    _join_ip_port(row["llb_address"], row["llb_port"]),
-                    row["llb_rules"],
-                    _join_ip_port(row["slb_address"], row["slb_port"]),
-                    row["slb_rules"],
-                    _join_ip_port(*_final_target(row)),
-                    row["owner"],
-                ]
-            )
-    # 列宽跟着表头走：写死 "ABCDEFGHIJKLM" 在加列时会静默少设宽度
-    for column, width in enumerate(EXPORT_COLUMN_WIDTHS, start=1):
-        cast(Worksheet, sheet).column_dimensions[get_column_letter(column)].width = width
-
-    buffer = BytesIO()
-    workbook.save(buffer)
-
-    filename = "internet-assets.xlsx"
-    response = HttpResponse(
-        buffer.getvalue(),
-        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
-    response["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(filename)}"
-    return response
 
 
 # 软资产全字段大表（internet-asset-soft）：一行 = 一条完整链路，字段全量口径。
@@ -841,9 +593,9 @@ def _soft_member_rows(wideip: dict, pool: dict, member: dict) -> list[dict]:
 def build_soft_rows(result: dict, owner_records: dict[str, dict] | None = None) -> list[dict]:
     """把 analyze_domain 的结果扁平成「一行一条完整链路」的全字段大表行。
 
-    与 ``build_path_rows`` 的差别：LTM 三级同构列（l1/l2/l3）、终点按路径最后一级
-    的池成员取（多层链路不再是中间 VS 地址）、负责人带 hostname/status（含停用）。
-    ``owner_records`` 可注入，便于测试与批量导出复用。
+    LTM 三级同构列（l1/l2/l3）、终点按路径最后一级的池成员取（多层链路不再是
+    中间 VS 地址）、负责人带 hostname/status（含停用）。``owner_records`` 可注入，
+    便于测试与批量导出复用。
     """
     if owner_records is None:
         owner_records = _load_owner_records()
