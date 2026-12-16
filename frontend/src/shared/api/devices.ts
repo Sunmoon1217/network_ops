@@ -7,9 +7,12 @@ export const getDevices = (params?: Record<string, any>) =>
 export const getDevice = (id: number) =>
   api.get(`/api/assets/devices/${id}/`)
 
-// 设备配置
+// 设备配置（列表为轻量版不带 config_json，详情才返回全量解析结果）
 export const getDeviceConfigs = (params?: Record<string, any>) =>
   api.get('/api/configs/device-configs/', { params })
+
+export const getDeviceConfig = (id: number) =>
+  api.get(`/api/configs/device-configs/${id}/`)
 
 // 导入
 export const importDevices = (file: File) => {

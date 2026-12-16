@@ -55,6 +55,7 @@ from configs.serializers.config import (
     AliyunProtocolSerializer,
     ArpMacSerializer,
     DeviceAccountSerializer,
+    DeviceConfigListSerializer,
     DeviceConfigSerializer,
     GtmDatacenterSerializer,
     GtmPoolSerializer,
@@ -86,6 +87,12 @@ class DeviceConfigViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = DeviceConfig.objects.select_related("device").all()
     serializer_class = DeviceConfigSerializer
     ordering_fields = ("collected_at",)
+
+    def get_serializer_class(self):
+        # 列表用轻量版（不带 config_json），详情才返回全量解析结果
+        if self.action == "list":
+            return DeviceConfigListSerializer
+        return DeviceConfigSerializer
 
     def get_queryset(self):
         qs = super().get_queryset()

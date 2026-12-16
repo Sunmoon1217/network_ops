@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router'
-import { getDevice, getDeviceConfigs, getGitConfigContent } from '@/api/devices'
+import { getDevice, getDeviceConfig, getDeviceConfigs, getGitConfigContent } from '@/api/devices'
 
 const route = useRoute()
 const router = useRouter()
@@ -27,7 +27,9 @@ const fetchLatestConfig = async () => {
         const contentRes = await getGitConfigContent(device.value.hostname, latest.git_commit_hash)
         configContent.value = contentRes.data.config_text || ''
       } catch {
-        configContent.value = JSON.stringify(latest.config_json, null, 2) || ''
+        // 列表是轻量版（不带 config_json），兜底展示解析结果时按 id 取详情
+        const detailRes = await getDeviceConfig(latest.id)
+        configContent.value = JSON.stringify(detailRes.data.config_json, null, 2) || ''
       }
     }
   } catch {

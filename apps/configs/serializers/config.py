@@ -16,6 +16,14 @@ class DeviceConfigSerializer(ParentClass):
     device_name = serializers.CharField(source="device.hostname", read_only=True)
 
 
+@model(model=cm.DeviceConfig)
+class DeviceConfigListSerializer(DeviceConfigSerializer):
+    """设备配置列表轻量版：不带 config_json，详情接口才返回全量。"""
+
+    class Meta(DeviceConfigSerializer.Meta):
+        fields = ("id", "device", "device_name", "git_commit_hash", "parse_duration", "collected_at", "updated_at")
+
+
 @model(model=cm.Vlan)
 class VlanSerializer(DeviceRelatedSerializer):
     pass
