@@ -29,11 +29,9 @@ urlpatterns = [
                 path("trace/route-collect-raw/", trace.route_collect_raw, name="route-collect-raw"),
                 path("trace/routes/", trace.route_list, name="route-list"),
                 path("trace/dns-query/", trace.dns_query, name="dns-query"),
-                # 互联网资产分析（2026-12 资产驱动）：域名清单来自 DomainAsset，
-                # 链路按 FQDN 跨设备实时解析，不再按设备缓存
-                path("internet-analysis/domains/<int:pk>/chain/", analysis.internet_analysis_domain_chain, name="internet-analysis-domain-chain"),
-                path("internet-analysis/export/", analysis.internet_analysis_export, name="internet-analysis-export"),
-                # 软资产全字段大表（internet-asset-soft）：全量解析 + 内存分页，行是全量口径
+                # 域名资产关联关系查询（2026-12 资产驱动）：域名清单来自 DomainAsset，
+                # 链路按 FQDN 跨设备实时解析；全量解析 + 内存分页，行是全量口径。
+                # 旧的按域名链路 / 7 列导出端点已删（口径被全字段大表覆盖）
                 path("internet-analysis-soft/", analysis.internet_analysis_soft, name="internet-analysis-soft"),
                 path("internet-analysis-soft/export/", analysis.internet_analysis_soft_export, name="internet-analysis-soft-export"),
                 # 关联链聚合：VS→池→成员 / WideIP→池→GTM虚拟服务器，一行返回整链

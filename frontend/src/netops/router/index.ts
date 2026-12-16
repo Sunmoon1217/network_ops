@@ -168,7 +168,6 @@ const router = createRouter({
         { path: 'rack-view', name: 'tools-rack-view', component: () => import('@netops/views/tools/rack-view.vue') },
         { path: 'subnet-calc', name: 'tools-subnet-calc', component: () => import('@netops/views/tools/subnet-calc.vue') },
         { path: 'dns-query', name: 'tools-dns-query', component: () => import('@netops/views/tools/dns-query.vue') },
-        { path: 'internet-asset', name: 'tools-internet-asset', component: () => import('@netops/views/tools/internet-asset.vue') },
         { path: 'internet-asset-soft', name: 'tools-internet-asset-soft', component: () => import('@netops/views/tools/internet-asset-soft.vue') },
         { path: 'parser-mapping', name: 'tools-parser-mapping', component: () => import('@netops/views/tools/parser-mapping.vue') },
       ],
@@ -212,6 +211,8 @@ const router = createRouter({
     { path: '/tools/inspection/device', redirect: '/monitor/inspection/device' },
     { path: '/tools/inspection/line', redirect: '/monitor/inspection/line' },
     { path: '/tools/sls-query', redirect: '/monitor/sls-query' },
+    // 旧 /tools/internet-asset 路径兼容（7 列链路页已并入全字段大表页）
+    { path: '/tools/internet-asset', redirect: '/tools/internet-asset-soft' },
     // 旧 /tools/spreadsheet* 路径兼容（表格编辑器已移入「文档」菜单）
     { path: '/tools/spreadsheet', redirect: '/docs/spreadsheet' },
     { path: '/tools/spreadsheet/:id', redirect: '/docs/spreadsheet/:id' },
