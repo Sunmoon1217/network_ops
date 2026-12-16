@@ -4,9 +4,12 @@ URL 前缀 ``/api/configs/``（与 app 同名）：`DeviceConfigViewSet` 的堆�
 随 `resolve_config_owner` 归本域。
 """
 
+from rest_framework import status as http_status
 from rest_framework import viewsets
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
 
-from assets.models import Device
+from assets.models import Device, DomainAsset, LoadBalancerService
 from configs.config_owner import resolve_config_owner
 from configs.models import (
     AddressBook,
@@ -76,6 +79,7 @@ from configs.serializers.config import (
     VlanSerializer,
     VrfSerializer,
 )
+from configs.services.asset_evidence import domain_evidence, lb_service_evidence
 
 
 class DeviceConfigViewSet(viewsets.ReadOnlyModelViewSet):
@@ -528,3 +532,32 @@ class AliyunProfileViewSet(viewsets.ReadOnlyModelViewSet):
         if params.get("load_balancer"):
             qs = qs.filter(load_balancer__load_balancer_id=params["load_balancer"])
         return qs
+
+
+# 软资产证据链（T4 详情展开）：按归一键反查配置行全参数，配置行只读、接口只读
+
+
+@api_view(["GET"])
+def domain_asset_evidence(request, pk: int):
+    """域名资产的 GTM 证据链: GET /api/configs/domain-assets/<pk>/evidence/
+
+    按归一键（FQDN）反查所有设备上的 WideIP → 池 → 成员 → GTM 虚拟服务器 /
+    GTM 服务器全部参数，前端资产页展开时懒加载。
+    """
+    asset = DomainAsset.objects.filter(pk=pk).first()
+    if asset is None:
+        return Response({"error": "域名资产不存在"}, status=http_status.HTTP_404_NOT_FOUND)
+    return Response(domain_evidence(asset.fqdn))
+
+
+@api_view(["GET"])
+def load_balancer_service_evidence(request, pk: int):
+    """负载均衡服务资产的 LTM 证据链: GET /api/configs/load-balancer-services/<pk>/evidence/
+
+    按归一键（``VIP#port``）反查所有设备上的虚拟服务器 → 池 → 成员全部参数，
+    云 SLB 资产附监听段（实例 / 监听 / 服务器组 / 后端）。
+    """
+    asset = LoadBalancerService.objects.filter(pk=pk).first()
+    if asset is None:
+        return Response({"error": "负载均衡服务资产不存在"}, status=http_status.HTTP_404_NOT_FOUND)
+    return Response(lb_service_evidence(asset.vip, asset.port))

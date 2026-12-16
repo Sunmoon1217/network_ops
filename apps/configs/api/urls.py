@@ -49,4 +49,11 @@ router.register(r"aliyun-lb-backend-servers", views.AliyunLbBackendServerViewSet
 
 urlpatterns = [
     path("configs/", include(router.urls)),
+    # 软资产证据链（T4 详情展开）：按资产归一键反查配置行全参数，只读
+    path("configs/domain-assets/<int:pk>/evidence/", views.domain_asset_evidence, name="domain-asset-evidence"),
+    path(
+        "configs/load-balancer-services/<int:pk>/evidence/",
+        views.load_balancer_service_evidence,
+        name="load-balancer-service-evidence",
+    ),
 ]

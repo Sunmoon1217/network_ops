@@ -74,7 +74,7 @@ def _join_ip_port(ip: str | None, port: str | None) -> str:
     return f"{ip}{TARGET_SEPARATOR}{service_port}" if service_port else ip
 
 
-def _parse_member_entry(entry) -> tuple[str, str]:
+def parse_member_entry(entry) -> tuple[str, str]:
     """GTM 池成员 → ``(server 名, vserver 名)``。
 
     兼容入库后的 ``{"server", "vserver"}``、模板产出的 ``{"server_name", "vs_name"}``
@@ -122,7 +122,7 @@ class _ServiceGroup:
     member_counts: list[int] = field(default_factory=list)
 
 
-def _vserver_index(device_ids: set[int]) -> dict[tuple[int, str, str], GtmVServer]:
+def vserver_index(device_ids: set[int]) -> dict[tuple[int, str, str], GtmVServer]:
     """``(device_id, server 名, vs 名) → GtmVServer``：成员只存名字，IP 在 vs 上。"""
     server_names = dict(GtmServer.objects.filter(device_id__in=device_ids).values_list("id", "name"))
     index: dict[tuple[int, str, str], GtmVServer] = {}
@@ -138,7 +138,7 @@ def _build_domain_groups(result: BuildResult) -> dict[str, _DomainGroup]:
     pools: dict[tuple[int, str], GtmPool] = {}
     if pool_names:
         pools = {(pool.device_id, pool.name): pool for pool in GtmPool.objects.filter(device_id__in=device_ids, name__in=pool_names)}
-    vservers = _vserver_index(device_ids)
+    vservers = vserver_index(device_ids)
 
     groups: dict[str, _DomainGroup] = {}
     for wideip in wideips:
@@ -161,7 +161,7 @@ def _build_domain_groups(result: BuildResult) -> dict[str, _DomainGroup]:
             if pool.fallback_ip:
                 group.fallback_ips.append(str(pool.fallback_ip))
             for entry in pool.members or []:
-                server_name, vs_name = _parse_member_entry(entry)
+                server_name, vs_name = parse_member_entry(entry)
                 target = vservers.get((wideip.device_id, server_name, vs_name))
                 if target and target.ip_address:
                     group.vips.append(_join_ip_port(str(target.ip_address), target.port))
