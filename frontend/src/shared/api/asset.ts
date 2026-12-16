@@ -22,3 +22,14 @@ export const getAliyunVPCs = (params?: Record<string, any>) =>
 
 export const getAliyunVSwitches = (params?: Record<string, any>) =>
   api.get('/api/assets/aliyun-vswitches/', { params })
+
+/** 软资产证据链（T4 详情展开）：按归一键反查配置行全参数，资产页展开时懒加载 */
+export const getDomainAssetEvidence = (id: number) =>
+  api.get(`/api/configs/domain-assets/${id}/evidence/`)
+
+export const getLoadBalancerServiceEvidence = (id: number) =>
+  api.get(`/api/configs/load-balancer-services/${id}/evidence/`)
+
+/** 互联网资产分析（资产驱动）：按域名资产现算该 FQDN 的完整链路 */
+export const getInternetAssetChain = (id: number) =>
+  api.get(`/api/analysis/internet-analysis/domains/${id}/chain/`)
