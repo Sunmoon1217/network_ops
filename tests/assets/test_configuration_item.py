@@ -8,7 +8,20 @@
 import pytest
 from django.db import IntegrityError, transaction
 
-from assets.models import CI_TYPE_CHOICES, PHYSICAL_TYPES, SOFT_TYPES, CIType, ConfigurationItem, PhysicalServer
+from assets.models import (
+    ASSET_KIND_PHYSICAL,
+    ASSET_KIND_SOFT,
+    CI_TYPE_CHOICES,
+    PHYSICAL_TYPES,
+    SOFT_TYPES,
+    CIObjectLink,
+    CIType,
+    ConfigurationItem,
+    DatabaseInstance,
+    Device,
+    PhysicalServer,
+    VirtualMachine,
+)
 from configs.models import ConfigBase
 
 CI_URL = "/api/assets/configuration-items/"
@@ -167,3 +180,90 @@ def test_config_model_names_are_not_ci_types():
     # 域名 / 负载均衡服务用资产名，不用配置模型名
     assert CIType.DOMAIN == "domain"
     assert CIType.LOAD_BALANCER_SERVICE == "load_balancer_service"
+
+
+@pytest.mark.django_db
+def test_kind_attrs_follow_asset_kind():
+    """save() 按 KIND_ATTRS 落 asset_kind 并清空对侧属性：硬资产带 owner、软资产带 applicant。"""
+    phy = _ci(CIType.PHYSICAL_SERVER, "host-kind")
+    phy.owner = "张三"
+    phy.applicant = "李四"  # 写入对侧属性
+    phy.save()
+    phy.refresh_from_db()
+    assert phy.asset_kind == ASSET_KIND_PHYSICAL
+    assert phy.owner == "张三"
+    assert phy.applicant == ""  # 对侧被模型清空
+
+    soft = _ci(CIType.VIRTUAL_MACHINE, "vm-kind")
+    soft.applicant = "李四"
+    soft.owner = "王五"
+    soft.save()
+    soft.refresh_from_db()
+    assert soft.asset_kind == ASSET_KIND_SOFT
+    assert soft.applicant == "李四"
+    assert soft.owner == ""
+
+
+@pytest.mark.django_db
+def test_ci_type_name_unique():
+    """全资产唯一兜底：同类型同名重复登记被唯一约束拦住。"""
+    _ci(CIType.APPLICATION_SERVICE, "svc-dup")
+    with pytest.raises(IntegrityError), transaction.atomic():
+        _ci(CIType.APPLICATION_SERVICE, "svc-dup")
+
+
+@pytest.mark.django_db
+def test_api_kind_and_kind_attrs_filters(api_client):
+    """?kind= / ?owner= / ?applicant= 走主表列过滤；序列化器带大类属性字段。"""
+    phy = _ci(CIType.PHYSICAL_SERVER, "host-f")
+    phy.owner = "张三"
+    phy.save()
+    soft = _ci(CIType.VIRTUAL_MACHINE, "vm-f")
+    soft.applicant = "李四"
+    soft.save()
+
+    payload = api_client.get(CI_URL).json()
+    phy_row = next(row for row in payload["results"] if row["name"] == "host-f")
+    soft_row = next(row for row in payload["results"] if row["name"] == "vm-f")
+    assert phy_row["asset_kind"] == ASSET_KIND_PHYSICAL and phy_row["owner"] == "张三"
+    assert soft_row["asset_kind"] == ASSET_KIND_SOFT and soft_row["applicant"] == "李四"
+
+    assert api_client.get(CI_URL, {"kind": ASSET_KIND_PHYSICAL}).json()["count"] == 1
+    assert api_client.get(CI_URL, {"kind": ASSET_KIND_SOFT}).json()["count"] == 1
+    assert api_client.get(CI_URL, {"kind": "nope"}).json()["count"] == 0
+    assert api_client.get(CI_URL, {"owner": "张三"}).json()["count"] == 1
+    assert api_client.get(CI_URL, {"applicant": "李四"}).json()["count"] == 1
+
+
+@pytest.mark.django_db
+def test_device_save_registers_ci_automatically():
+    """Device.save() 信号兜底：任何入口建设备都自动登记 CI（含 admin），改名同步。"""
+    device = Device.objects.create(hostname="sw-signal", device_type="switch")
+    link = CIObjectLink.objects.filter(source_type=CIType.DEVICE, source_id=device.pk).select_related("ci").first()
+    assert link is not None
+    assert link.ci.name == "sw-signal"
+    assert link.ci.asset_kind == ASSET_KIND_PHYSICAL
+
+    device.hostname = "sw-signal-renamed"
+    device.save()
+    link.refresh_from_db()
+    assert link.ci.name == "sw-signal-renamed"
+    # ci_id 是稳定锚点，改名不动它
+
+
+@pytest.mark.django_db
+def test_soft_asset_natural_keys_unique():
+    """VM hostname 唯一、DB (host_name, port) 组合唯一；port 为 NULL 的行不参与唯一。"""
+    vm_ci = _ci(CIType.VIRTUAL_MACHINE, "vm-a")
+    VirtualMachine.objects.create(ci=vm_ci, hostname="vm-host")
+    another = _ci(CIType.VIRTUAL_MACHINE, "vm-b")
+    with pytest.raises(IntegrityError), transaction.atomic():
+        VirtualMachine.objects.create(ci=another, hostname="vm-host")
+
+    db_ci = _ci(CIType.DATABASE_INSTANCE, "db-a")
+    DatabaseInstance.objects.create(ci=db_ci, host_name="db-host", port=3306)
+    other_db = _ci(CIType.DATABASE_INSTANCE, "db-b")
+    with pytest.raises(IntegrityError), transaction.atomic():
+        DatabaseInstance.objects.create(ci=other_db, host_name="db-host", port=3306)
+    # port 为 NULL 不撞唯一键
+    DatabaseInstance.objects.create(ci=other_db, host_name="db-host", port=None)

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from django.db import connection, transaction
 from django.utils import timezone
 
-from assets.models import CIObjectLink, CIType, ConfigurationItem, Device, IPAddress, Subnet
+from assets.models import CIObjectLink, CIType, ConfigurationItem, Device, IPAddress, Subnet, kind_for_ci_type
 from assets.models.ci import _new_ci_id
 from assets.services.db_locks import mysql_named_lock
 
@@ -76,7 +76,8 @@ def _register_kind(kind: str, model, name_field: str, dry_run: bool) -> Registry
         name = str(getattr(obj, name_field))
         link = existing.get(obj.pk)
         if link is None:
-            ci = ConfigurationItem(ci_id=_new_ci_id(), ci_type=kind, name=name)
+            # bulk_create 不走 save()，大类派生在这里显式补（kind 属怛建表时默认空串即正确口径）
+            ci = ConfigurationItem(ci_id=_new_ci_id(), ci_type=kind, name=name, asset_kind=kind_for_ci_type(kind) or "")
             new_cis.append(ci)
             new_links.append(CIObjectLink(ci=ci, source_type=kind, source_id=obj.pk))
             stats.created += 1
