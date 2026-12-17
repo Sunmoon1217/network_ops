@@ -193,7 +193,7 @@ def document_preview(request, pk):
 def document_download(request, pk):
     """源文件下载（docx/pdf 等原文件留档）。"""
     doc = get_object_or_404(Document, pk=pk)
-    response = HttpResponse(bytes(doc.source_file), content_type="application/octet-stream")
+    response = HttpResponse(bytes(doc.source_file), content_type="application/octet-stream")  # pyrefly: ignore[unnecessary-type-conversion]
     response["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(doc.name)}"
     return response
 

@@ -432,7 +432,7 @@ class PeriodicTaskCatalog(models.Model):
     def enabled(self) -> bool | None:
         """开关状态：beat 型反查 ``PeriodicTask.enabled``（DB 缺条目视为停用）；链内任务恒 ``None``。"""
         pt = self.periodic_task
-        return bool(pt.enabled) if pt else None
+        return pt.enabled if pt else None
 
     @property
     def schedule_display(self) -> str:

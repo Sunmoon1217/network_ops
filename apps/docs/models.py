@@ -105,6 +105,8 @@ class Document(models.Model):
     name = models.CharField("文件名", max_length=255)
     source_format = models.CharField("源格式", max_length=16)  # txt/md/docx/html/pdf/xlsx/csv
     target_format = models.CharField("产物格式", max_length=8)  # md/html/pdf（pdf 直传）
+    # 读取侧显式 bytes() 归一：PG 的 psycopg2 会把 BinaryField 读成 memoryview，
+    # pyrefly 对调用点的「冗余转换」告警是误报，用 # pyrefly: ignore 抑制
     source_file = models.BinaryField("源文件")
     pending_source_file = models.BinaryField("待转换源文件", blank=True, default=b"")
     pending_attachments = models.BinaryField("待转换图片附件（zip）", blank=True, default=b"")

@@ -34,7 +34,7 @@ def convert_document(doc_id: int, user_id: int | None, note: str = "") -> str:
         logger.info("文档 %s 不在转换中，跳过", doc_id)
         return "skipped"
 
-    source = bytes(doc.pending_source_file) or bytes(doc.source_file)
+    source = bytes(doc.pending_source_file) or bytes(doc.source_file)  # pyrefly: ignore[unnecessary-type-conversion]
     try:
         result = convert(doc.name, source, unpack_attachments(doc.pending_attachments))
     except ConvertError as e:

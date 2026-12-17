@@ -159,12 +159,12 @@ def _build_domain_groups(result: BuildResult) -> dict[str, _DomainGroup]:
                 continue
             group.ttls.append(pool.ttl)
             if pool.fallback_ip:
-                group.fallback_ips.append(str(pool.fallback_ip))
+                group.fallback_ips.append(pool.fallback_ip)
             for entry in pool.members or []:
                 server_name, vs_name = parse_member_entry(entry)
                 target = vservers.get((wideip.device_id, server_name, vs_name))
                 if target and target.ip_address:
-                    group.vips.append(_join_ip_port(str(target.ip_address), target.port))
+                    group.vips.append(_join_ip_port(target.ip_address, target.port))
     return groups
 
 
