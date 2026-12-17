@@ -48,7 +48,7 @@ def domain_evidence(fqdn: str) -> dict:
                 "lb_mode": pool.lb_mode if pool else "",
                 "alternate_mode": pool.alternate_mode if pool else "",
                 "fallback_mode": pool.fallback_mode if pool else "",
-                "fallback_ip": str(pool.fallback_ip) if pool and pool.fallback_ip else "",
+                "fallback_ip": pool.fallback_ip if pool and pool.fallback_ip else "",
                 "ttl": pool.ttl if pool else None,
                 "monitor": list(pool.monitor or []) if pool else [],
                 "members": [],
@@ -72,7 +72,7 @@ def domain_evidence(fqdn: str) -> dict:
                     gtm_server = target.server
                     member["target"] = {
                         "name": target.name,
-                        "ip_address": str(target.ip_address or ""),
+                        "ip_address": target.ip_address or "",
                         "port": target.port or "",
                         "monitor": target.monitor or "",
                         "enabled": target.enabled,

@@ -22,7 +22,7 @@ def push_name(doc: Document) -> str:
 def push_payload(doc: Document) -> tuple[str, bytes, str]:
     """推送内容：pdf 直传源文件，其余推转换产物。返回 (文件名, 字节, content_type)。"""
     if doc.target_format == "pdf":
-        return doc.name, bytes(doc.source_file), PUSH_CONTENT_TYPES["pdf"]
+        return doc.name, bytes(doc.source_file), PUSH_CONTENT_TYPES["pdf"]  # pyrefly: ignore[unnecessary-type-conversion]
     return push_name(doc), doc.converted.encode("utf-8"), PUSH_CONTENT_TYPES[doc.target_format]
 
 
