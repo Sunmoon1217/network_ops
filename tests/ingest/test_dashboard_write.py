@@ -10,6 +10,7 @@ from django.utils import timezone
 from core.models import Task
 from ingest import tasks as ingest_tasks
 from ingest.models import CollectionRun, DashboardMetric, ItsmCase
+from ingest.services import dashboard_writer
 from ingest.tasks import dashboard as dashboard_tasks
 
 
@@ -90,7 +91,7 @@ def test_write_dashboard_records_failed_run_when_upsert_breaks():
         "run": {"status": "success", "item_count": 1, "started_at": now, "finished_at": now, "error": ""},
     }
 
-    with patch.object(DashboardMetric.objects, "update_or_create", side_effect=RuntimeError("db down")), pytest.raises(RuntimeError, match="db down"):
+    with patch.object(dashboard_writer, "bulk_upsert", side_effect=RuntimeError("db down")), pytest.raises(RuntimeError, match="db down"):
         ingest_tasks.write_dashboard(payload)
 
     run = CollectionRun.objects.get()

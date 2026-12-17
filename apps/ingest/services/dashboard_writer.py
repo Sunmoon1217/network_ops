@@ -14,6 +14,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from ingest.models import CollectionRun, DashboardMetric, ItsmCase
+from ingest.services.bulk import bulk_upsert
 
 logger = getLogger(__name__)
 
@@ -29,38 +30,64 @@ def apply_dashboard_payload(payload: dict) -> int:
     """
     try:
         with transaction.atomic():
-            for row in payload["metrics"]:
-                DashboardMetric.objects.update_or_create(
-                    panel=row["panel"],
-                    group=row["group"],
-                    name=row["name"],
-                    defaults={
-                        "value": row.get("value"),
-                        "list_value": row.get("list_value") or [],
-                        "sampled_at": parse_datetime(row["sampled_at"]) if row.get("sampled_at") else None,
-                    },
-                )
+            now = timezone.now()
+            # 指标当前值 / 工单：按唯一键批量 upsert（语义同逐条 update_or_create）
+            bulk_upsert(
+                DashboardMetric,
+                [
+                    DashboardMetric(
+                        panel=row["panel"],
+                        group=row["group"],
+                        name=row["name"],
+                        value=row.get("value"),
+                        list_value=row.get("list_value") or [],
+                        sampled_at=parse_datetime(row["sampled_at"]) if row.get("sampled_at") else None,
+                        updated_at=now,
+                    )
+                    for row in payload["metrics"]
+                ],
+                key_fields=("panel", "group", "name"),
+                update_fields=("value", "list_value", "sampled_at", "updated_at"),
+            )
 
             cases = payload["cases"]
             if cases:
                 case_nos = [row["case_no"] for row in cases]
-                for row in cases:
-                    ItsmCase.objects.update_or_create(
-                        case_no=row["case_no"],
-                        defaults={
-                            "title": row["title"],
-                            "applicant": row.get("applicant") or "",
-                            "raw": row.get("raw") or {},
-                            "is_active": True,
-                        },
-                    )
-                    # 读模型物化成「一条工单一行」，前端 AutomationTicketWidget 直接按 name 取工单号
-                    DashboardMetric.objects.update_or_create(
-                        panel="itsmtask",
-                        group="case",
-                        name=row["case_no"],
-                        defaults={"value": None, "list_value": [row.get("raw") or {}], "sampled_at": parse_datetime(payload["batch_at"])},
-                    )
+                bulk_upsert(
+                    ItsmCase,
+                    [
+                        ItsmCase(
+                            case_no=row["case_no"],
+                            title=row["title"],
+                            applicant=row.get("applicant") or "",
+                            raw=row.get("raw") or {},
+                            is_active=True,
+                            last_seen_at=now,
+                            first_seen_at=now,
+                        )
+                        for row in cases
+                    ],
+                    key_fields=("case_no",),
+                    update_fields=("title", "applicant", "raw", "is_active", "last_seen_at"),
+                )
+                # 读模型物化成「一条工单一行」，前端 AutomationTicketWidget 直接按 name 取工单号
+                bulk_upsert(
+                    DashboardMetric,
+                    [
+                        DashboardMetric(
+                            panel="itsmtask",
+                            group="case",
+                            name=row["case_no"],
+                            value=None,
+                            list_value=[row.get("raw") or {}],
+                            sampled_at=parse_datetime(payload["batch_at"]),
+                            updated_at=now,
+                        )
+                        for row in cases
+                    ],
+                    key_fields=("panel", "group", "name"),
+                    update_fields=("value", "list_value", "sampled_at", "updated_at"),
+                )
                 # 全量快照：消失的工单保留历史但不再出现在大屏
                 ItsmCase.objects.exclude(case_no__in=case_nos).update(is_active=False)
                 DashboardMetric.objects.filter(panel="itsmtask", group="case").exclude(name__in=case_nos).delete()
