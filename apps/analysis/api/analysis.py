@@ -163,18 +163,17 @@ def internet_analysis_soft_export(request):
     """导出软资产全字段大表: GET /api/analysis/internet-analysis-soft/export/?search=&device=&inconsistent=
 
     过滤参数与列表接口一致；列序与前端展示列一致，负责人 / 终点类型 / 级联标记
-    在导出里落成文案。
+    在导出里落成文案。write_only 模式流式写出、queryset 逐块取——快照行数万级时
+    整表进内存会把进程打挂（与访问流载荷同源的 OOM 模式）。
     """
-    workbook = Workbook()
-    sheet = workbook.active
-    if sheet is None:
-        sheet = workbook.create_sheet()
-    sheet.title = "域名资产关联关系"
-    sheet.append(SOFT_EXPORT_HEADERS)
-    for row in soft_row_queryset(request.query_params):
-        sheet.append([extract(row.payload) for _, extract, _ in SOFT_EXPORT_COLUMNS])
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet(title="域名资产关联关系")
+    # write_only 模式下列宽必须在写行之前设置（stub 未标注 WriteOnlyWorksheet 的该属性）
     for column, width in enumerate(SOFT_EXPORT_COLUMN_WIDTHS, start=1):
         cast(Worksheet, sheet).column_dimensions[get_column_letter(column)].width = width
+    sheet.append(SOFT_EXPORT_HEADERS)
+    for row in soft_row_queryset(request.query_params).iterator():
+        sheet.append([extract(row.payload) for _, extract, _ in SOFT_EXPORT_COLUMNS])
 
     buffer = BytesIO()
     workbook.save(buffer)
