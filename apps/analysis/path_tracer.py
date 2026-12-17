@@ -45,41 +45,267 @@ class TraceResult:
     error: str = ""
 
 
-def _ip_in_addressbook(ip_str: str, ab: AddressBook, _visited: set[int] | None = None, _depth: int = 0) -> bool:
-    """判断IP是否在地址簿中"""
-    if _visited is None:
-        _visited = set()
-    if _depth > MAX_ADDRESSBOOK_RECURSION or ab.pk in _visited:
-        return False
-    _visited.add(ab.pk)
+@dataclass
+class _AbMatcher:
+    """地址簿预解析后的匹配结构（ipaddress 对象只建一次，整条追踪复用）"""
 
-    try:
-        ip = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
+    kind: str  # host / subnet / range / group
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    network: ipaddress.IPv4Network | ipaddress.IPv6Network | None = None
+    start: int = 0
+    end: int = 0
 
+
+def _preparse_addressbook(ab: AddressBook) -> _AbMatcher | None:
+    """把一条地址簿解析成匹配结构；字段缺失或格式非法时返回 None（该条永不命中）。"""
     if ab.address_type == "host" and ab.ip_address:
-        return ip == ipaddress.ip_address(ab.ip_address)
-    elif ab.address_type == "subnet" and ab.ip_address and ab.ip_netmask:
-        network = ipaddress.ip_network(f"{ab.ip_address}/{ab.ip_netmask}", strict=False)
-        return ip in network
-    elif ab.address_type == "range" and ab.ip_start and ab.ip_end:
-        return int(ipaddress.ip_address(ab.ip_start)) <= int(ip) <= int(ipaddress.ip_address(ab.ip_end))
-    elif ab.address_type == "addressbook":
-        return any(_ip_in_addressbook(ip_str, child, _visited, _depth + 1) for child in ab.children.all())
-    return False
+        try:
+            return _AbMatcher("host", address=ipaddress.ip_address(ab.ip_address))
+        except ValueError:
+            return None
+    if ab.address_type == "subnet" and ab.ip_address and ab.ip_netmask:
+        try:
+            return _AbMatcher("subnet", network=ipaddress.ip_network(f"{ab.ip_address}/{ab.ip_netmask}", strict=False))
+        except ValueError:
+            return None
+    if ab.address_type == "range" and ab.ip_start and ab.ip_end:
+        try:
+            return _AbMatcher("range", start=int(ipaddress.ip_address(ab.ip_start)), end=int(ipaddress.ip_address(ab.ip_end)))
+        except ValueError:
+            return None
+    if ab.address_type == "addressbook":
+        return _AbMatcher("group")
+    return None
 
 
-def _match_address_list(ip_str: str, address_book) -> bool:
-    """匹配地址列表"""
-    return any(_ip_in_addressbook(ip_str, ab) for ab in address_book.all())
+class TraceIndex:
+    """一次 ``trace_path`` 内复用的只读索引（请求级生命周期，用完即弃）。
+
+    子网 / 地址簿 / 追踪路由在入口预载一次并把网段字符串预解析成 ``ipaddress``
+    对象；策略 / NAT / VRF 路由表按设备 / VRF 懒加载。同一次追踪内不再逐跳
+    重复查库与重复解析。取代旧的模块级 ``_subnet_cache`` / ``_route_cache``：
+    worker 长驻进程下模块级缓存永不失效，配置更新后会读到陈旧数据。
+    """
+
+    def __init__(self) -> None:
+        self._subnets: list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, Subnet]] = []
+        for subnet in Subnet.objects.all():
+            try:
+                network = ipaddress.ip_network(subnet.network, strict=False)
+            except ValueError:
+                continue
+            self._subnets.append((network, subnet))
+        # 前缀长的排前面：首个命中即最长前缀（稳定排序保留库内同前缀的先后序）
+        self._subnets.sort(key=lambda pair: pair[0].prefixlen, reverse=True)
+
+        # 地址簿全量 + children 预取（两条查询）；children 序与 ab.children.all() 一致
+        self._addressbooks: list[AddressBook] = []
+        self._ab_children: dict[int, list[AddressBook]] = {}
+        self._ab_matchers: dict[int, _AbMatcher | None] = {}
+        for ab in AddressBook.objects.prefetch_related("children"):
+            self._addressbooks.append(ab)
+            self._ab_children[ab.pk] = list(ab.children.all())
+            self._ab_matchers[ab.pk] = _preparse_addressbook(ab)
+
+        # 按设备 / VRF / 名称懒加载的缓存
+        self._policies: dict[int, list[Policy]] = {}
+        self._nats: dict[int, list[NatRule]] = {}
+        self._routes_by_vrf: dict[int, list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, Route]]] = {}
+        self._vrfs: dict[tuple[int, str], Vrf | None] = {}
+        self._tracking_routes: list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, Route]] | None = None
+        self._device_by_ip: dict[str, Device | None] = {}
+        self._device_by_interface: dict[tuple[int, str], Device | None] = {}
+        self._translated_ip: dict[str, str | None] = {}
+        self._translated_port: dict[str, str | None] = {}
+
+    def find_subnet(self, ip_str: str) -> Subnet | None:
+        """IP 所属子网（最长前缀优先；IP 非法返回 None）"""
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return None
+        for network, subnet in self._subnets:
+            if ip in network:
+                return subnet
+        return None
+
+    def match_address_list(self, ip_str: str, address_books) -> bool:
+        """IP 是否命中任一地址簿（递归展开地址簿组）"""
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False
+        return any(self._ip_in_addressbook(ip, ab.pk, set(), 0) for ab in address_books)
+
+    def _ip_in_addressbook(self, ip: ipaddress.IPv4Address | ipaddress.IPv6Address, ab_pk: int, visited: set[int], depth: int) -> bool:
+        """按 pk 走内存里的地址簿树（children 已预取，不再逐层查库）"""
+        if depth > MAX_ADDRESSBOOK_RECURSION or ab_pk in visited:
+            return False
+        matcher = self._ab_matchers.get(ab_pk)
+        if matcher is None:
+            return False
+        visited.add(ab_pk)
+        if matcher.kind == "host":
+            return ip == matcher.address
+        if matcher.kind == "subnet" and matcher.network is not None:
+            return ip in matcher.network
+        if matcher.kind == "range":
+            return matcher.start <= int(ip) <= matcher.end
+        # group：任一子地址簿命中即命中
+        return any(self._ip_in_addressbook(ip, child.pk, visited, depth + 1) for child in self._ab_children.get(ab_pk, []))
+
+    def policies_for(self, device_id: int) -> list[Policy]:
+        """设备的启用策略（M2M 已预取；同一次追踪内复用）"""
+        if device_id not in self._policies:
+            self._policies[device_id] = list(
+                Policy.objects.filter(device_id=device_id, enabled=True).order_by("order").prefetch_related("source_addresses", "destination_addresses", "services")
+            )
+        return self._policies[device_id]
+
+    def nats_for(self, device_id: int) -> list[NatRule]:
+        """设备的启用 NAT 规则（FK select_related + M2M prefetch；同一次追踪内复用）"""
+        if device_id not in self._nats:
+            self._nats[device_id] = list(
+                NatRule.objects.filter(device_id=device_id, enabled=True)
+                .order_by("order")
+                .select_related("translated_source", "translated_destination", "translated_service")
+                .prefetch_related("source_addresses", "destination_addresses", "services")
+            )
+        return self._nats[device_id]
+
+    def match_policy(self, src_ip: str, dst_ip: str, port: str, device: Device) -> dict | None:
+        """匹配访问策略"""
+        for policy in self.policies_for(device.pk):
+            src_books = list(policy.source_addresses.all())
+            dst_books = list(policy.destination_addresses.all())
+            services = list(policy.services.all())
+            src_ok = not src_books or self.match_address_list(src_ip, src_books)
+            dst_ok = not dst_books or self.match_address_list(dst_ip, dst_books)
+            port_ok = not services or _match_service(port, services)
+            if src_ok and dst_ok and port_ok:
+                return {
+                    "id": policy.pk,
+                    "policy_id": policy.policy_id,
+                    "name": policy.name,
+                    "action": policy.action,
+                }
+        return None
+
+    def match_nat(self, src: str, dst: str, port: str, device: Device) -> dict | None:
+        """匹配 NAT 规则"""
+        for rule in self.nats_for(device.pk):
+            src_books = list(rule.source_addresses.all())
+            dst_books = list(rule.destination_addresses.all())
+            services = list(rule.services.all())
+            src_ok = not src_books or self.match_address_list(src, src_books)
+            dst_ok = not dst_books or self.match_address_list(dst, dst_books)
+            port_ok = not services or _match_service(port, services)
+            if src_ok and dst_ok and port_ok:
+                result = {"id": rule.pk, "name": rule.name, "nat_type": rule.nat_type}
+                if rule.translated_source:
+                    result["translated_source"] = rule.translated_source.name or ""
+                if rule.translated_destination:
+                    result["translated_destination"] = rule.translated_destination.name or ""
+                if rule.translated_service:
+                    result["translated_service"] = rule.translated_service.name
+                return result
+        return None
+
+    def vrf_for(self, device_id: int, name: str) -> Vrf | None:
+        """设备 + 名称查 VRF（同一次追踪内复用）"""
+        key = (device_id, name)
+        if key not in self._vrfs:
+            self._vrfs[key] = Vrf.objects.filter(device_id=device_id, name=name).first()
+        return self._vrfs[key]
+
+    def routes_for_vrf(self, vrf_id: int) -> list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, Route]]:
+        """VRF 路由表，destination 预解析并按前缀长度降序（首个命中即最长前缀）"""
+        if vrf_id not in self._routes_by_vrf:
+            entries: list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, Route]] = []
+            for route in Route.objects.filter(vrf_id=vrf_id, enabled=True):
+                try:
+                    entries.append((ipaddress.ip_network(route.destination, strict=False), route))
+                except ValueError:
+                    continue
+            entries.sort(key=lambda pair: pair[0].prefixlen, reverse=True)
+            self._routes_by_vrf[vrf_id] = entries
+        return self._routes_by_vrf[vrf_id]
+
+    def tracking_routes(self) -> list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, Route]]:
+        """全部启用且带目的网段的路由（VRF 路由链跟踪用；destination 预解析）"""
+        if self._tracking_routes is None:
+            entries: list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, Route]] = []
+            for route in Route.objects.filter(enabled=True, destination__isnull=False).select_related("vrf__device"):
+                try:
+                    entries.append((ipaddress.ip_network(route.destination, strict=False), route))
+                except ValueError:
+                    continue
+            self._tracking_routes = entries
+        return self._tracking_routes
+
+    def device_for_ip(self, ip_str: str) -> Device | None:
+        """接口 IP → 设备（同一次追踪内复用）"""
+        if ip_str not in self._device_by_ip:
+            self._device_by_ip[ip_str] = _load_device_for_ip(ip_str)
+        return self._device_by_ip[ip_str]
+
+    def device_by_interface(self, device: Device, interface_name: str) -> Device | None:
+        """本设备出接口的对端设备（同一次追踪内复用）"""
+        key = (device.pk, interface_name)
+        if key not in self._device_by_interface:
+            interface = Interface.objects.filter(device=device, interface=interface_name).first()
+            found = None
+            if interface and interface.ip_address:
+                found = self.device_for_ip(interface.ip_address)
+            self._device_by_interface[key] = found
+        return self._device_by_interface[key]
+
+    def resolve_translated_ip(self, name: str) -> str | None:
+        """NAT 转换后的地址簿名 → 首个可用地址（同一次追踪内复用）"""
+        if name in self._translated_ip:
+            return self._translated_ip[name]
+        # 同名按 pk 序取首条，与 AddressBook.objects.filter(name=name).order_by("pk").first() 一致
+        ab = min((item for item in self._addressbooks if item.name == name), key=lambda item: item.pk, default=None)
+        value: str | None = None
+        if ab:
+            if ab.ip_address:
+                value = ab.ip_address
+            elif ab.ip_start:
+                value = ab.ip_start
+            else:
+                # children 已预取；这里显式按 pk 取首个，不依赖 children 的默认排序
+                children = self._ab_children.get(ab.pk) or []
+                child = min(children, key=lambda item: item.pk, default=None) if children else None
+                if child and child.ip_address:
+                    value = child.ip_address
+        self._translated_ip[name] = value
+        return value
+
+    def resolve_translated_port(self, name: str) -> str | None:
+        """NAT 转换后的服务名 → 端口（跳过空 port 的 any 占位行；同一次追踪内复用）"""
+        if name in self._translated_port:
+            return self._translated_port[name]
+        svc = Service.objects.filter(name=name).exclude(port="").order_by("pk").first()
+        self._translated_port[name] = svc.port if svc else None
+        return self._translated_port[name]
+
+
+def _load_device_for_ip(ip_str: str) -> Device | None:
+    """接口 IP → 设备（无缓存版，缓存由 ``TraceIndex.device_for_ip`` 负责）"""
+    try:
+        ipaddress.ip_address(ip_str)
+    except ValueError:
+        return None
+    # 显式 pk 序：不依赖模型默认排序，保持「取最早创建记录」的原有语义
+    interface = Interface.objects.select_related("device").filter(ip_address=ip_str).order_by("pk").first()
+    return interface.device if interface else None
 
 
 def _match_service(port_str: str, services) -> bool:
     """匹配服务端口"""
     if not port_str:
         return False
-    for svc in services.all():
+    for svc in services:
         port_range = svc.port or svc.port2
         if svc.port and svc.port2:
             port_range = f"{svc.port}-{svc.port2}"
@@ -96,83 +322,32 @@ def _match_service(port_str: str, services) -> bool:
     return False
 
 
-def _subnet_cache() -> list:
-    """加载所有子网（同一请求内缓存）"""
-    if not hasattr(_subnet_cache, "_data"):
-        setattr(_subnet_cache, "_data", list(Subnet.objects.all()))
-        return getattr(_subnet_cache, "_data")
-    else:
-        return getattr(_subnet_cache, "_data")
-
-
-def _clear_subnet_cache():
-    """清除子网缓存（测试用）"""
-    if hasattr(_subnet_cache, "_data"):
-        delattr(_subnet_cache, "_data")
-
-
-def _find_subnet_for_ip(ip_str: str) -> Subnet | None:
-    """查找IP所属子网"""
-    try:
-        ip = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return None
-
-    best_match, best_prefix = None, -1
-    for subnet in _subnet_cache():
-        try:
-            network = ipaddress.ip_network(subnet.network, strict=False)
-            if ip in network and network.prefixlen > best_prefix:
-                best_match, best_prefix = subnet, network.prefixlen
-        except ValueError:
-            continue
-    return best_match
-
-
-def _find_gateway_device_for_ip(ip_str: str) -> Device | None:
-    """
-    通过IP查找网关设备
-
-    查找IP所在子网的gateway，再通过gateway地址找到对应设备。
-    """
+def _find_gateway_device_for_ip(index: TraceIndex, ip_str: str) -> Device | None:
+    """通过 IP 查找网关设备：IP 所在子网的 gateway 再反查设备"""
     try:
         ipaddress.ip_address(ip_str)
     except ValueError:
         return None
 
-    subnet = _find_subnet_for_ip(ip_str)
+    subnet = index.find_subnet(ip_str)
     if not subnet or not subnet.gateway:
         return None
 
-    return _find_device_for_ip(subnet.gateway)
+    return index.device_for_ip(subnet.gateway)
 
 
-def _find_device_for_ip(ip_str: str) -> Device | None:
-    """通过IP查找设备"""
-    try:
-        ipaddress.ip_address(ip_str)
-    except ValueError:
-        return None
-    # 显式 pk 序：不依赖模型默认排序，保持「取最早创建记录」的原有语义
-    interface = Interface.objects.select_related("device").filter(ip_address=ip_str).order_by("pk").first()
-    return interface.device if interface else None
+def _find_device_by_interface(index: TraceIndex, device: Device, interface_name: str) -> Device | None:
+    """通过接口名查找连接的设备（带同次追踪缓存）"""
+    return index.device_by_interface(device, interface_name)
 
 
-def _find_device_by_interface(device: Device, interface_name: str) -> Device | None:
-    """通过接口名查找连接的设备"""
-    interface = Interface.objects.filter(device=device, interface=interface_name).first()
-    if interface and interface.ip_address:
-        return _find_device_for_ip(interface.ip_address)
-    return None
-
-
-def _find_vrf_for_ip(ip_str: str) -> str:
+def _find_vrf_for_ip(index: TraceIndex, ip_str: str) -> str:
     """通过IP查找所属VRF（从 Subnet 表查；表里有 0.0.0.0/0 兜底，无需 Interface 回退）。
 
     优先级：device → 专线 tag → 0.0.0.0/0（internet）→ datacenter+securityzone
     （路由链跟踪）→ gateway → default。详见 handbook/analysis.md
     """
-    subnet = _find_subnet_for_ip(ip_str)
+    subnet = index.find_subnet(ip_str)
     if not subnet:
         return "default"
 
@@ -195,13 +370,13 @@ def _find_vrf_for_ip(ip_str: str) -> str:
 
     # 4. datacenter + securityzone → 查路由表跟踪
     if subnet.datacenter and subnet.security_zone:
-        return _find_vrf_from_routing_table(ip_str, subnet)
+        return _find_vrf_from_routing_table(index, ip_str, subnet)
 
     # 5. 有gateway → 网关设备VRF
     if subnet.gateway:
-        gw_device = _find_device_for_ip(subnet.gateway)
+        gw_device = index.device_for_ip(subnet.gateway)
         if gw_device:
-            vrf = Vrf.objects.filter(device=gw_device, name="default").first()
+            vrf = index.vrf_for(gw_device.pk, "default")
             if vrf:
                 return "default"
             vrf = Vrf.objects.filter(device=gw_device).order_by("pk").first()
@@ -210,7 +385,7 @@ def _find_vrf_for_ip(ip_str: str) -> str:
     return "default"
 
 
-def _find_vrf_from_routing_table(ip_str: str, subnet) -> str:
+def _find_vrf_from_routing_table(index: TraceIndex, ip_str: str, subnet) -> str:
     """通过设备路由表查找VRF（datacenter + securityzone 场景）。
 
     沿「包含该网段且前缀相同」的路由逐跳跟踪，**终点 = 没有该网段特定路由的设备**。
@@ -218,25 +393,18 @@ def _find_vrf_from_routing_table(ip_str: str, subnet) -> str:
     """
     visited: set[int] = set()  # 设备ID环路检测
 
-    # 查找所有匹配该网段的路由，按最长前缀排序
+    # 匹配「包含该网段且前缀相同」的路由；路由已预解析，这里只做内存比对
+    # （版本已显式比对，包含关系用区间比较表达，等价于 subnet_of 且免去 IPv4/IPv6 联合类型的类型告警）
     matching_routes = []
     subnet_network = ipaddress.ip_network(subnet.network, strict=False)
-    for route in Route.objects.filter(enabled=True, destination__isnull=False).select_related("vrf__device"):
-        try:
-            route_network = ipaddress.ip_network(route.destination, strict=False)
-            # 版本必须显式比对：subnet_of 在 IPv4/IPv6 混用时抛 TypeError，
-            # 早期靠 type: ignore 掩盖，实际会让追踪接口 500。
-            if route_network.version != subnet_network.version:
-                continue
-            if (
-                route_network.subnet_of(subnet_network)  # type: ignore[arg-type, reportArgumentType]
-                and subnet_network.prefixlen == route_network.prefixlen
-            ):
-                device_id = route.vrf.device.pk if route.vrf and route.vrf.device else None
-                if device_id:
-                    matching_routes.append((route, device_id, route_network.prefixlen))
-        except ValueError:
+    subnet_start, subnet_end = int(subnet_network.network_address), int(subnet_network.broadcast_address)
+    for route_network, route in index.tracking_routes():
+        if route_network.version != subnet_network.version:
             continue
+        if int(route_network.network_address) >= subnet_start and int(route_network.broadcast_address) <= subnet_end and subnet_network.prefixlen == route_network.prefixlen:
+            device_id = route.vrf.device.pk if route.vrf and route.vrf.device else None
+            if device_id:
+                matching_routes.append((route, device_id, route_network.prefixlen))
 
     if not matching_routes:
         return ""
@@ -262,7 +430,7 @@ def _find_vrf_from_routing_table(ip_str: str, subnet) -> str:
 
         # 下一跳是IP地址
         if route.nexthop and _is_ip_address(route.nexthop):
-            next_device = _find_device_for_ip(route.nexthop)
+            next_device = index.device_for_ip(route.nexthop)
             if not next_device:
                 break
             next_device_id = next_device.pk
@@ -271,7 +439,7 @@ def _find_vrf_from_routing_table(ip_str: str, subnet) -> str:
             device = route.vrf.device if route.vrf else None
             if not device:
                 break
-            next_device = _find_device_by_interface(device, route.interface)
+            next_device = _find_device_by_interface(index, device, route.interface)
             if not next_device:
                 break
             next_device_id = next_device.pk
@@ -294,8 +462,7 @@ def _find_vrf_from_routing_table(ip_str: str, subnet) -> str:
 
 
 def _find_vrf_from_dedicated_line(subnet) -> str:
-    """
-    专线合作方VRF查找
+    """专线合作方VRF查找。
 
     通过专线子网的tag确定合作方名称，作为独立VRF。
     tag中应包含合作方名称，如果没有，显示未知合作方。
@@ -307,101 +474,22 @@ def _find_vrf_from_dedicated_line(subnet) -> str:
     return "未知合作方"
 
 
-def _route_cache(vrf_id: int) -> list[Route]:
-    """按VRF缓存路由表"""
-    cache_key = f"_routes_{vrf_id}"
-    if not hasattr(_route_cache, cache_key):
-        setattr(_route_cache, cache_key, list(Route.objects.filter(vrf_id=vrf_id, enabled=True)))
-    return getattr(_route_cache, cache_key)
-
-
-def _clear_route_cache():
-    """清除路由缓存（测试用）"""
-    keys = [k for k in dir(_route_cache) if k.startswith("_routes_")]
-    for k in keys:
-        delattr(_route_cache, k)
-
-
-def _find_best_route(device: Device, dst_ip: str, vrf_name: str = "default") -> tuple[Route | None, str]:
-    """在VRF中查找最精确路由（使用缓存）"""
+def _find_best_route(index: TraceIndex, device: Device, dst_ip: str, vrf_name: str = "default") -> tuple[Route | None, str]:
+    """在 VRF 中查找最精确路由（路由表与 VRF 查询都走同次追踪缓存）"""
     try:
         dst = ipaddress.ip_address(dst_ip)
     except ValueError:
         return None, vrf_name
 
-    vrf = Vrf.objects.filter(device=device, name=vrf_name).first()
+    vrf = index.vrf_for(device.pk, vrf_name)
     if not vrf:
         return None, vrf_name
 
-    best_route, best_prefix = None, -1
-    for route in _route_cache(vrf.pk):
-        try:
-            network = ipaddress.ip_network(route.destination, strict=False)
-            if dst in network and network.prefixlen > best_prefix:
-                best_route, best_prefix = route, network.prefixlen
-        except ValueError:
-            continue
-    return best_route, vrf_name
-
-
-def _match_policy(src_ip: str, dst_ip: str, port: str, device: Device) -> dict | None:
-    """匹配访问策略"""
-    for policy in Policy.objects.filter(device=device, enabled=True).order_by("order"):
-        src_ok = not policy.source_addresses.exists() or _match_address_list(src_ip, policy.source_addresses)
-        dst_ok = not policy.destination_addresses.exists() or _match_address_list(dst_ip, policy.destination_addresses)
-        port_ok = not policy.services.exists() or _match_service(port, policy.services)
-        if src_ok and dst_ok and port_ok:
-            return {
-                "id": policy.pk,
-                "policy_id": policy.policy_id,
-                "name": policy.name,
-                "action": policy.action,
-            }
-    return None
-
-
-def _match_nat(src: str, dst: str, port: str, device: Device) -> dict | None:
-    """匹配NAT规则"""
-    for rule in NatRule.objects.filter(device=device, enabled=True).order_by("order"):
-        src_ok = not rule.source_addresses.exists() or _match_address_list(src, rule.source_addresses)
-        dst_ok = not rule.destination_addresses.exists() or _match_address_list(dst, rule.destination_addresses)
-        port_ok = not rule.services.exists() or _match_service(port, rule.services)
-        if rule and src_ok and dst_ok and port_ok:
-            result = {"id": rule.pk, "name": rule.name, "nat_type": rule.nat_type}
-            if rule.translated_source:
-                result["translated_source"] = rule.translated_source.name or ""
-            if rule.translated_destination:
-                result["translated_destination"] = rule.translated_destination.name or ""
-            if rule.translated_service:
-                result["translated_service"] = rule.translated_service.name
-            return result
-    return None
-
-
-def _resolve_translated_ip(name: str) -> str | None:
-    """解析NAT转换后的IP"""
-    ab = AddressBook.objects.filter(name=name).order_by("pk").first()
-    if not ab:
-        return None
-    if ab.ip_address:
-        return ab.ip_address
-    if ab.ip_start:
-        return ab.ip_start
-    if ab.children.exists():
-        child = ab.children.order_by("pk").first()
-        if child and child.ip_address:
-            return child.ip_address
-    return None
-
-
-def _resolve_translated_port(name: str) -> str | None:
-    """解析NAT转换后的端口。
-
-    同名允许多行端口定义（2026-09 拆行）：跳过空 port 的 any 占位行、按 pk 序取
-    首个真实定义——否则 first() 恰好命中占位时会把存在的端口答成 None。
-    """
-    svc = Service.objects.filter(name=name).exclude(port="").order_by("pk").first()
-    return svc.port if svc else None
+    # 路由已按前缀长度降序，首个包含目的地址的即最长前缀
+    for network, route in index.routes_for_vrf(vrf.pk):
+        if dst in network:
+            return route, vrf_name
+    return None, vrf_name
 
 
 def _find_lb_backend(dst_ip: str, dst_port: str) -> list[dict]:
@@ -428,7 +516,7 @@ def trace_path(src_ip: str, dst_ip: str, dst_port: str, max_hops: int = MAX_HOPS
     """路径追踪主函数：查源目设备与 VRF → 逐跳 LB / 策略 / NAT / 路由 → 返回 HopResult 列表。"""
     result = TraceResult(final_src=src_ip, final_dst=dst_ip, final_port=dst_port)
     max_hops = min(max_hops, MAX_HOPS)
-    _clear_route_cache()
+    index = TraceIndex()
     has_port = bool(dst_port)
 
     current_src, current_dst, current_port = src_ip, dst_ip, dst_port
@@ -436,8 +524,8 @@ def trace_path(src_ip: str, dst_ip: str, dst_port: str, max_hops: int = MAX_HOPS
     visited_vrfs: set[str] = set()
 
     # 查找源目设备
-    src_device = _find_gateway_device_for_ip(src_ip) or _find_device_for_ip(src_ip)
-    dst_device = _find_gateway_device_for_ip(dst_ip) or _find_device_for_ip(dst_ip)
+    src_device = _find_gateway_device_for_ip(index, src_ip) or index.device_for_ip(src_ip)
+    dst_device = _find_gateway_device_for_ip(index, dst_ip) or index.device_for_ip(dst_ip)
 
     if not src_device or not dst_device:
         result.error = "无法找到源或目的设备"
@@ -462,8 +550,8 @@ def trace_path(src_ip: str, dst_ip: str, dst_port: str, max_hops: int = MAX_HOPS
         return result
 
     # 查找源目VRF
-    src_vrf = _find_vrf_for_ip(src_ip)
-    dst_vrf = _find_vrf_for_ip(dst_ip)
+    src_vrf = _find_vrf_for_ip(index, src_ip)
+    dst_vrf = _find_vrf_for_ip(index, dst_ip)
 
     # 如果源目VRF相同，直接返回
     if src_vrf == dst_vrf:
@@ -507,7 +595,7 @@ def trace_path(src_ip: str, dst_ip: str, dst_port: str, max_hops: int = MAX_HOPS
             # ip_address 可空，直接赋值会把 None 混进 str
             device_addr = (conn_intf.ip_address or "") if conn_intf else ""
 
-        subnet = _find_subnet_for_ip(current_src if hop_count == 0 else device_addr)
+        subnet = index.find_subnet(current_src if hop_count == 0 else device_addr)
         zone = (subnet.security_zone.name if subnet and subnet.security_zone else "") or (src_device.security_zone.name if src_device.security_zone else "")
 
         hop = HopResult(
@@ -541,7 +629,7 @@ def trace_path(src_ip: str, dst_ip: str, dst_port: str, max_hops: int = MAX_HOPS
 
         # 3. 防火墙策略匹配（无端口时跳过）
         if has_port and src_device.device_type == "firewall":
-            policy = _match_policy(original_src, current_dst, current_port, src_device)
+            policy = index.match_policy(original_src, current_dst, current_port, src_device)
             if policy:
                 hop.matched_policy = policy
                 hop.action = policy["action"]
@@ -557,28 +645,28 @@ def trace_path(src_ip: str, dst_ip: str, dst_port: str, max_hops: int = MAX_HOPS
                     return result
 
         # 4. NAT匹配（无端口时跳过）
-        nat = _match_nat(current_src, current_dst, current_port, src_device) if has_port else None
+        nat = index.match_nat(current_src, current_dst, current_port, src_device) if has_port else None
         if nat:
             hop.matched_nat = nat
             if nat["nat_type"] == "snat" and "translated_source" in nat:
-                new_src = _resolve_translated_ip(nat["translated_source"])
+                new_src = index.resolve_translated_ip(nat["translated_source"])
                 if new_src:
                     hop.src_after = new_src
                     current_src = new_src
             elif nat["nat_type"] == "dnat":
                 if "translated_destination" in nat:
-                    new_dst = _resolve_translated_ip(nat["translated_destination"])
+                    new_dst = index.resolve_translated_ip(nat["translated_destination"])
                     if new_dst:
                         hop.dst_after = new_dst
                         current_dst = new_dst
                 if "translated_service" in nat:
-                    new_port = _resolve_translated_port(nat["translated_service"])
+                    new_port = index.resolve_translated_port(nat["translated_service"])
                     if new_port:
                         hop.port_after = new_port
                         current_port = new_port
 
         # 5. 查找路由
-        route, current_vrf = _find_best_route(src_device, current_dst, vrf_name)
+        route, current_vrf = _find_best_route(index, src_device, current_dst, vrf_name)
         if not route:
             result.hops.append(hop)
             result.final_src, result.final_dst, result.final_port = (
@@ -599,10 +687,10 @@ def trace_path(src_ip: str, dst_ip: str, dst_port: str, max_hops: int = MAX_HOPS
         # 6. 直连路由 → 尝试通过出接口查找下一跳设备
         next_device = None
         if route.nexthop and _is_ip_address(route.nexthop):
-            next_device = _find_device_for_ip(route.nexthop)
+            next_device = index.device_for_ip(route.nexthop)
             current_src = route.nexthop
         elif route.interface:
-            next_device = _find_device_by_interface(src_device, route.interface)
+            next_device = _find_device_by_interface(index, src_device, route.interface)
             if next_device:
                 conn_intf = Interface.objects.filter(device=src_device, interface=route.interface).first()
                 if conn_intf and conn_intf.ip_address:
@@ -618,11 +706,11 @@ def trace_path(src_ip: str, dst_ip: str, dst_port: str, max_hops: int = MAX_HOPS
             break
 
         # 7. 更新VRF（使用接收接口VRF，避免被覆盖）
-        recv_intf_vrf = Interface.objects.filter(device=next_device, ip_address=route.nexthop).first()
-        if recv_intf_vrf and recv_intf_vrf.vrf:
+        recv_intf = Interface.objects.select_related("vrf").filter(device=next_device, ip_address=route.nexthop).first()
+        if recv_intf and recv_intf.vrf:
             # 要的是 VRF 名字不是 Vrf 对象：vrf_name 后面用于 filter(name=...)、
             # 放 visited_vrfs 做环路判断、塞进 HopResult.vrf 返回，赋对象三者全坏。
-            vrf_name = recv_intf_vrf.vrf.name
+            vrf_name = recv_intf.vrf.name
         elif current_vrf != "default":
             vrf_name = current_vrf
 
