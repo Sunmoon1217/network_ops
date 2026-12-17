@@ -10,6 +10,10 @@ class CoreConfig(AppConfig):
         """登记平台自身的任务词汇：集成探活只记异常，失败记录也要有中文类型/阶段名。"""
         from django.conf import settings
 
+        from netops import lookups
+
+        lookups.register_collation_safe_lookups()
+
         from core.tasks import probe_integration_health
         from core.tasktypes import register_stage, register_task_type
 
