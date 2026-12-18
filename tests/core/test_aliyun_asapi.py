@@ -120,7 +120,7 @@ def spy(monkeypatch):
 
 
 def test_call_uses_do_request_entry(aliyun_prod, spy):
-    """SDK 入口必须是 do_request：do_action_with_exception 不置 ASCM 签名位，现场症状是全部动作 read timed out。"""
+    """SDK 入口钉在 do_request：现场只有它实测可用，别被 deprecated 提示劝退换回 do_action_with_exception。"""
     from core.integrations.aliyun import AliyunASAPI
 
     AliyunASAPI("prod").call(aliyunapi.slb.list)

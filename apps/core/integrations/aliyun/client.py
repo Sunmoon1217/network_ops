@@ -99,8 +99,8 @@ def _client_for(cfg: dict, account: str) -> ASClient:
             verify=False,
         )
         client.setSdkSource("network_ops")
-        # 不手动置 sign_with_asapi：ASCM 签名模式（JSON body + x-ascm-sign-version: 1.0）由
-        # call() 用的 do_request 自己置位，两处都设会让探活命令没法对比两种口径。
+        # 不动 sign_with_asapi：默认 0 就是标准 RPC 签名口径（call() 不显式设方法、走 GET）。
+        # 在这里手动置 1 会让探活命令的 --call 对比失去意义，也掩盖真实的出站口径。
         _clients[key] = client
     return client
 

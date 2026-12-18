@@ -174,19 +174,17 @@ def ready(self):
 
 几个容易踩的点：
 
-- **必须用 `do_request`**：`ASClient.sign_with_asapi` 默认 0，此时 POST 的 body 是 form 编码、
-  **不带** `x-ascm-sign-version` 头；ASAPI（ASCM）网关要的是 JSON body + 那个头，form 发过去
-  不报错、直接不响应，症状就是每个调用都等满 `read timed out`。只有 `do_request()` 会置这个
-  标志（`aliyunsdkasapi/client.py:575`），`do_action_with_exception()` 停在 0——**别因为它标了
-  deprecated 就换掉**（现场实测：走 `do_action_with_exception` 时全部动作超时）。代价是
-  `do_request` 只返回 body、**不抛传输异常**，超时与连接失败都只表现为空应答，所以
-  `AliyunASAPI.call` 把空应答当错误并带上超时上下文。（走 GET 时这个标志不起作用，两个入口
-  在传输层等价，代码仍用 `do_request` 保持 ASAPI 的既定口径。）
 - **method 不显式设**：`AsapiRequest` 继承 `RpcRequest`，默认方法就是 `GET`（`request.py` 里传
-  `mt.GET`），参数全进 query、按标准 RPC 签名，网关认这个。显式 `set_method("POST")` 会让
-  `_make_http_response` 改走 ASCM body 口径——body 里再塞一份 `Product` / `Version` / `Action` /
-  `Format` 并加 `x-ascm-sign-version`，现场实测网关不认。`ApiSpec.method` 因此只是**产品 SDK
-  口径的记录**（与 SDK Request 类对账用），不参与出站；现场要试 POST 用 `--method POST`。
+  `mt.GET`），业务参数与签名全在 query、按标准 RPC 签名——现场实测只有这个口径可用。显式
+  `set_method("POST")` 后两种形态网关都不认：`sign_with_asapi=0` 时 body 是 form 编码且**不带**
+  `x-ascm-sign-version`，`sign_with_asapi=1` 时 body 换成 JSON 并带上那个头（`_make_http_response`
+  的 POST 分支），两种都是不报错、不响应、直到 `read timed out`。`ApiSpec.method` 因此只是
+  **产品 SDK 口径的记录**（与 SDK Request 类对账用），不参与出站；现场要试 POST 用 `--method POST`。
+- **入口用 `do_request`**：现场走 `do_action_with_exception` 时全部动作超时，`do_request` 是唯一
+  实测可用的入口——**别因为它标了 deprecated 就换掉**，只认现场结论。它内部会置
+  `sign_with_asapi=1`（`aliyunsdkasapi/client.py:575`），但那个标志只在 POST 分支起作用，走 GET 时
+  两个入口在传输层等价。代价是 `do_request` 只返回 body、**不抛传输异常**，超时与连接失败都只
+  表现为空应答，所以 `AliyunASAPI.call` 把空应答当错误并带上超时上下文。
 - **HTTP 状态码不可信**：`aliyunsdkasapi` 的 `ASClient` 把服务端异常检测整段注释掉了
   （`client.py` 的 `_handle_single_request` 里 `_get_server_exception` 那行），网关回 4xx/5xx
   不抛异常、只把应答原样返回。所以 `AliyunASAPI.call` 自己判空应答与非 JSON 应答，
