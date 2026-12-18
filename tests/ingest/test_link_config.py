@@ -22,6 +22,8 @@ from ingest.collectors.link_config import (
 from ingest.models import LinkTarget as LinkTargetRecord
 
 SEED = Path(__file__).parent / "fixtures" / "links_seed.json"
+CSV_SEED = Path(__file__).parent / "fixtures" / "links_seed.csv"
+YAML_SEED = Path(__file__).parent / "fixtures" / "links_seed.yaml"
 
 
 def _valid() -> dict:
@@ -68,7 +70,7 @@ def test_enabled_targets_filters_disabled():
         (lambda data: data["targets"][0].update(label=""), "label"),
         (lambda data: data["targets"][0].update(host=""), "host"),
         (lambda data: data["targets"][0].update(ifname=""), "ifname"),
-        (lambda data: data["targets"][0].update(enabled="yes"), "enabled"),
+        (lambda data: data["targets"][0].update(enabled="maybe"), "enabled"),
         (lambda data: data.update(targets=[]), "非空"),
     ],
 )
@@ -165,3 +167,36 @@ def test_explicit_missing_file_raises(tmp_path):
     """显式 --file 指向不存在的文件：报 CommandError。"""
     with pytest.raises(CommandError, match="不存在"):
         call_command("migrate_links_to_db", "--file", tmp_path / "missing.json")
+
+
+def _as_tuples(config) -> set[tuple]:
+    return {(t.scope, t.subject, t.label, t.link_type, t.host, t.ifname, t.enabled) for t in config.targets}
+
+
+def test_csv_seed_matches_json_seed():
+    """CSV 表头即字段名，空 enabled 单元格走默认值 —— 解析结果与 JSON 种子等价。"""
+    assert _as_tuples(load_links_config(CSV_SEED)) == _as_tuples(load_links_config(SEED))
+
+
+def test_yaml_seed_supports_bare_list():
+    """YAML 顶层裸数组由 rows_key 包成 targets，开关写真正的 bool。"""
+    config = load_links_config(YAML_SEED)
+
+    assert {target.subject for target in config.targets} == {"zjbgp", "jxqcu", "coreyw", "intdmz"}
+    assert [target.enabled for target in config.targets if target.subject == "intdmz"] == [False]
+
+
+def test_explicit_format_overrides_suffix(tmp_path):
+    path = tmp_path / "links.export"
+    path.write_text(CSV_SEED.read_text(encoding="utf-8"), encoding="utf-8")
+
+    assert _as_tuples(load_links_config(path, file_format="csv")) == _as_tuples(load_links_config(SEED))
+
+
+@pytest.mark.django_db
+def test_migrate_command_accepts_csv_and_yaml():
+    call_command("migrate_links_to_db", "--file", str(CSV_SEED))
+    assert LinkTargetRecord.objects.count() == 10
+
+    call_command("migrate_links_to_db", "--file", str(YAML_SEED))
+    assert LinkTargetRecord.objects.count() == 4  # 全量同步语义不变：文件里没有的被删掉

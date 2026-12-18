@@ -1,6 +1,6 @@
 """链路带宽配置：数据库（``ingest`` 链路采集目标表）为唯一权威源，文件加载仅用于种子导入 / 测试。
 
-通用部分（路径解析 / JSON / pydantic 严格校验 / 统一异常）在 ``netops.config``；这里只保留
+通用部分（路径解析 / JSON·YAML·CSV / pydantic 严格校验 / 统一异常）在 ``netops.config``；这里只保留
 链路域的规则（link_type 合法、subject 唯一、非空）与展示投影。面板与 scope 分组由前端每张图
 自行声明，后端不存；投影 **不含 host / ifname**，所以免认证的大屏接口不会暴露现场拓扑。
 
@@ -16,7 +16,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from netops.config import ConfigError, StrictModel, load_json_config
+from netops.config import ConfigError, LooseBool, StrictModel, load_config_file
 
 DEFAULT_CONFIG_PATH = "conf/links.json"
 PLACEHOLDER_IFNAME = "ifname"
@@ -58,7 +58,7 @@ class LinkTargetModel(StrictModel):
     link_type: str
     host: str
     ifname: str
-    enabled: bool = True
+    enabled: LooseBool = True
 
 
 class LinkConfigModel(StrictModel):
@@ -106,11 +106,11 @@ def config_path() -> Path:
     return path if path.is_absolute() else settings.BASE_DIR / path
 
 
-def load_links_config(path: Path | None = None) -> LinkConfig:
-    """加载链路配置：默认读数据库；显式传 ``path`` 时读文件（种子导入 / 测试）。"""
+def load_links_config(path: Path | None = None, *, file_format: str | None = None) -> LinkConfig:
+    """加载链路配置：默认读数据库；显式传 ``path`` 时读文件（种子导入 / 测试，JSON/YAML/CSV）。"""
     if path is not None:
         try:
-            model = load_json_config(path, LinkConfigModel)
+            model = load_config_file(path, LinkConfigModel, rows_key="targets", file_format=file_format)
         except ConfigError as exc:
             raise LinkConfigError(str(exc)) from exc
         return _build_config(model, source=str(path))
