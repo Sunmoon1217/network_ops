@@ -225,16 +225,17 @@ changed = any(getattr(asset, name) != value for name, value in values.items())
 ### 目标形态
 
 ```python
-# configs/services/soft_asset_builder.py —— 纯计算，零写操作
-@dataclass
+# configs/services/softasset/build.py —— 纯计算，零写操作、零外部 import
+@dataclass(frozen=True)
 class SoftAssetDraft:
-    kind: str      # "domain" | "lb_service"（字符串，不是 CIType 常量）
-    key: str       # 归一键：FQDN 或 VIP#port
-    name: str
+    kind: str       # "domain" | "lb_service"（字符串，不是 CIType 常量）
+    key: str        # CI 名：fqdn#rtype#scope 或 VIP#port
+    identity: dict  # 复合归并查找键（domain 是 fqdn/rtype/scope；lb 为空走单键）
     values: dict
 
-def build_domain_drafts() -> list[SoftAssetDraft]: ...
-def build_lb_drafts() -> list[SoftAssetDraft]: ...
+def build_domain_drafts(external_device_ids: set[int] | None = None) -> BuildResult: ...
+def build_lb_drafts() -> BuildResult: ...
+# 外网设备集合的查询在 scope.py（import assets 的唯一例外点），由 sync.py 注入
 ```
 
 ```python

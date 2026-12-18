@@ -17,7 +17,8 @@ from django.utils import timezone
 from analysis.models import InternetSoftRow
 from assets.models import DomainAsset
 from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
-from configs.services.softasset.build import domain_asset_key, domain_scope_for_device, external_gtm_device_ids, normalize_fqdn
+from configs.services.softasset.build import domain_asset_key, domain_scope_for_device, normalize_fqdn
+from configs.services.softasset.scope import external_gtm_device_ids
 
 # 级联展开层数上限，防止 LTM 之间互相指向造成死循环
 MAX_NESTED_DEPTH = 3

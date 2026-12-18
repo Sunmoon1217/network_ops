@@ -1,8 +1,8 @@
-"""软资产「算」这一半：配置行 → 候选资产值（纯计算，零写操作）。
+"""软资产「算」这一半：配置行 → 候选资产值（纯计算，零写操作、零外部 import）。
 
 ``GtmWideip`` → 域名资产，``LtmVirtualServer``（本地）与 ``AliyunLbListener``（云）→
 负载均衡服务资产；配置行只读。落库在 ``assets.services.softasset``；``kind`` 用字符串
-以免 import assets（设备分组表除外，内外网判定需要）。
+以免 import assets，域名内外网判定的设备集合由调用方注入（见 ``scope.py``）。
 """
 
 from __future__ import annotations
@@ -10,10 +10,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from django.conf import settings
 from django.db.models import Count
 
-from assets.models import DeviceGroupMember
 from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbServerGroup, GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPoolMember, LtmVirtualServer
 
 #: 地址与端口的分隔符（IPv6 也用 ``#``，与前端 ``types/lb.ts`` 同约定）
@@ -55,14 +53,6 @@ def normalize_fqdn(name: str) -> str:
 def domain_asset_key(fqdn: str, rtype: str, scope: str) -> str:
     """域名资产归一键（兼 CI 名）：``fqdn#rtype#scope``。"""
     return f"{fqdn}#{rtype}#{scope}"
-
-
-def external_gtm_device_ids() -> set[int]:
-    """外网 GTM 设备 id 集合：设备分组 ``settings.EXTERNAL_GTM_GROUP``（默认「外网GTM」）的成员。
-
-    名单内 = 外网，其余 = 内网；分组未建时为空集（全部按内网）。
-    """
-    return set(DeviceGroupMember.objects.filter(group__name=settings.EXTERNAL_GTM_GROUP).values_list("device_id", flat=True))
 
 
 def domain_scope_for_device(device_id: int, external_ids: set[int]) -> str:
@@ -160,7 +150,8 @@ def vserver_index(device_ids: set[int]) -> dict[tuple[int, str, str], GtmVServer
     return index
 
 
-def _build_domain_groups(result: BuildResult) -> dict[tuple[str, str, str], _DomainGroup]:
+def _build_domain_groups(result: BuildResult, external_device_ids: set[int]) -> dict[tuple[str, str, str], _DomainGroup]:
+    """WideIP 按 ``(fqdn, rtype, scope)`` 跨设备聚合；外网设备集合由调用方注入。"""
     wideips = list(GtmWideip.objects.select_related("device").order_by("device__hostname", "name", "rtype", "pk"))
     device_ids = {wideip.device_id for wideip in wideips}
     pool_names = {name for wideip in wideips for name in wideip.pool_names}
@@ -168,7 +159,6 @@ def _build_domain_groups(result: BuildResult) -> dict[tuple[str, str, str], _Dom
     if pool_names:
         pools = {(pool.device_id, pool.name): pool for pool in GtmPool.objects.filter(device_id__in=device_ids, name__in=pool_names)}
     vservers = vserver_index(device_ids)
-    external_ids = external_gtm_device_ids()
 
     groups: dict[tuple[str, str, str], _DomainGroup] = {}
     for wideip in wideips:
@@ -176,7 +166,7 @@ def _build_domain_groups(result: BuildResult) -> dict[tuple[str, str, str], _Dom
         if not fqdn:
             result.skipped += 1
             continue
-        scope = domain_scope_for_device(wideip.device_id, external_ids)
+        scope = domain_scope_for_device(wideip.device_id, external_device_ids)
         group = groups.setdefault((fqdn, wideip.rtype, scope), _DomainGroup(fqdn=fqdn, rtype=wideip.rtype, scope=scope))
         group.lb_modes.append(wideip.lb_mode)
         if wideip.device.hostname not in group.devices:
@@ -222,10 +212,15 @@ def _domain_draft(group: _DomainGroup) -> SoftAssetDraft:
     )
 
 
-def build_domain_drafts() -> BuildResult:
-    """``GtmWideip`` → 域名资产候选值：按 ``(fqdn, rtype, 内外网)`` 跨设备归并。"""
+def build_domain_drafts(external_device_ids: set[int] | None = None) -> BuildResult:
+    """``GtmWideip`` → 域名资产候选值：按 ``(fqdn, rtype, 内外网)`` 跨设备归并。
+
+    ``external_device_ids`` 是外网 GTM 设备集合（``scope.external_gtm_device_ids`` 的
+    结果，调用方注入以免本模块 import assets）；缺省按全部内网。
+    """
     result = BuildResult()
-    result.drafts = [_domain_draft(group) for group in _build_domain_groups(result).values()]
+    groups = _build_domain_groups(result, external_device_ids or set())
+    result.drafts = [_domain_draft(group) for group in groups.values()]
     return result
 
 

@@ -20,12 +20,12 @@ from configs.models import (
 from configs.services.softasset.build import (
     DOMAIN_SCOPE_INTERNAL,
     domain_scope_for_device,
-    external_gtm_device_ids,
     lb_asset_key,
     normalize_fqdn,
     parse_member_entry,
     vserver_index,
 )
+from configs.services.softasset.scope import external_gtm_device_ids
 
 
 def domain_evidence(fqdn: str, rtype: str = "", scope: str = "") -> dict:
