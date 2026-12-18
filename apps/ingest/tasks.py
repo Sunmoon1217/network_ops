@@ -863,24 +863,59 @@ def run_inspection_prune_stage(self, stage_id):
     return summary
 
 
-# 阿里云 SLB 同步：采集（collectors.aliyun.slb）→ 落库（configs.services.cloud_lb）→ 软资产刷新
+# 阿里云 SLB 同步：清单层（分页全量，三个任务）+ 详情层（按实例扇出，chord 收尾刷软资产）。
+# 旧实现是一条串行链（每实例逐监听查属性 / 健康 / 规则），50 个实例就是上千次外部调用；
+# 拆开后清单层一次翻页拿全量、详情层按实例并行，单个任务的耗时与驻留内存都被压小。
+# 拓扑与取舍见 handbook/integrations.md「阿里云通道」。
+
+
+def _listeners_of(load_balancer_id: str) -> list[dict]:
+    """读某实例已落库的监听清单，作为详情采集的输入（详情接口只能按监听逐个查）。"""
+    from configs.models import AliyunLbListener
+
+    return list(AliyunLbListener.objects.filter(load_balancer__load_balancer_id=load_balancer_id).values("port", "protocol", "status", "backend_port", "description"))
+
+
+def _record_slb_failure(stage: str, exc: Exception, **params) -> None:
+    """按心跳口径补一条失败记录：成功不建 Task，失败才落表；记录本身再失败只记日志。"""
+    from core.tasks import record_failed_task
+
+    try:
+        record_failed_task(
+            settings.ALIYUN_SLB_TASK_TYPE,
+            stage,
+            str(exc),
+            params=params,
+            target_label=f"阿里云SLB {params.get('account') or '默认账号'}",
+        )
+    except Exception:
+        logger.exception("阿里云 SLB 失败记录写入失败: stage=%s", stage)
 
 
 def run_aliyun_slb_sync(account=None, prune=False, dry_run=False) -> dict:
-    """阿里云 SLB 同步实现：celery 任务与 ``manage.py sync_aliyun_slb`` 共用。
+    """本进程跑完整同步（``manage.py --sync`` / ``--dry-run`` 用）：清单层 + 逐实例详情，串行。
 
-    ``account`` 为空取第一个凭据齐全的账号；``dry_run`` 只采集与试算（事务回滚，
-    挂在提交后的软资产刷新不会触发）。返回统计 dict。
+    ``account`` 为空取第一个凭据齐全的账号；``dry_run`` 只采集与试算（事务回滚，挂在提交后的
+    软资产刷新不会触发，也不会投递任何子任务）。返回统计 dict。
     """
     from django.db import transaction
 
     from configs.refresh import request_soft_asset_sync
-    from configs.services.cloud_lb import apply_aliyun_slb
-    from ingest.collectors.aliyun.slb import collect_slb
+    from configs.services.cloud_lb import apply_aliyun_lb_inventory, apply_aliyun_profiles, apply_aliyun_slb_detail
+    from ingest.collectors.aliyun.slb import collect_acls, collect_instance_detail, collect_listeners, collect_load_balancers, collect_server_certificates
 
-    instances = collect_slb(account)
+    instances = collect_load_balancers(account)
+    listeners = collect_listeners(account)
     with transaction.atomic():
-        stats = apply_aliyun_slb(instances, prune=prune)
+        stats = apply_aliyun_lb_inventory(instances, listeners, prune=prune)
+        for instance in instances:
+            load_balancer_id = str(instance.get("load_balancer_id") or "")
+            if not load_balancer_id:
+                continue
+            detail = collect_instance_detail(account, load_balancer_id, _listeners_of(load_balancer_id))
+            apply_aliyun_slb_detail(load_balancer_id, detail)
+        apply_aliyun_profiles([*collect_acls(account), *collect_server_certificates(account)])
+
         if dry_run:
             transaction.set_rollback(True)
         else:
@@ -891,31 +926,138 @@ def run_aliyun_slb_sync(account=None, prune=False, dry_run=False) -> dict:
     return {"instances": len(instances), "created": stats.created, "updated": stats.updated, "deleted": stats.deleted}
 
 
-@shared_task(name=settings.ALIYUN_SLB_SYNC_TASK)
-def sync_aliyun_slb(account=None, prune=False):
-    """beat 周期 / manage.py 投递的阿里云 SLB 同步；失败补一条失败 Task 后上抛。
+@shared_task(name=settings.ALIYUN_SLB_ACLS_TASK)
+def sync_aliyun_slb_acls(account=None):
+    """清单层：账号级访问控制列表 → ``AliyunProfile``（不挂实例）。"""
+    from configs.services.cloud_lb import apply_aliyun_profiles
+    from ingest.collectors.aliyun.slb import collect_acls
 
-    心跳口径：成功不建 core.Task，结果只在日志与返回值里；异常才落失败记录，
-    让任务页看到最近一次故障。
-    """
     try:
-        result = run_aliyun_slb_sync(account=account, prune=prune)
+        profiles = collect_acls(account)
     except Exception as exc:
-        logger.exception("阿里云 SLB 同步失败: account=%s", account)
-
-        from core.tasks import record_failed_task
-
-        try:
-            record_failed_task(
-                settings.ALIYUN_SLB_SYNC_TASK_TYPE,
-                settings.ALIYUN_SLB_SYNC_TASK_TYPE,
-                str(exc),
-                params={"account": account or "", "prune": prune},
-                target_label=f"阿里云SLB {account or '默认账号'}",
-            )
-        except Exception:
-            logger.exception("阿里云 SLB 同步失败任务记录失败")
+        logger.exception("阿里云 SLB 访问控制列表采集失败: account=%s", account)
+        _record_slb_failure("aliyun_slb_acls", exc, account=account or "")
         raise
 
-    logger.info("阿里云 SLB 同步完成: %s", result)
-    return result
+    stats = apply_aliyun_profiles(profiles)
+    logger.info("阿里云 SLB 访问控制列表同步完成: %s", stats.as_dict())
+    return stats.as_dict()
+
+
+@shared_task(name=settings.ALIYUN_SLB_CERTIFICATES_TASK)
+def sync_aliyun_slb_certificates(account=None):
+    """清单层：账号级服务器证书 → ``AliyunProfile``（不挂实例）。"""
+    from configs.services.cloud_lb import apply_aliyun_profiles
+    from ingest.collectors.aliyun.slb import collect_server_certificates
+
+    try:
+        profiles = collect_server_certificates(account)
+    except Exception as exc:
+        logger.exception("阿里云 SLB 服务器证书采集失败: account=%s", account)
+        _record_slb_failure("aliyun_slb_certificates", exc, account=account or "")
+        raise
+
+    stats = apply_aliyun_profiles(profiles)
+    logger.info("阿里云 SLB 服务器证书同步完成: %s", stats.as_dict())
+    return stats.as_dict()
+
+
+@shared_task(name=settings.ALIYUN_SLB_INVENTORY_TASK)
+def sync_aliyun_slb_inventory(account=None, prune=False):
+    """清单层：实例 + 监听落库，再按实例扇出详情任务（chord，收尾统一刷软资产）。
+
+    扇出用**本轮采集到的实例 ID**而不是全表：同一张表可能装着别的账号 / 地域的实例，
+    按全表扇出会把别人的实例再采一遍。``prune`` 只在这里生效——只有本任务看到的是本账号的
+    完整实例集合，详情任务看到的是子集，按「没出现」删会误删。
+    """
+    from celery import chord
+
+    from configs.services.cloud_lb import apply_aliyun_lb_inventory
+    from ingest.collectors.aliyun.slb import collect_listeners, collect_load_balancers
+
+    try:
+        instances = collect_load_balancers(account)
+        listeners = collect_listeners(account)
+    except Exception as exc:
+        logger.exception("阿里云 SLB 清单采集失败: account=%s", account)
+        _record_slb_failure("aliyun_slb_inventory", exc, account=account or "", prune=prune)
+        raise
+
+    stats = apply_aliyun_lb_inventory(instances, listeners, prune=prune)
+    load_balancer_ids = [str(instance["load_balancer_id"]) for instance in instances if instance.get("load_balancer_id")]
+    logger.info("阿里云 SLB 清单落库完成: %s，扇出 %s 个实例详情", stats.as_dict(), len(load_balancer_ids))
+
+    header = [sync_aliyun_slb_detail.s(account, load_balancer_id) for load_balancer_id in load_balancer_ids]  # pyrefly: ignore
+    if header:
+        chord(header).apply_async(finalize_aliyun_slb.s())  # pyrefly: ignore
+    else:
+        # 一个实例都没有：清单本身就是完整结果，直接收尾刷软资产
+        finalize_aliyun_slb.delay([])  # pyrefly: ignore
+    return {**stats.as_dict(), "dispatched": len(load_balancer_ids)}
+
+
+@shared_task(name=settings.ALIYUN_SLB_DETAIL_TASK)
+def sync_aliyun_slb_detail(account=None, load_balancer_id=""):
+    """详情层：单实例的监听属性 / 服务器组 / 后端健康 / 转发规则（监听清单从库里读）。
+
+    **不抛异常**：本任务是 chord 的子任务，抛出去会让收尾回调整体不执行——一个实例的接口
+    不可用不该让整批的软资产刷新停摆。失败只记日志 + 失败记录，返回 ``ok=False`` 交给收尾统计。
+    """
+    from configs.services.cloud_lb import apply_aliyun_slb_detail
+    from ingest.collectors.aliyun.slb import collect_instance_detail
+
+    try:
+        detail = collect_instance_detail(account, load_balancer_id, _listeners_of(load_balancer_id))
+        apply_aliyun_slb_detail(load_balancer_id, detail)
+    except Exception as exc:
+        logger.exception("阿里云 SLB 实例详情同步失败: %s", load_balancer_id)
+        _record_slb_failure("aliyun_slb_detail", exc, account=account or "", load_balancer_id=load_balancer_id)
+        return {"load_balancer_id": load_balancer_id, "ok": False, "error": str(exc)[:200]}
+
+    return {
+        "load_balancer_id": load_balancer_id,
+        "ok": True,
+        "listeners": len(detail["listeners"]),
+        "server_groups": len(detail["server_groups"]),
+        "rules": len(detail["rules"]),
+    }
+
+
+@shared_task(name=settings.ALIYUN_SLB_FINALIZE_TASK)
+def finalize_aliyun_slb(results=None):
+    """chord 收尾：详情全部回来后刷一次软资产。
+
+    详情任务各自不刷（``sync_soft_assets`` 是全量归并，逐实例刷 N 次纯属浪费）。全部实例都失败
+    才补一条失败记录——部分失败已经在各自任务里记过，这里再记只会淹没任务页。
+    """
+    from configs.refresh import request_soft_asset_sync
+
+    rows = [row for row in results or [] if isinstance(row, dict)]
+    failed = [row for row in rows if not row.get("ok")]
+    request_soft_asset_sync("sync_aliyun_slb")
+
+    summary = {"total": len(rows), "failed": len(failed)}
+    if rows and len(failed) == len(rows):
+        _record_slb_failure("aliyun_slb_detail", RuntimeError(f"全部 {len(rows)} 个实例详情同步失败，首个错误：{failed[0].get('error', '')}"), account="")
+    logger.info("阿里云 SLB 同步收尾完成: %s", summary)
+    return summary
+
+
+@shared_task(name=settings.ALIYUN_SLB_SYNC_TASK)
+def sync_aliyun_slb(account=None, prune=False):
+    """beat 周期 / ``manage.py`` 投递的编排入口：只投清单层三个任务，自己不碰外部接口。
+
+    投完就返回，不占 worker 等子任务；``prune`` 只转给清单任务（只有它看到本账号的完整实例集合）。
+    心跳口径不变：成功不建 core.Task，投递本身出错才补失败记录。
+    """
+    try:
+        sync_aliyun_slb_acls.delay(account)  # pyrefly: ignore
+        sync_aliyun_slb_certificates.delay(account)  # pyrefly: ignore
+        async_result = sync_aliyun_slb_inventory.delay(account, prune)  # pyrefly: ignore
+    except Exception as exc:
+        logger.exception("阿里云 SLB 同步投递失败: account=%s", account)
+        _record_slb_failure("aliyun_slb_sync", exc, account=account or "", prune=prune)
+        raise
+
+    logger.info("阿里云 SLB 同步已投递清单层任务: inventory=%s account=%s", async_result.id, account or "默认账号")
+    return {"inventory_task": async_result.id}
