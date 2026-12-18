@@ -1,5 +1,7 @@
 """阿里云 VPC 路由表采集：只调 API、归一成可 JSON 序列化的 dict，不碰数据库。
 
+调用的 API 只引用 core 的名称表（``aliyunapi.vpc.*``），本模块不 import 产品 SDK；
+出站通道与名称表见 handbook/integrations.md「阿里云通道」。
 落库在 ``assets.services.cloud_vpc.apply_aliyun_route_tables``（写入权归 assets）。
 路由条目内嵌在路由表下、不单独立表，理由见 handbook/assets.md「云资源缓存」。
 """
@@ -8,9 +10,7 @@ from __future__ import annotations
 
 from logging import getLogger
 
-from aliyunsdkvpc.request.v20160428 import DescribeRouteTablesRequest as RouteTablesRequest
-
-from core.integrations.aliyun.products import vpc_call
+from core.integrations.aliyun import aliyunapi, vpc_call
 
 logger = getLogger(__name__)
 
@@ -23,7 +23,7 @@ def _pages(account: str) -> list[dict]:
     items: list[dict] = []
     page = 1
     while True:
-        payload = vpc_call(account, RouteTablesRequest, PageNumber=page, PageSize=PAGE_SIZE)
+        payload = vpc_call(account, aliyunapi.vpc.route_tables, PageNumber=page, PageSize=PAGE_SIZE)
         batch = (payload.get("RouteTables") or {}).get("RouteTable") or []
         items.extend(batch)
         if len(batch) < PAGE_SIZE:

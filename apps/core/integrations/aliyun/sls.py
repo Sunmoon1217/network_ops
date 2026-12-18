@@ -1,8 +1,8 @@
 """SLS 日志查询（日志服务 SDK）。
 
-与 ``products.py`` 的产品 API 直连不同，日志查询走 ``aliyun-log-python-sdk`` 的
-``LogClient``：endpoint 是日志服务区域域名（``<region>.log.aliyuncs.com``），
-Project 作为调用参数传入。凭据仍取 ``core.IntegrationConfig`` 里对应账号的 AK/SK。
+日志查询不走 ASAPI 网关，走 ``aliyun-log-python-sdk`` 的 ``LogClient``：endpoint 是日志服务
+区域域名（``<region>.log.aliyuncs.com``），Project 作为调用参数传入。凭据仍取
+``core.IntegrationConfig`` 里对应账号的 AK/SK。
 """
 
 from typing import Any

@@ -138,15 +138,15 @@ def test_aliyun_config_builds_accounts_and_shared_items(aliyun_rows):
 
 
 def test_aliyun_refuses_when_disabled(db):
-    from core.integrations.aliyun.client import get_client
+    from core.integrations.aliyun.client import AliyunASAPI
 
     with pytest.raises(ImproperlyConfigured, match="阿里云未配置"):
-        get_client("prod")
+        AliyunASAPI("prod")
 
 
 def test_aliyun_refuses_incomplete_account(aliyun_rows):
     """全局 enabled 只表示「至少一套可用」，具体账号缺钥匙仍要单独拒掉。"""
-    from core.integrations.aliyun.client import get_client
+    from core.integrations.aliyun.client import AliyunASAPI
 
     cred = aliyun_rows.credentials.get()
     cred.access_key_id = ""
@@ -154,7 +154,18 @@ def test_aliyun_refuses_incomplete_account(aliyun_rows):
     cred.save(update_fields=["access_key_id", "access_key_secret"])
 
     with pytest.raises(ImproperlyConfigured, match="test 账号"):
-        get_client("test")
+        AliyunASAPI("test")
+
+
+def test_aliyun_refuses_without_asapi_endpoint(db):
+    """只有 AK/SK 没有网关地址：出站无处可去，装配时就拒（不要让请求带着 None endpoint 跑）。"""
+    from core.integrations.aliyun.client import AliyunASAPI
+
+    row = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou")
+    add_credential(row, access_key_id="ak", access_key_secret="sk")
+
+    with pytest.raises(ImproperlyConfigured, match="ASAPI 网关地址"):
+        AliyunASAPI("prod")
 
 
 def test_autotask_refuses_without_config_row(db):

@@ -28,7 +28,7 @@ apps/core/integrations/
 ├── __init__.py          对外出口：acquire / acquire_sync / release_all / register_provider
 ├── provider.py          Provider 协议（system / instance / acquire / release / describe）
 ├── registry.py          注册表（纯 dict，不 import models、不 import 业务域）
-├── aliyun/              阿里云通道：client.py + products.py + response.py（无状态，不注册 provider）
+├── aliyun/              阿里云通道：client.py（名称表 + ASAPI 通道）+ products.py + sls.py + response.py（无状态，不注册 provider）
 └── providers/
     └── zabbix/          具体系统：client.py（单例）+ schemas.py（DTO）+ provider.py
 ```
@@ -154,23 +154,42 @@ def ready(self):
 ## 阿里云通道（`core/integrations/aliyun/`）
 
 **无状态，不注册 provider**（2026-11-25 自 `apps/cloud` 迁入）：调用方直接
-`from core.integrations.aliyun import AliyunASAPI, ecs_call`，不经 `acquire()`。
+`from core.integrations.aliyun import aliyunapi, slb_call`，不经 `acquire()`。
 
-一朵云、两个资源集（生产 / 测试），两套账号，**共用 region**；各产品 endpoint 不同，
-分别由环境变量传入（清单见 [`settings.md`](settings.md)），凭据链路同为
-`*_FILE > 环境变量 > 空`。
+一朵云、两个资源集（生产 / 测试），两套账号，**共用 region**；region 与 ASAPI 网关地址来自
+后台「外部连接配置」的 `system=aliyun` 行（见上文「连接配置」）。
 
 | 模块 | 职责 |
 |------|------|
-| `client.py` | `get_client`（`AcsClient` 封装）+ `aliyunapi` 动作表（各产品 `list` / `info` 的 version 与 action 名）+ `AliyunASAPI`（走 ASAPI 网关，`timeout=30`、`verify=False`，异常统一转 `RuntimeError`） |
-| `products.py` | 各产品调用封装：`ecs_call` / `vpc_call` / `slb_call` / `sls_call`，统一走 `_call`（注入 `RegionId`、按 `set_<Param>` 设参数、空响应直接报错） |
-| `sls.py` | SLS 日志查询：`query_logs` 走 `aliyun-log-python-sdk` 的 `LogClient`（endpoint 为 `<region>.log.aliyuncs.com`），凭据与账号取自 `core.IntegrationConfig` |
-| `response.py` | ASAPI 响应解包（`asapiSuccess` 信封），`LoadBalancesResponse` 是 SLB 列表的范本 |
+| `client.py` | `ApiSpec`（一个 API 的 `product` / `version` / `action` / `method`）+ `aliyunapi` 名称表（各产品在用动作的集中清单）+ `AliyunASAPI`（ASAPI 网关调用，`timeout` 取配置、`verify=False`，异常统一转 `RuntimeError`） |
+| `products.py` | 各产品调用封装：`ecs_call` / `vpc_call` / `slb_call(account, aliyunapi.<产品>.<动作>, **params)`，只校验名称表项与封装产品是否相符，其余交给 `AliyunASAPI` |
+| `sls.py` | SLS 日志查询（**唯一不走 ASAPI 的路径**）：`query_logs` 走 `aliyun-log-python-sdk` 的 `LogClient`（endpoint 为 `<region>.log.aliyuncs.com`），凭据与账号取自 `core.IntegrationConfig` |
+| `response.py` | `unwrap_asapi_payload`：ASAPI 信封解包（见下） |
 
-**现场只有 ASAPI 网关、没有产品 openapi 直连**，所以 `get_client` / `products._call` 这条
-直连产品 endpoint 的路径在现场不可用；出站请求一律走
-`AliyunASAPI.call(product, version, action, params)`。响应不是产品 SDK 的 DTO——
-`asapiSuccess` 为假时要读 `message` 报错，别按产品响应结构解析。
+**现场只有 ASAPI 网关、没有产品 openapi 直连**，所以通道里**没有**产品 endpoint 的
+`AcsClient`（原先的 `get_client` / 按 SDK 请求类直连的 `_call` 已删）。产品 SDK
+（`aliyun-python-sdk-{ecs,slb,vpc}`）只剩一个用途——**API 名称的来源**：`aliyunapi` 名称表逐项
+与 SDK 的 Request 类对账（`tests/core/test_aliyun_asapi.py`），不参与任何请求。新增动作只需在
+`aliyunapi` 加一行 `ApiSpec`，采集器不 import 产品 SDK。
+
+三个容易踩的点：
+
+- **method**：网关按产品 SDK 的口径收 `POST`，`ApiSpec.method` 默认即 `POST`（早期
+  `AliyunASAPI.call` 默认 `GET`，与在用的 SDK 请求类不一致）。
+- **HTTP 状态码不可信**：`aliyunsdkasapi` 的 `ASClient` 把服务端异常检测整段注释掉了
+  （`client.py` 的 `_handle_single_request` 里 `_get_server_exception` 那行），网关回 4xx/5xx
+  不抛异常、只把应答原样返回。所以 `AliyunASAPI.call` 自己判空应答与非 JSON 应答，
+  不能指望 `do_action_with_exception` 兜住传输以外的失败。
+- **信封**：业务失败也回 HTTP 200，错误信息在 `asapiSuccess=false` + `code` / `message` 里。
+  `unwrap_asapi_payload` 对此**抛错**而不是返回空 dict——否则采集会把「调用失败」读成「云上
+  没资源」，`sync_aliyun_slb --prune` 会据此误删资产表。信封字段缺失时放行（不同网关版本
+  信封不一致，不能因为少个字段就拒掉正常应答）。
+- **参数**：网关侧没有产品 SDK 的 RepeatList 展平，参数值必须是标量或已按阿里云口径展平的键
+  （`Tag.1.Key`）；`RegionId` 未显式传时由通道按配置注入。
+
+`ASClient` 按 `(账号, AK, region, timeout)` 缓存在模块级（`client._clients`）：一次 SLB 同步要
+发几十次请求，不能每次重建；后台换 AK 自然换 key。`endpoints.Asapi` 缺失时在装配阶段就抛
+`ImproperlyConfigured`，不会带着空网关地址把请求发出去。
 
 云资源缓存表（`AliyunVPC` / `AliyunVSwitch` / `AliyunLoadBalancer`）在 assets，见
 [`assets.md`](assets.md)「云资源缓存」：通道与数据分属两个域。

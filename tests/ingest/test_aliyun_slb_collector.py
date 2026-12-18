@@ -1,6 +1,7 @@
 """阿里云 SLB 采集器的归一形状：分页 / 监听属性 / 普通组 / 主备组 / 单接口降级。
 
-用假的 slb_call 驱动，不触网（真实调用需要云凭据，只在部署环境跑）。
+用假的 slb_call 驱动，不触网（真实调用需要云凭据，只在部署环境跑）。假响应按名称表的
+API 动作名（``ApiSpec.action``）分发。
 """
 
 import pytest
@@ -28,20 +29,20 @@ BALANCER = {
 
 
 def _fake_call(overrides: dict | None = None):
-    """按请求类名分发的假 API；overrides 可替换单个响应。"""
+    """按 API 动作名分发的假响应；overrides 可替换单个动作的响应。"""
     overrides = overrides or {}
 
-    def call(account, request_cls, **params):
-        # aliyunsdkslb 的 request 包导出的常是「模块」而非类，取末段比对
-        name = request_cls.__name__.rsplit(".", 1)[-1]
+    def call(account, spec, **params):
+        assert spec.product == "Slb", f"名称表错配：{spec.product}/{spec.action}"
+        name = spec.action
         if name in overrides:
             value = overrides[name]
             if isinstance(value, Exception):
                 raise value
             return value
-        if name == "DescribeLoadBalancersRequest":
+        if name == "DescribeLoadBalancers":
             return {"LoadBalancers": {"LoadBalancer": [BALANCER]}}
-        if name == "DescribeLoadBalancerListenersRequest":
+        if name == "DescribeLoadBalancerListeners":
             return {
                 "Listeners": {
                     "Listener": [
@@ -50,7 +51,7 @@ def _fake_call(overrides: dict | None = None):
                     ]
                 }
             }
-        if name == "DescribeLoadBalancerHTTPSListenerAttributeRequest":
+        if name == "DescribeLoadBalancerHTTPSListenerAttribute":
             return {
                 "Status": "running",
                 "BackendServerPort": 8080,
@@ -60,11 +61,11 @@ def _fake_call(overrides: dict | None = None):
                 "ServerCertificateId": "cert-1",
                 "VServerGroupId": "rsp-1",
             }
-        if name == "DescribeLoadBalancerTCPListenerAttributeRequest":
+        if name == "DescribeLoadBalancerTCPListenerAttribute":
             return {"Status": "running", "Scheduler": "wrr", "HealthCheck": "off", "VServerGroupId": "rsp-1"}
-        if name == "DescribeVServerGroupsRequest":
+        if name == "DescribeVServerGroups":
             return {"VServerGroups": {"VServerGroup": [{"ServerGroupId": "rsp-1", "VServerGroupName": "web-group"}]}}
-        if name == "DescribeVServerGroupAttributeRequest":
+        if name == "DescribeVServerGroupAttribute":
             return {
                 "BackendServers": {
                     "BackendServer": [
@@ -72,7 +73,7 @@ def _fake_call(overrides: dict | None = None):
                     ]
                 }
             }
-        if name == "DescribeMasterSlaveServerGroupsRequest":
+        if name == "DescribeMasterSlaveServerGroups":
             return {
                 "MasterSlaveServerGroups": {
                     "MasterSlaveServerGroup": [
@@ -89,7 +90,7 @@ def _fake_call(overrides: dict | None = None):
                     ]
                 }
             }
-        raise AssertionError(f"未预期的请求类: {name}")
+        raise AssertionError(f"未预期的 API 动作: {name}")
 
     return call
 
@@ -132,7 +133,7 @@ def test_listener_attribute_failure_does_not_break_instance(monkeypatch, db):
     monkeypatch.setattr(
         collector,
         "slb_call",
-        _fake_call({"DescribeLoadBalancerHTTPSListenerAttributeRequest": RuntimeError("denied")}),
+        _fake_call({"DescribeLoadBalancerHTTPSListenerAttribute": RuntimeError("denied")}),
     )
 
     instances = collector.collect_slb()
@@ -145,7 +146,7 @@ def test_listener_attribute_failure_does_not_break_instance(monkeypatch, db):
 
 def test_server_group_failure_does_not_break_instance(monkeypatch, db):
     _enable_aliyun()
-    monkeypatch.setattr(collector, "slb_call", _fake_call({"DescribeVServerGroupsRequest": RuntimeError("denied")}))
+    monkeypatch.setattr(collector, "slb_call", _fake_call({"DescribeVServerGroups": RuntimeError("denied")}))
 
     instances = collector.collect_slb()
 

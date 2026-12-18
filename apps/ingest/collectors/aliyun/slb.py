@@ -1,5 +1,7 @@
 """阿里云 SLB 采集：只调 API、归一成可 JSON 序列化的 dict，不碰数据库。
 
+调用的 API 只引用 core 的名称表（``aliyunapi.slb.*``），本模块不 import 产品 SDK；
+出站通道与名称表见 handbook/integrations.md「阿里云通道」。
 落库在 ``configs.services.cloud_lb.apply_aliyun_slb``（写入权归 configs）。
 调用的接口与归一形状（listeners / server_groups 的字段来源）见 handbook/assets.md「云平台 SLB」。
 """
@@ -8,50 +10,19 @@ from __future__ import annotations
 
 from logging import getLogger
 
-from aliyunsdkslb.request.v20140515 import (
-    DescribeAccessControlListsRequest as AclListRequest,
-)
-from aliyunsdkslb.request.v20140515 import (
-    DescribeLoadBalancerHTTPListenerAttributeRequest as HTTPListenerRequest,
-)
-from aliyunsdkslb.request.v20140515 import (
-    DescribeLoadBalancerHTTPSListenerAttributeRequest as HTTPSListenerRequest,
-)
-from aliyunsdkslb.request.v20140515 import (
-    DescribeLoadBalancerListenersRequest as ListenersRequest,
-)
-from aliyunsdkslb.request.v20140515 import DescribeLoadBalancersRequest as BalancersRequest
-from aliyunsdkslb.request.v20140515 import (
-    DescribeLoadBalancerTCPListenerAttributeRequest as TCPListenerRequest,
-)
-from aliyunsdkslb.request.v20140515 import (
-    DescribeLoadBalancerUDPListenerAttributeRequest as UDPListenerRequest,
-)
-from aliyunsdkslb.request.v20140515 import (
-    DescribeMasterSlaveServerGroupsRequest as MasterSlaveGroupsRequest,
-)
-from aliyunsdkslb.request.v20140515 import (
-    DescribeServerCertificatesRequest as ServerCertificatesRequest,
-)
-from aliyunsdkslb.request.v20140515 import (
-    DescribeVServerGroupAttributeRequest as ServerGroupAttributeRequest,
-)
-from aliyunsdkslb.request.v20140515 import DescribeVServerGroupsRequest as ServerGroupsRequest
-from aliyunsdkslb.request.v20140515 import ListTLSCipherPoliciesRequest as TLSCipherPoliciesRequest
-
-from core.integrations.aliyun.products import slb_call
+from core.integrations.aliyun import ApiSpec, aliyunapi, slb_call
 
 logger = getLogger(__name__)
 
 #: 每页条数（DescribeLoadBalancers 走 PageNumber / PageSize 分页）
 PAGE_SIZE = 100
 
-#: 协议 → 属性查询请求类；四层与七层的健康检查字段不通用
-_LISTENER_REQUESTS = {
-    "tcp": TCPListenerRequest,
-    "udp": UDPListenerRequest,
-    "http": HTTPListenerRequest,
-    "https": HTTPSListenerRequest,
+#: 协议 → 属性查询 API；四层与七层的健康检查字段不通用
+_LISTENER_APIS: dict[str, ApiSpec] = {
+    "tcp": aliyunapi.slb.tcp_listener,
+    "udp": aliyunapi.slb.udp_listener,
+    "http": aliyunapi.slb.http_listener,
+    "https": aliyunapi.slb.https_listener,
 }
 
 #: 每个协议参与归一的健康检查字段
@@ -64,7 +35,7 @@ def _pages(account: str) -> list[dict]:
     items: list[dict] = []
     page = 1
     while True:
-        payload = slb_call(account, BalancersRequest, PageNumber=page, PageSize=PAGE_SIZE)
+        payload = slb_call(account, aliyunapi.slb.list, PageNumber=page, PageSize=PAGE_SIZE)
         batch = (payload.get("LoadBalancers") or {}).get("LoadBalancer") or []
         items.extend(batch)
         if len(batch) < PAGE_SIZE:
@@ -80,11 +51,11 @@ def _health_check(attribute: dict, protocol: str) -> dict:
 
 def _listener_attribute(account: str, load_balancer_id: str, protocol: str, port: str) -> dict:
     """单个监听的属性；未知协议或单次失败返回空 dict（不拖垮整个实例）。"""
-    request_cls = _LISTENER_REQUESTS.get(protocol.lower())
-    if request_cls is None:
+    api = _LISTENER_APIS.get(protocol.lower())
+    if api is None:
         return {}
     try:
-        return slb_call(account, request_cls, LoadBalancerId=load_balancer_id, ListenerPort=int(port))
+        return slb_call(account, api, LoadBalancerId=load_balancer_id, ListenerPort=int(port))
     except Exception as exc:
         logger.warning("SLB 监听属性采集失败 %s %s:%s - %s", load_balancer_id, protocol, port, exc)
         return {}
@@ -92,7 +63,7 @@ def _listener_attribute(account: str, load_balancer_id: str, protocol: str, port
 
 def _collect_listeners(account: str, load_balancer_id: str) -> list[dict]:
     """实例的全部监听：状态 / 调度 / 健康检查 / 证书 / 关联服务器组都来自属性接口。"""
-    payload = slb_call(account, ListenersRequest, LoadBalancerId=load_balancer_id, MaxResults=500)
+    payload = slb_call(account, aliyunapi.slb.listeners, LoadBalancerId=load_balancer_id, MaxResults=500)
     entries = (payload.get("Listeners") or {}).get("Listener") or []
 
     listeners = []
@@ -144,7 +115,7 @@ def _collect_profiles(account: str) -> list[dict]:
     profiles: list[dict] = []
 
     try:
-        payload = slb_call(account, TLSCipherPoliciesRequest, MaxItems=100)
+        payload = slb_call(account, aliyunapi.slb.tls_cipher_policies, MaxItems=100)
         for policy in (payload.get("TLSCipherPolicies") or {}).get("TLSCipherPolicy") or []:
             policy_id = str(policy.get("TLSCipherPolicyId") or "")
             if not policy_id:
@@ -166,7 +137,7 @@ def _collect_profiles(account: str) -> list[dict]:
         logger.warning("SLB TLS 加密策略采集失败 - %s", exc)
 
     try:
-        payload = slb_call(account, AclListRequest, PageSize=100)
+        payload = slb_call(account, aliyunapi.slb.acls, PageSize=100)
         for acl in (payload.get("Acls") or {}).get("Acl") or []:
             acl_id = str(acl.get("AclId") or "")
             if not acl_id:
@@ -187,7 +158,7 @@ def _collect_profiles(account: str) -> list[dict]:
         logger.warning("SLB 访问控制列表采集失败 - %s", exc)
 
     try:
-        payload = slb_call(account, ServerCertificatesRequest, PageSize=100)
+        payload = slb_call(account, aliyunapi.slb.server_certificates, PageSize=100)
         for cert in (payload.get("ServerCertificates") or {}).get("ServerCertificate") or []:
             cert_id = str(cert.get("ServerCertificateId") or "")
             if not cert_id:
@@ -231,7 +202,7 @@ def _server_group_backends(account: str, group: dict) -> list[dict]:
     if not group_id:
         return []
     try:
-        payload = slb_call(account, ServerGroupAttributeRequest, VServerGroupId=group_id)
+        payload = slb_call(account, aliyunapi.slb.vserver_group_attribute, VServerGroupId=group_id)
     except Exception as exc:
         logger.warning("SLB 服务器组后端采集失败 %s - %s", group_id, exc)
         return []
@@ -252,7 +223,7 @@ def _collect_server_groups(account: str, load_balancer_id: str) -> list[dict]:
     """实例的服务器组：普通组（VServerGroup）与主备组（MasterSlave）是两个接口，合并返回。"""
     groups: list[dict] = []
 
-    payload = slb_call(account, ServerGroupsRequest, LoadBalancerId=load_balancer_id)
+    payload = slb_call(account, aliyunapi.slb.vserver_groups, LoadBalancerId=load_balancer_id)
     for group in (payload.get("VServerGroups") or {}).get("VServerGroup") or []:
         server_group_id = str(group.get("ServerGroupId") or "")
         if not server_group_id:
@@ -266,7 +237,7 @@ def _collect_server_groups(account: str, load_balancer_id: str) -> list[dict]:
             }
         )
 
-    payload = slb_call(account, MasterSlaveGroupsRequest, LoadBalancerId=load_balancer_id)
+    payload = slb_call(account, aliyunapi.slb.master_slave_server_groups, LoadBalancerId=load_balancer_id)
     for group in (payload.get("MasterSlaveServerGroups") or {}).get("MasterSlaveServerGroup") or []:
         server_group_id = str(group.get("MasterSlaveServerGroupId") or "")
         if not server_group_id:
