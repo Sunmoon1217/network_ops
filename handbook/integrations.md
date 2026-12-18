@@ -214,6 +214,32 @@ def ready(self):
 云资源缓存表（`AliyunVPC` / `AliyunVSwitch` / `AliyunLoadBalancer`）在 assets，见
 [`assets.md`](assets.md)「云资源缓存」：通道与数据分属两个域。
 
+### SLB 同步的任务拓扑（`ingest.tasks`）
+
+同步是外部调用密集、纯 I/O 等待的活。旧实现一条任务串行跑完「清单 + 每实例逐监听查属性 / 健康 /
+规则」，50 个实例就是上千次往返、单任务几十分钟，驻留内存还是一份全量账号数据。现在按**调用口径**
+拆开——账号级能一次翻页拿全量的一律一次拿完，只能按实例 / 按监听查的才扇出：
+
+| 任务 | 名字 | 口径 |
+|------|------|------|
+| `sync_aliyun_slb` | `ingest.sync_aliyun_slb` | beat / 命令投递的编排入口：只投下面三个清单层任务，自己不碰外部接口、不等子任务 |
+| `sync_aliyun_slb_acls` / `sync_aliyun_slb_certificates` | `ingest.sync_aliyun_slb_{acls,certificates}` | 账号级一次翻页 → `apply_aliyun_profiles`（不挂实例） |
+| `sync_aliyun_slb_inventory` | `ingest.sync_aliyun_slb_inventory` | 实例 + 监听清单落库，再按**本轮采集到的实例 ID** 用 `chord` 扇出详情任务 |
+| `sync_aliyun_slb_detail` | `ingest.sync_aliyun_slb_detail` | 单实例的监听属性 / 服务器组 / 后端健康 / 转发规则；监听清单从库里读 |
+| `finalize_aliyun_slb` | `ingest.finalize_aliyun_slb` | `chord` 收尾：刷一次软资产 |
+
+- **为什么能用 `chord`**：result backend 是 Redis，收尾回调有落点。改成各自独立任务各自刷，会把
+  `sync_soft_assets` 的全量归并跑 N 次。
+- **详情任务不抛异常**：`chord` 的子任务抛出去收尾就不执行了，一个实例的接口不可用不该让整批的
+  软资产刷新停摆；失败只记日志 + 失败记录并返回 `ok=False`，收尾只在**全部**失败时补一条汇总记录。
+- **`prune` 只在清单任务生效**：只有它看得到本账号的完整实例集合，详情任务看到的是子集，按
+  「没出现」删会误删。扇出同理用本轮清单的 ID，不用全表——同一张表可能装着别的账号 / 地域的实例。
+- 本进程串行版本 `run_aliyun_slb_sync` 保留给 `manage.py sync_aliyun_slb --sync` / `--dry-run`：
+  试算靠事务回滚，既不刷软资产也不投递任何子任务。
+- 监听清单走账号级 `DescribeLoadBalancerListeners` 的 `MaxResults` / `NextToken` 翻页，**不带
+  `LoadBalancerId`**：旧实现逐实例查监听，是串行等待的主要来源之一。
+
+
 ## 与「被管设备连接」的边界
 
 `assets.AssetAccess` 存的是**网络设备**的接入信息（SSH / SNMP / IPMI 等，地址、账号、

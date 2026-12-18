@@ -395,10 +395,15 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
   落 `AliyunLbBackendServer.health_status`。后者是运行态，每轮同步覆盖；同一后端挂在多个监听下
   时取最差（`abnormal` > `unavailable` > `normal`），**空串是「没探到」不是「不健康」**。
 - **同步链路**：`ingest/collectors/aliyun/slb.py` 只调 API 出 dict →
-  `configs/services/cloud_lb.apply_aliyun_slb` 落库（写入权归 configs）→ 触发软资产刷新。
-  命令 `python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]`。
-  `--prune` 默认关闭：同一张表可能装着多账号 / 多地域资源，按「没出现」删会跨账号误删；
-  空批（全部采集失败）也不会清空。
+  `configs/services/cloud_lb` 的三个分步入口落库（写入权归 configs）：`apply_aliyun_lb_inventory`
+  （实例 + 监听身份）、`apply_aliyun_slb_detail`（协议参数 / 服务器组 / 规则）、
+  `apply_aliyun_profiles`（账号级 ACL 与证书，FK 留空）；老的全量形状 `apply_aliyun_slb` 是前两者的
+  组合，留给本进程一次跑完的调用方。任务拓扑（清单层 + 按实例 `chord` 扇出 + 收尾刷软资产）见
+  [`integrations.md`](integrations.md)「SLB 同步的任务拓扑」。
+  命令 `python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]`：默认投递 Celery 编排任务，
+  `--sync` / `--dry-run` 走本进程串行。
+  `--prune` 默认关闭且**只在清单任务里生效**：同一张表可能装着多账号 / 多地域资源，按「没出现」删会
+  跨账号误删；空批（全部采集失败）也不会清空。
 - **软资产汇流**：监听按所属实例的服务地址折算成 `VIP#port`，与本地 F5 / A10 的
   `LtmVirtualServer` 在同一套归并里合并；`LoadBalancerService.cloud_instances` 记云实例 ID，
   `devices` 只记本地设备主机名（两个字段分开，避免把云实例当设备展示）。
