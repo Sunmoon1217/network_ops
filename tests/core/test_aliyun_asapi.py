@@ -136,7 +136,8 @@ def test_call_routes_through_asapi_gateway(aliyun_prod, spy):
     request = spy.requests[0]
     assert (request.product, request.version, request.action) == ("Slb", "2014-05-15", "DescribeLoadBalancers")
     assert request.gateway == "asapi.example.com"
-    assert request.method == "POST"
+    # 不显式设方法：AsapiRequest 默认 GET，显式 POST 会让 SDK 改走网关不认的 ASCM body 口径
+    assert request.method is None
     assert request.query == {"PageNumber": 1, "PageSize": 100, "RegionId": "cn-hangzhou"}
     assert payload["LoadBalancers"]["LoadBalancer"][0]["LoadBalancerId"] == "lb-1"
 

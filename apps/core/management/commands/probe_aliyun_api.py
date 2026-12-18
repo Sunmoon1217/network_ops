@@ -39,7 +39,7 @@ class Command(BaseCommand):
         parser.add_argument("--list", action="store_true", help="列出名称表全部动作后退出")
         parser.add_argument("--api", action="append", help="名称表项，形如 slb.list（可重复）")
         parser.add_argument("--group", help="探某产品的全部动作：ecs / vpc / slb")
-        parser.add_argument("--method", choices=("GET", "POST"), help="覆盖名称表的请求方法")
+        parser.add_argument("--method", choices=("GET", "POST"), help="显式覆盖请求方法；不给就用 SDK 默认 GET（名称表的 method 只是记录）")
         parser.add_argument("--param", action="append", default=[], help="业务参数 K=V（可重复，RegionId 缺省自动注入）")
         parser.add_argument("--call", choices=("do_request", "do_action"), default="do_request", help="SDK 入口：do_request=ASCM 口径（生产用），do_action=旧口径（网关不认）")
         parser.add_argument("--timeout", type=int, help="覆盖配置的超时秒数（排障建议 8）")
@@ -76,7 +76,7 @@ class Command(BaseCommand):
         passed = 0
         for key in targets:
             spec = specs[key]
-            ok, elapsed, detail = self._probe(client, endpoint, spec, options["method"] or spec.method, params, options)
+            ok, elapsed, detail = self._probe(client, endpoint, spec, params, options)
             passed += ok
             self.stdout.write(f"{'✓' if ok else '✗'} {key:26} {spec.action:<46} {elapsed:>6}ms  {detail}")
 
@@ -108,10 +108,11 @@ class Command(BaseCommand):
             params[key.strip()] = value.strip()
         return params
 
-    def _probe(self, client: ASClient, endpoint: str, spec: ApiSpec, method: str, params: dict, options) -> tuple[bool, int, str]:
+    def _probe(self, client: ASClient, endpoint: str, spec: ApiSpec, params: dict, options) -> tuple[bool, int, str]:
         """发一次请求，结果压成 ``(是否通过, 耗时毫秒, 一行摘要)``；任何异常都不外抛。"""
         request = AsapiRequest(product=spec.product, version=spec.version, action_name=spec.action, asapi_gateway=endpoint)
-        request.set_method(method)
+        if options["method"]:
+            request.set_method(options["method"])  # 不给就保持 SDK 默认 GET
         for name, value in params.items():
             request.add_query_param(name, value)
         send = client.do_request if options["call"] == "do_request" else client.do_action_with_exception

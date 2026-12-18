@@ -180,9 +180,13 @@ def ready(self):
   标志（`aliyunsdkasapi/client.py:575`），`do_action_with_exception()` 停在 0——**别因为它标了
   deprecated 就换掉**（现场实测：走 `do_action_with_exception` 时全部动作超时）。代价是
   `do_request` 只返回 body、**不抛传输异常**，超时与连接失败都只表现为空应答，所以
-  `AliyunASAPI.call` 把空应答当错误并带上超时上下文。
-- **method**：网关按产品 SDK 的口径收 `POST`，`ApiSpec.method` 默认即 `POST`（早期
-  `AliyunASAPI.call` 默认 `GET`，与在用的 SDK 请求类不一致）。
+  `AliyunASAPI.call` 把空应答当错误并带上超时上下文。（走 GET 时这个标志不起作用，两个入口
+  在传输层等价，代码仍用 `do_request` 保持 ASAPI 的既定口径。）
+- **method 不显式设**：`AsapiRequest` 继承 `RpcRequest`，默认方法就是 `GET`（`request.py` 里传
+  `mt.GET`），参数全进 query、按标准 RPC 签名，网关认这个。显式 `set_method("POST")` 会让
+  `_make_http_response` 改走 ASCM body 口径——body 里再塞一份 `Product` / `Version` / `Action` /
+  `Format` 并加 `x-ascm-sign-version`，现场实测网关不认。`ApiSpec.method` 因此只是**产品 SDK
+  口径的记录**（与 SDK Request 类对账用），不参与出站；现场要试 POST 用 `--method POST`。
 - **HTTP 状态码不可信**：`aliyunsdkasapi` 的 `ASClient` 把服务端异常检测整段注释掉了
   （`client.py` 的 `_handle_single_request` 里 `_get_server_exception` 那行），网关回 4xx/5xx
   不抛异常、只把应答原样返回。所以 `AliyunASAPI.call` 自己判空应答与非 JSON 应答，
