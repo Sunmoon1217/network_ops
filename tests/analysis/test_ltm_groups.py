@@ -10,7 +10,8 @@ import pytest
 from openpyxl import load_workbook
 from rest_framework.test import APIClient
 
-from assets.models import Device, DeviceGroup, DeviceGroupMember, LtmPool, LtmPoolMember, LtmVirtualServer
+from assets.models import Device, DeviceGroup, DeviceGroupMember
+from configs.models import LtmPool, LtmPoolMember, LtmVirtualServer
 
 BASE = "/api/analysis/ltm-groups/"
 
@@ -42,9 +43,7 @@ def _seed_pool(device, name="pool_web", mode="round-robin", monitors=None) -> Lt
 
 
 def _seed_member(device, pool_name="pool_web", name="/Common/node_a", address="10.1.1.1", port="80"):
-    return LtmPoolMember.objects.create(
-        device=device, pool_name=pool_name, name=name, address=address, port=port
-    )
+    return LtmPoolMember.objects.create(device=device, pool_name=pool_name, name=name, address=address, port=port)
 
 
 def _read_xlsx(resp):
@@ -180,7 +179,7 @@ def test_facets_include_groups_protocols_and_statuses(api):
 
 @pytest.mark.django_db
 def test_export_flat_rows_show_joined_device_and_conflict(api):
-    from analysis.api.ltm_groups import EXPORT_COLUMN_WIDTHS, EXPORT_HEADERS
+    from analysis.api.groups.ltm import EXPORT_COLUMN_WIDTHS, EXPORT_HEADERS
 
     a, b = _device("slb-a"), _device("slb-b")
     _group("slb-pair", "ha", [a, b])

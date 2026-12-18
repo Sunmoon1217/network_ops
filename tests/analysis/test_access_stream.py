@@ -4,12 +4,17 @@
 ``handle_message``；消费者命令的 ACK 行为用假 client 验证（成功才 ack、失败留 PEL）。
 """
 
+import inspect
+
 import pytest
+import redis
 
 from analysis.access_stream import decode_message, encode_message, handle_message
 from analysis.management.commands.access_flow_consumer import Command as ConsumerCommand
 from analysis.policy_expand import collect_device_flows
-from assets.models import AddressBook, Device, Policy, Service
+from assets.models import Device
+from configs.models import AddressBook, Policy, Service
+from core.runtime import SETTING_DEFAULTS
 
 
 def _device(hostname: str) -> Device:
@@ -32,9 +37,7 @@ def _message(device: Device) -> dict[str, str]:
     return encode_message(device, collect_device_flows(device))
 
 
-# ---------------------------------------------------------------------------
 # 编解码
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.django_db
@@ -86,9 +89,7 @@ def test_decode_missing_field_raises():
         decode_message(fields)
 
 
-# ---------------------------------------------------------------------------
 # 单写者入库语义
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.django_db
@@ -147,19 +148,29 @@ def test_handle_message_clears_device_when_no_policies_left():
     assert AccessFlow.objects.count() == 0, "空消息 = 清掉该设备的全部残留上下文"
 
 
-# ---------------------------------------------------------------------------
 # 消费者命令的 ACK 语义
-# ---------------------------------------------------------------------------
 
 
 class _FakeClient:
     def __init__(self):
         self.acked: list[str] = []
+        self.deleted: list[str] = []
+        self.deliveries: dict[str, int] = {}
 
     def xack(self, stream: str, group: str, message_id: str) -> None:
         self.acked.append(message_id)
 
+    def xdel(self, stream: str, *message_ids: str) -> None:
+        self.deleted.extend(message_ids)
 
+    # 与 redis-py 真签名同形（count 必填），漏传参数会在测试里直接 TypeError
+    def xpending_range(self, name, groupname, min, max, count, consumername=None, idle=None):
+        if min in self.deliveries:
+            return [{"message_id": min, "times_delivered": self.deliveries[min]}]
+        return []
+
+
+@pytest.mark.django_db
 def test_consumer_acks_after_successful_handle(monkeypatch):
     monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: (1, 2))
     client = _FakeClient()
@@ -169,6 +180,7 @@ def test_consumer_acks_after_successful_handle(monkeypatch):
     assert client.acked == ["100-0"], "入库成功才 ack"
 
 
+@pytest.mark.django_db
 def test_consumer_keeps_message_on_failure(monkeypatch):
     """处理失败不 ack：消息留在 PEL 等 XAUTOCLAIM 重投（幂等重放不脏数据）"""
 
@@ -181,3 +193,99 @@ def test_consumer_keeps_message_on_failure(monkeypatch):
     ConsumerCommand()._process(client, "100-0", {"flows": b"[]"})
 
     assert client.acked == []
+
+
+@pytest.mark.django_db
+def test_consumer_dead_letters_at_threshold_before_processing(monkeypatch):
+    """已投递 ≥ 阈值的毒消息在处理前判死：XACK + XDEL，不碰载荷。"""
+    handled: list = []
+    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: handled.append(fields) or (1, 0))
+    client = _FakeClient()
+    client.deliveries["100-0"] = SETTING_DEFAULTS["ACCESS_FLOW_MAX_DELIVERIES"]
+
+    ConsumerCommand()._process(client, "100-0", {"flows": b"[]", "hostname": b"fw-1", "device_id": b"7"})
+
+    assert handled == [], "判死的消息不应被处理"
+    assert client.acked == ["100-0"], "XACK 出 PEL，停止重投"
+    assert client.deleted == ["100-0"], "XDEL 释放 redis 里的大载荷"
+
+
+@pytest.mark.django_db
+def test_consumer_processes_below_dead_letter_threshold(monkeypatch):
+    """阈值以下照常处理：判死只针对反复失败的毒消息，不误伤正常重投。"""
+    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: (1, 0))
+    client = _FakeClient()
+    client.deliveries["100-0"] = SETTING_DEFAULTS["ACCESS_FLOW_MAX_DELIVERIES"] - 1
+
+    ConsumerCommand()._process(client, "100-0", {"flows": b"[]"})
+
+    assert client.acked == ["100-0"]
+    assert client.deleted == []
+
+
+@pytest.mark.django_db
+def test_consumer_fails_open_when_pending_lookup_fails(monkeypatch):
+    """XPENDING 查询失败按首次投递处理：宁可多试一次，也不能把正常消息误判死。"""
+
+    class _BrokenPending(_FakeClient):
+        def xpending_range(self, *args, **kwargs):
+            raise RuntimeError("redis hiccup")
+
+    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: (1, 0))
+    client = _BrokenPending()
+
+    ConsumerCommand()._process(client, "100-0", {"flows": b"[]"})
+
+    assert client.acked == ["100-0"]
+    assert client.deleted == []
+
+
+def test_consumer_count_default_bounds_fetch_memory():
+    """--count 是单轮内存上界：一条消息最坏几十 MB，调大前先想内存。"""
+    parser = ConsumerCommand().create_parser("manage.py", "access_flow_consumer")
+    assert parser.parse_args([]).count == 10
+
+
+def test_fake_pending_signature_matches_redis_py():
+    """假 client 的 xpending_range 必须与 redis-py 同形，漏传 count 才能在测试里暴露。"""
+
+    def shape(fn):
+        return [(p.name, p.default is inspect.Parameter.empty) for p in inspect.signature(fn).parameters.values()]
+
+    assert shape(_FakeClient.xpending_range) == shape(redis.Redis.xpending_range)
+
+
+def test_consumer_startup_message_uses_command_output(monkeypatch):
+    """启动/退出是给操作者看的：必须走 self.stdout，不能依赖 LOGGING 配置/级别。
+
+    手动执行 manage.py access_flow_consumer 时终端要能立刻看到这两行；若改成
+    logger.info，DJANGO_LOG_LEVEL=WARNING 或日志配置被接管时就静默了，且
+    call_command(stdout=...) 也捕获不到。
+    """
+    import io
+    import signal
+
+    from django.core.management import call_command
+
+    class _IdleClient:
+        def xreadgroup(self, *args, **kwargs):
+            return None
+
+        def xautoclaim(self, *args, **kwargs):
+            return (b"0-0", [])
+
+    monkeypatch.setattr("analysis.access_stream.get_redis", lambda: _IdleClient())
+    monkeypatch.setattr("analysis.access_stream.ensure_group", lambda client: None)
+    monkeypatch.setattr("analysis.access_stream.beat", lambda client=None: None)
+    monkeypatch.setattr("analysis.access_stream.consumer_name", lambda: "test:1")
+
+    out = io.StringIO()
+    prev = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    try:
+        call_command("access_flow_consumer", once=True, stdout=out, stderr=io.StringIO(), skip_checks=True)
+    finally:
+        signal.signal(signal.SIGTERM, prev[0])
+        signal.signal(signal.SIGINT, prev[1])
+
+    assert "访问流消费启动" in out.getvalue()
+    assert "访问流消费已退出" in out.getvalue()

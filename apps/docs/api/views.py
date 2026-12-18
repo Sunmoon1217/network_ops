@@ -22,14 +22,12 @@ from docs.xlsx_io import build_xlsx, parse_xlsx
 XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-# ---------------------------------------------------------------------------
 # 序列化（响应形状的唯一来源；前后端字段对账见前端 types/spreadsheet.ts）
-# ---------------------------------------------------------------------------
 
 
 def _summary(sp: Spreadsheet) -> dict:
     return {
-        "id": sp.id,
+        "id": sp.pk,
         "name": sp.name,
         "sheet_names": [str(s.get("name", "")) for s in (sp.data.get("sheets") or [])],
         "latest_revision": sp.latest_revision,
@@ -46,7 +44,7 @@ def _detail(sp: Spreadsheet) -> dict:
 
 def _revision_summary(rev: SpreadsheetRevision) -> dict:
     return {
-        "id": rev.id,
+        "id": rev.pk,
         "revision": rev.revision,
         "note": rev.note,
         "summary": rev.summary,
@@ -63,9 +61,7 @@ def _save_result(created: bool, revision: int, changes: list, summary: dict) -> 
     return {"created": created, "revision": revision, "changes": changes, "summary": summary}
 
 
-# ---------------------------------------------------------------------------
 # 内部：落版本
-# ---------------------------------------------------------------------------
 
 
 def _apply_revision(sp: Spreadsheet, data: dict, note: str, user):
@@ -94,9 +90,7 @@ def _note(request) -> str:
     return str(request.data.get("note") or "").strip()[:200]
 
 
-# ---------------------------------------------------------------------------
 # 接口
-# ---------------------------------------------------------------------------
 
 
 @api_view(["GET"])
@@ -180,7 +174,8 @@ def spreadsheet_export(request, pk):
 def revision_list(request, pk):
     """修改历史列表（新版本在前）。"""
     sp = get_object_or_404(Spreadsheet, pk=pk)
-    return Response({"results": [_revision_summary(rev) for rev in sp.revisions.all()]})
+    # related manager 是 Django 隐式属性（pyrefly 不识别），统一走显式 filter
+    return Response({"results": [_revision_summary(rev) for rev in SpreadsheetRevision.objects.filter(spreadsheet=sp)]})
 
 
 @api_view(["GET"])

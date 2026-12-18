@@ -9,7 +9,7 @@ AsyncResult / Flower 的失败告警与重试全部失效。
 import pytest
 
 from core.models import Stage, Task
-from ingest.tasks import run_collection_stage, run_parsing_stage, run_storage_stage
+from ingest.tasks import run_collection_stage, run_config_parse_stage, run_config_storage_stage, run_parsing_stage, run_storage_stage
 
 # eager_celery 是共享 fixture，见 tests/conftest.py
 
@@ -20,7 +20,7 @@ def test_collection_failure_marks_task_as_failure(eager_celery):
     from assets.models import Device
 
     device = Device.objects.create(hostname="celery-fail-no-conn", device_type="switch")
-    task = Task.objects.create(task_type="collect_config", device=device)
+    task = Task.objects.create(task_type="collect_config", target_type="device", target_id=device.pk, target_label=device.hostname)
     stage = Stage.objects.create(task=task, stage_type="collection")
 
     result = run_collection_stage.delay(stage.pk)
@@ -37,7 +37,7 @@ def test_parsing_failure_marks_task_as_failure(eager_celery):
     from assets.models import Device
 
     device = Device.objects.create(hostname="celery-fail-no-collection", device_type="switch")
-    task = Task.objects.create(task_type="collect_config", device=device)
+    task = Task.objects.create(task_type="collect_config", target_type="device", target_id=device.pk, target_label=device.hostname)
     stage = Stage.objects.create(task=task, stage_type="parsing")
 
     result = run_parsing_stage.delay(stage.pk)
@@ -47,16 +47,14 @@ def test_parsing_failure_marks_task_as_failure(eager_celery):
     assert result.state == "FAILURE", "阶段失败必须向上抛，否则 Celery 会记成 SUCCESS"
 
 
-# ---------------------------------------------------------------------------
 # 存储阶段：Saver 的 key 是**列表**
-# ---------------------------------------------------------------------------
 
 
 def _stage_with_parsed_data(task, parsed_data) -> Stage:
     """造一个「已成功的解析阶段」。
 
-    用 ``.update()`` 而不是 ``create(status="success")``：后者会触发
-    ``on_stage_complete`` 信号、自动把 storage 阶段也跑起来，测试就重复执行了。
+    用 ``.update()`` 而不是 ``create(status="success")``：后者不会经过
+    ``_update_stage_status``，避免测试里再触发一次阶段推进。
     """
     parsing = Stage.objects.create(task=task, stage_type="parsing")
     Stage.objects.filter(pk=parsing.pk).update(status="success", output_data=parsed_data)
@@ -71,10 +69,11 @@ def test_storage_stage_writes_every_matched_saver(eager_celery):
     （**key 列表**）当成单个 key 用，``parsed_data.get(["interfaces"])`` 抛
     ``TypeError: unhashable type: 'list'``，凡是匹配到 Saver 的设备都存不进去。
     """
-    from assets.models import Device, Interface, Vlan
+    from assets.models import Device
+    from configs.models import Interface, Vlan
 
     device = Device.objects.create(hostname="celery-store-ok", device_type="switch")
-    task = Task.objects.create(task_type="collect_config", device=device)
+    task = Task.objects.create(task_type="collect_config", target_type="device", target_id=device.pk, target_label=device.hostname)
     _stage_with_parsed_data(
         task,
         {
@@ -97,7 +96,7 @@ def test_storage_stage_writes_every_matched_saver(eager_celery):
 def test_storage_failure_marks_task_as_failure(eager_celery, monkeypatch):
     """存储阶段失败时 Stage=failed 且 Celery 状态为 FAILURE（与采集/解析一致）"""
     from assets.models import Device
-    from ingest.savers.interface import InterfaceSaver
+    from configs.savers.interface import InterfaceSaver
 
     def _boom(self, device, parsed_data):
         raise RuntimeError("模拟 Saver 故障")
@@ -105,7 +104,7 @@ def test_storage_failure_marks_task_as_failure(eager_celery, monkeypatch):
     monkeypatch.setattr(InterfaceSaver, "save", _boom)
 
     device = Device.objects.create(hostname="celery-store-fail", device_type="switch")
-    task = Task.objects.create(task_type="collect_config", device=device)
+    task = Task.objects.create(task_type="collect_config", target_type="device", target_id=device.pk, target_label=device.hostname)
     _stage_with_parsed_data(task, {"interfaces": [{"interface": "GE0/1"}]})
     storage = Stage.objects.create(task=task, stage_type="storage")
 
@@ -123,8 +122,8 @@ def test_multi_key_saver_receives_all_matched_keys():
     PolicySaver 注册了 policies / acl / rules 三个 key，内部是
     ``a or b or c`` 的短路链——只传第一个的话其余 key 的数据会被静默丢弃。
     """
-    from ingest.savers.firewall import PolicySaver
-    from ingest.savers.registry import build_saver_payloads
+    from configs.savers.firewall import PolicySaver
+    from configs.savers.registry import build_saver_payloads
 
     payloads = build_saver_payloads(
         "firewall",
@@ -140,10 +139,10 @@ def test_multi_key_saver_receives_all_matched_keys():
 def test_each_saver_only_receives_its_own_keys():
     """每个 Saver 只能看到自己注册的 key。
 
-    ``run_config_storage`` 原先把整个 config_json 递给每个 Saver，等于让它们
+    旧的两段式导入存储任务原先把整个 config_json 递给每个 Saver，等于让它们
     看到不属于自己的键——注册的 key 写错了也测不出来。
     """
-    from ingest.savers.registry import all_savers, build_saver_payloads
+    from configs.savers.registry import all_savers, build_saver_payloads
 
     config = {"interfaces": [1], "vlans": [1], "vpn_instances": [1], "policies": [1], "rules": [1]}
     registry_map = all_savers()
@@ -156,3 +155,71 @@ def test_each_saver_only_receives_its_own_keys():
             checked += 1
 
     assert checked, "这个用例没匹配到任何 Saver，等于没测"
+
+
+# 导入配置的阶段：解析（config_json 落库）→ 入库（Saver）两个短任务
+
+
+@pytest.mark.django_db
+def test_config_parse_stage_requires_config_id(eager_celery):
+    """任务参数缺 config_id：阶段失败、Celery 状态 FAILURE、Task 收尾为失败。"""
+    task = Task.objects.create(task_type="import_config", params={}, status="running")
+    stage = Stage.objects.create(task=task, stage_type="config_parse")
+
+    result = run_config_parse_stage.delay(stage.pk)
+
+    stage.refresh_from_db()
+    task.refresh_from_db()
+    assert stage.status == "failed"
+    assert "config_id" in stage.error_message
+    assert result.state == "FAILURE"
+    assert task.status == "failed"
+
+
+@pytest.mark.django_db
+def test_config_parse_stage_skips_missing_config(eager_celery):
+    """设备删除会 CASCADE 掉快照：目标不存在按「无事可做」收尾，不再投递入库阶段。
+
+    跳过必须写 success + output_data.skipped——信号只认 success / failed，
+    写 Stage.status="skipped" 会让任务永远停在运行中。
+    """
+    task = Task.objects.create(task_type="import_config", params={"config_id": 987654}, status="running")
+    stage = Stage.objects.create(task=task, stage_type="config_parse")
+
+    run_config_parse_stage.delay(stage.pk)
+
+    stage.refresh_from_db()
+    task.refresh_from_db()
+    assert stage.status == "success"
+    assert stage.output_data["skipped"]
+    assert task.status == "success"
+    assert task.stages.count() == 1, "跳过时不该再投递入库阶段"
+
+
+@pytest.mark.django_db
+def test_config_storage_stage_fails_when_saver_errors(eager_celery, monkeypatch):
+    """部分 Saver 失败 → 入库阶段失败（数据可能已部分入库），Celery 记 FAILURE。"""
+    from assets.models import Device
+    from configs.models import DeviceConfig
+    from configs.savers.interface import InterfaceSaver
+
+    def _boom(self, device, parsed_data):
+        raise RuntimeError("模拟 Saver 故障")
+
+    monkeypatch.setattr(InterfaceSaver, "save", _boom)
+
+    device = Device.objects.create(hostname="celery-import-fail", device_type="switch")
+    config = DeviceConfig(device=device, git_commit_hash="a" * 40, config_json={"interfaces": [{"interface": "GE0/1"}]})
+    config.save()
+
+    task = Task.objects.create(task_type="import_config", params={"config_id": config.pk}, status="running")
+    stage = Stage.objects.create(task=task, stage_type="config_storage")
+
+    result = run_config_storage_stage.delay(stage.pk)
+
+    stage.refresh_from_db()
+    task.refresh_from_db()
+    assert stage.status == "failed"
+    assert "模拟 Saver 故障" in stage.error_message
+    assert result.state == "FAILURE", "阶段失败必须向上抛，否则 Celery 会记成 SUCCESS"
+    assert task.status == "failed"

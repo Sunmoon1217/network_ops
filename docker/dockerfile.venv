@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1
+# Python 依赖镜像（/opt/venv），不含 OS 依赖、不含项目代码。
+# mysqlclient 无 manylinux 轮子，故两阶段构建：编译器只留在 build 阶段。
+# 分层取舍、构建命令与冒烟清单契约见 entrypoint/README.md §2-§3。
+
+ARG BASE_IMAGE=localhost/network-ops-base:py312
+
+# 构建阶段：只为编译 mysqlclient 存在的工具链
+FROM ${BASE_IMAGE} AS build
+
+ARG UV_DEFAULT_INDEX=https://mirrors.cloud.tencent.com/pypi/simple
+
+ENV UV_DEFAULT_INDEX=${UV_DEFAULT_INDEX}
+ENV VIRTUAL_ENV=/opt/venv
+ENV PATH=${VIRTUAL_ENV}/bin:${PATH}
+ENV UV_PYTHON_DOWNLOADS=never
+
+RUN set -eux; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential pkg-config default-libmysqlclient-dev; \
+    rm -rf /var/lib/apt/lists/*
+
+# uv sync 只认 pyproject.toml + uv.lock；拷到临时目录、跑完即删
+COPY pyproject.toml uv.lock /opt/app/
+WORKDIR /opt/app
+
+RUN --mount=from=ghcr.io/astral-sh/uv:0.13,source=/uv,target=/usr/local/bin/uv \
+    uv venv --python python3 "${VIRTUAL_ENV}" \
+    && uv sync --frozen --no-dev --no-install-project --active --no-cache \
+    && rm -rf /opt/app /root/.cache/uv \
+    && find "${VIRTUAL_ENV}" -name '__pycache__' -type d -prune -exec rm -rf {} +
+
+# 运行阶段：只有 venv，没有编译器与头文件
+FROM ${BASE_IMAGE}
+
+ENV VIRTUAL_ENV=/opt/venv
+ENV PATH=${VIRTUAL_ENV}/bin:${PATH}
+ENV UV_PYTHON_DOWNLOADS=never
+
+# 运行时 CWD：app/worker/consumer 直接跑本镜像 + 挂载 code_data:/app，
+# 没有 WORKDIR 的话 CWD 落在 /，python manage.py 会找成 //manage.py
+WORKDIR /app
+
+COPY --from=build ${VIRTUAL_ENV} ${VIRTUAL_ENV}
+
+# 冒烟清单：一次 import 全部顶层依赖（含两个数据库驱动），缺运行期库时在构建期就炸。
+RUN python -c "import importlib.metadata as m, zoneinfo; \
+    zoneinfo.ZoneInfo('Asia/Shanghai'); \
+    [__import__(n) for n in ('django','rest_framework','django_filters','psycopg2','MySQLdb','ttp','git','openpyxl','requests','dns','celery','redis','gunicorn','uvicorn_worker','aliyunsdkcore','aliyunsdkasapi','aliyunsdkecs','aliyunsdkslb','aliyunsdksls','aliyunsdkvpc','aliyun.log','lz4','google.protobuf')]; \
+    print('deps ok:', {n: m.version(n) for n in ('django','djangorestframework','psycopg2-binary','mysqlclient','ttp','GitPython','openpyxl','requests','dnspython','celery','redis','gunicorn','uvicorn','uvicorn-worker','aliyun-log-python-sdk','aliyun-python-sdk-core')})"

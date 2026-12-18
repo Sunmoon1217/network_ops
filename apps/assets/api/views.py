@@ -1,250 +1,34 @@
-import logging
-from typing import cast
-
-from django.http import HttpResponse
-from openpyxl.worksheet.worksheet import Worksheet
 from rest_framework import viewsets
-from rest_framework.decorators import api_view
-from rest_framework.response import Response
 
-from assets.device_import import IMPORT_SHEETS
-from assets.models import (
-    AddressBook,
-    ArpMac,
-    Cabinet,
-    DataCenter,
-    Device,
-    DeviceAccount,
-    DeviceConfig,
-    DeviceConnection,
-    DeviceModel,
-    GtmDatacenter,
-    GtmPool,
-    GtmWideip,
-    Interface,
-    LtmPool,
-    LtmPoolMember,
-    LtmVirtualServer,
-    NatRule,
-    NtpConfig,
-    Policy,
-    Room,
-    Route,
-    SecurityZone,
-    Service,
-    SnmpConfig,
-    Subnet,
-    SyslogConfig,
-    Vendor,
-    Vlan,
-    Vrf,
-)
+from assets.models import Cabinet, DataCenter, Device, DeviceModel, Room, SecurityZone, Vendor
+from assets.services.access import with_management_address
 
-from .serializers import (
+from ..serializers.asset import (
     CabinetSerializer,
     DataCenterSerializer,
-    DeviceAccountSerializer,
-    DeviceConfigSerializer,
-    DeviceConnectionSerializer,
     DeviceModelSerializer,
     DeviceSerializer,
-    InterfaceSerializer,
-    NtpConfigSerializer,
     RoomSerializer,
     SecurityZoneSerializer,
-    SnmpConfigSerializer,
-    SyslogConfigSerializer,
     VendorSerializer,
-    VlanSerializer,
-    VrfSerializer,
 )
 
-logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Overview
-# ---------------------------------------------------------------------------
-
-
-@api_view(["GET"])
-def overview(request):
-    """资产管理概览统计"""
-    from django.db.models import Count
-
-    # --- 基础设施 ---
-    cabinets_by_dc = list(Cabinet.objects.values("room__datacenter__name").annotate(count=Count("id")).order_by("-count")[:10])
-    cabinets_by_status = list(Cabinet.objects.values("status").annotate(count=Count("id")))
-
-    # --- 设备 ---
-    device_types = list(Device.objects.values("device_type").annotate(count=Count("id")).order_by("-count"))
-    devices_by_vendor = list(Device.objects.values("device_model__vendor__name").annotate(count=Count("id")).order_by("-count")[:10])
-    devices_by_zone = list(Device.objects.values("security_zone__name").annotate(count=Count("id")).order_by("-count"))
-
-    # --- 接口 ---
-    interface_modes = list(Interface.objects.values("mode").annotate(count=Count("id")))
-
-    # --- 路由 ---
-    route_protocols = list(Route.objects.values("protocol").annotate(count=Count("id")).order_by("-count"))
-    routes_by_device = list(Route.objects.values("vrf__device__hostname").annotate(count=Count("id")).order_by("-count")[:10])
-
-    # --- 防火墙 ---
-    policies_by_action = list(Policy.objects.values("action").annotate(count=Count("id")))
-    nat_by_type = list(NatRule.objects.values("nat_type").annotate(count=Count("id")))
-    address_books_by_type = list(AddressBook.objects.values("address_type").annotate(count=Count("id")))
-    services_by_protocol = list(Service.objects.values("protocol").annotate(count=Count("id")))
-
-    # --- IPAM ---
-    subnets_by_dc = list(Subnet.objects.values("datacenter__name").annotate(count=Count("id")).order_by("-count"))
-    subnets_by_zone = list(Subnet.objects.values("security_zone__name").annotate(count=Count("id")).order_by("-count"))
-
-    # --- SLB ---
-    vs_by_protocol = list(LtmVirtualServer.objects.values("protocol").annotate(count=Count("id")))
-    pools_by_lb = list(LtmPool.objects.values("device__hostname").annotate(count=Count("id")).order_by("-count")[:10])
-
-    return Response(
-        {
-            # 基础设施
-            "dc_count": DataCenter.objects.count(),
-            "room_count": Room.objects.count(),
-            "cabinet_count": Cabinet.objects.count(),
-            "cabinet_active": Cabinet.objects.filter(status="active").count(),
-            "cabinets_by_dc": cabinets_by_dc,
-            "cabinets_by_status": cabinets_by_status,
-            "security_zone_count": SecurityZone.objects.count(),
-            # 设备
-            "device_count": Device.objects.count(),
-            "device_types": device_types,
-            "vendor_count": Vendor.objects.count(),
-            "device_model_count": DeviceModel.objects.count(),
-            "devices_by_vendor": devices_by_vendor,
-            "devices_by_zone": devices_by_zone,
-            # 接口
-            "interface_count": Interface.objects.count(),
-            "interface_up": Interface.objects.filter(enabled=True).count(),
-            "interface_modes": interface_modes,
-            # 网络
-            "vlan_count": Vlan.objects.count(),
-            "vrf_count": Vrf.objects.count(),
-            "route_count": Route.objects.count(),
-            "route_protocols": route_protocols,
-            "routes_by_device": routes_by_device,
-            # 负载均衡
-            "vs_count": LtmVirtualServer.objects.count(),
-            "pool_count": LtmPool.objects.count(),
-            "pool_member_count": LtmPoolMember.objects.count(),
-            "vs_by_protocol": vs_by_protocol,
-            "pools_by_lb": pools_by_lb,
-            # 全局负载均衡
-            "gtm_dc_count": GtmDatacenter.objects.count(),
-            "gtm_wideip_count": GtmWideip.objects.count(),
-            "gtm_pool_count": GtmPool.objects.count(),
-            # 防火墙
-            "address_book_count": AddressBook.objects.count(),
-            "service_count": Service.objects.count(),
-            "policy_count": Policy.objects.count(),
-            "nat_rule_count": NatRule.objects.count(),
-            "policies_by_action": policies_by_action,
-            "nat_by_type": nat_by_type,
-            "address_books_by_type": address_books_by_type,
-            "services_by_protocol": services_by_protocol,
-            # IPAM
-            "subnet_count": Subnet.objects.count(),
-            "arp_mac_count": ArpMac.objects.count(),
-            "subnets_by_dc": subnets_by_dc,
-            "subnets_by_zone": subnets_by_zone,
-        }
-    )
-
-
-# ---------------------------------------------------------------------------
-# Import
-# ---------------------------------------------------------------------------
-@api_view(["POST"])
-def import_excel(request):
-    """导入 Excel 文件，支持多个 Sheet"""
-    from openpyxl import load_workbook
-
-    excel_file = request.FILES.get("file")
-    if not excel_file:
-        return Response({"error": "请上传 Excel 文件"}, status=400)
-
-    try:
-        wb = load_workbook(excel_file, read_only=True, data_only=True)
-    except Exception as e:
-        return Response({"error": f"文件格式错误: {e}"}, status=400)
-
-    results = {}
-    # Sheet 清单 / 列头 / 导入函数的唯一来源是模块级 IMPORT_SHEETS（定义在各 _import_* 之后，
-    # 运行期才查名字，此处直接引用即可）——模板下载接口读同一份表，两者不可能漂移。
-
-    for sheet_name, spec in IMPORT_SHEETS.items():
-        if sheet_name in wb.sheetnames:
-            ws = wb[sheet_name]
-            try:
-                results[sheet_name] = spec["importer"](ws)
-            except Exception as e:
-                logger.error("导入 %s 失败: %s", sheet_name, e)
-                results[sheet_name] = {"created": 0, "updated": 0, "errors": [str(e)]}
-        else:
-            results[sheet_name] = {"created": 0, "updated": 0, "errors": [], "skipped": True}
-
-    wb.close()
-    return Response({"success": True, "results": results})
-
-
-@api_view(["GET"])
-def import_template(request):
-    """下载导入模板（xlsx）：每个 Sheet 一行列头，列头取自 IMPORT_SHEETS。
-
-    只写表头、**不放示例行**——示例行留在模板里，用户忘了删就会被当成数据导进来。
-    """
-    from io import BytesIO
-    from urllib.parse import quote
-
-    from openpyxl import Workbook
-    from openpyxl.utils import get_column_letter
-
-    wb = Workbook()
-    ws = wb.active
-    if ws:
-        wb.remove(ws)
-    for sheet_name, spec in IMPORT_SHEETS.items():
-        ws = wb.create_sheet(title=sheet_name)
-        ws.append(spec["headers"])
-        # 中文按两个字符宽估，够看清表头即可
-        for idx, header in enumerate(spec["headers"], start=1):
-            cast(Worksheet, ws).column_dimensions[get_column_letter(idx)].width = len(header) * 2 + 4
-
-    buf = BytesIO()
-    wb.save(buf)
-    response = HttpResponse(
-        buf.getvalue(),
-        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
-    response["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote('设备导入模板.xlsx')}"
-    return response
-
-
-# ---------------------------------------------------------------------------
-# DCIM ViewSets
-# ---------------------------------------------------------------------------
-
-
-class SecurityZoneViewSet(viewsets.ModelViewSet):
+class SecurityZoneViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = SecurityZone.objects.all()
     serializer_class = SecurityZoneSerializer
     search_fields = ("name",)
     ordering_fields = ("name", "created_at")
 
 
-class DataCenterViewSet(viewsets.ModelViewSet):
+class DataCenterViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = DataCenter.objects.all()
     serializer_class = DataCenterSerializer
     search_fields = ("name", "address")
     ordering_fields = ("name", "created_at")
 
 
-class RoomViewSet(viewsets.ModelViewSet):
+class RoomViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Room.objects.select_related("datacenter").all()
     serializer_class = RoomSerializer
     search_fields = ("name", "datacenter__name")
@@ -258,7 +42,7 @@ class RoomViewSet(viewsets.ModelViewSet):
         return qs
 
 
-class CabinetViewSet(viewsets.ModelViewSet):
+class CabinetViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Cabinet.objects.select_related("room", "room__datacenter").all()
     serializer_class = CabinetSerializer
     search_fields = ("name", "room__name", "room__datacenter__name")
@@ -278,24 +62,24 @@ class CabinetViewSet(viewsets.ModelViewSet):
         return qs
 
 
-class VendorViewSet(viewsets.ModelViewSet):
+class VendorViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Vendor.objects.all()
     serializer_class = VendorSerializer
     search_fields = ("name",)
     ordering_fields = ("name",)
 
 
-class DeviceModelViewSet(viewsets.ModelViewSet):
+class DeviceModelViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = DeviceModel.objects.select_related("vendor").all()
     serializer_class = DeviceModelSerializer
     search_fields = ("name", "vendor__name")
     ordering_fields = ("name",)
 
 
-class DeviceGroupViewSet(viewsets.ModelViewSet):
+class DeviceGroupViewSet(viewsets.ReadOnlyModelViewSet):
     from assets.models import DeviceGroup
 
-    from .serializers import DeviceGroupSerializer
+    from ..serializers.asset import DeviceGroupSerializer
 
     queryset = DeviceGroup.objects.prefetch_related("members").all()
     serializer_class = DeviceGroupSerializer
@@ -303,10 +87,10 @@ class DeviceGroupViewSet(viewsets.ModelViewSet):
     ordering_fields = ("name", "created_at")
 
 
-class DeviceGroupMemberViewSet(viewsets.ModelViewSet):
+class DeviceGroupMemberViewSet(viewsets.ReadOnlyModelViewSet):
     from assets.models import DeviceGroupMember
 
-    from .serializers import DeviceGroupMemberSerializer
+    from ..serializers.asset import DeviceGroupMemberSerializer
 
     queryset = DeviceGroupMember.objects.select_related("group", "device").all()
     serializer_class = DeviceGroupMemberSerializer
@@ -324,10 +108,10 @@ class DeviceGroupMemberViewSet(viewsets.ModelViewSet):
         return qs
 
 
-class DeviceViewSet(viewsets.ModelViewSet):
-    queryset = Device.objects.select_related("idc", "cabinet", "security_zone", "device_model").all()
+class DeviceViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = with_management_address(Device.objects.select_related("idc", "cabinet", "cabinet__room", "cabinet__room__datacenter", "security_zone", "device_model").all())
     serializer_class = DeviceSerializer
-    search_fields = ("hostname", "ip_address")
+    search_fields = ("hostname", "management_address")
     ordering_fields = ("hostname", "created_at")
 
     def get_queryset(self):
@@ -338,447 +122,19 @@ class DeviceViewSet(viewsets.ModelViewSet):
         idc = self.request.query_params.get("idc")
         if idc:
             qs = qs.filter(idc_id=idc)
+        # 上架状态过滤：cabinet 非空即已上架（与模型的 racked 口径一致）
+        racked = self.request.query_params.get("racked")
+        if racked == "true":
+            qs = qs.filter(cabinet__isnull=False)
+        elif racked == "false":
+            qs = qs.filter(cabinet__isnull=True)
         return qs
 
 
-class DeviceConfigViewSet(viewsets.ModelViewSet):
-    queryset = DeviceConfig.objects.select_related("device").all()
-    serializer_class = DeviceConfigSerializer
-    ordering_fields = ("collected_at",)
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            # 堆叠组备机没有自己的配置记录，查询统一回退到组内主设备
-            device = Device.objects.filter(pk=device_id).first()
-            if device:
-                from ingest.config_owner import resolve_config_owner
-
-                qs = qs.filter(device_id=resolve_config_owner(device).pk)
-            else:
-                qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class DeviceConnectionViewSet(viewsets.ModelViewSet):
-    queryset = DeviceConnection.objects.select_related("device").all()
-    serializer_class = DeviceConnectionSerializer
-    search_fields = ("username", "device__hostname")
-    ordering_fields = ("created_at",)
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-# ---------------------------------------------------------------------------
-# Network ViewSets
-# ---------------------------------------------------------------------------
-
-
-class VlanViewSet(viewsets.ModelViewSet):
-    queryset = Vlan.objects.select_related("device").all()
-    serializer_class = VlanSerializer
-    search_fields = ("name", "vid", "description", "device__hostname")
-    ordering_fields = ("vid", "name")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class VrfViewSet(viewsets.ModelViewSet):
-    queryset = Vrf.objects.select_related("device").all()
-    serializer_class = VrfSerializer
-    search_fields = ("name", "device__hostname")
-    ordering_fields = ("name", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class InterfaceViewSet(viewsets.ModelViewSet):
-    queryset = Interface.objects.select_related("device", "vrf").all()
-    serializer_class = InterfaceSerializer
-    search_fields = ("interface", "device__hostname", "ip_address")
-    ordering_fields = ("interface", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        mode = self.request.query_params.get("mode")
-        if mode:
-            qs = qs.filter(mode=mode)
-        return qs
-
-
-class DeviceAccountViewSet(viewsets.ModelViewSet):
-    queryset = DeviceAccount.objects.select_related("device").all()
-    serializer_class = DeviceAccountSerializer
-    search_fields = ("username", "description", "device__hostname")
-    ordering_fields = ("username", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-# ---------------------------------------------------------------------------
-# Baseline ViewSets
-# ---------------------------------------------------------------------------
-
-
-class SnmpConfigViewSet(viewsets.ModelViewSet):
-    queryset = SnmpConfig.objects.select_related("device").all()
-    serializer_class = SnmpConfigSerializer
-    ordering_fields = ("created_at",)
-
-
-class NtpConfigViewSet(viewsets.ModelViewSet):
-    queryset = NtpConfig.objects.select_related("device").all()
-    serializer_class = NtpConfigSerializer
-    ordering_fields = ("created_at",)
-
-
-class SyslogConfigViewSet(viewsets.ModelViewSet):
-    queryset = SyslogConfig.objects.select_related("device").all()
-    serializer_class = SyslogConfigSerializer
-    ordering_fields = ("created_at",)
-
-
-# ---------------------------------------------------------------------------
-# SLB (LTM) ViewSets
-# ---------------------------------------------------------------------------
-
-
-class LtmVirtualServerViewSet(viewsets.ModelViewSet):
-    from assets.models import LtmVirtualServer
-
-    from .serializers import LtmVirtualServerSerializer
-
-    queryset = LtmVirtualServer.objects.select_related("device").all()
-    serializer_class = LtmVirtualServerSerializer
-    search_fields = ("name", "vs_address", "vs_port", "pool", "device__hostname")
-    ordering_fields = ("name", "device__hostname", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class LtmPoolViewSet(viewsets.ModelViewSet):
-    from assets.models import LtmPool
-
-    from .serializers import LtmPoolSerializer
-
-    queryset = LtmPool.objects.select_related("device").all()
-    serializer_class = LtmPoolSerializer
-    search_fields = ("name", "mode", "device__hostname")
-    ordering_fields = ("name", "device__hostname", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class LtmPoolMemberViewSet(viewsets.ModelViewSet):
-    from assets.models import LtmPoolMember
-
-    from .serializers import LtmPoolMemberSerializer
-
-    queryset = LtmPoolMember.objects.select_related("device").all()
-    serializer_class = LtmPoolMemberSerializer
-    search_fields = ("name", "address", "pool_name", "device__hostname")
-    ordering_fields = ("name", "pool_name", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class LtmProfileViewSet(viewsets.ModelViewSet):
-    from assets.models import LtmProfile
-
-    from .serializers import LtmProfileSerializer
-
-    queryset = LtmProfile.objects.select_related("device").all()
-    serializer_class = LtmProfileSerializer
-    search_fields = ("name", "device__hostname")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class LtmIRuleViewSet(viewsets.ModelViewSet):
-    from assets.models import LtmIRule
-
-    from .serializers import LtmIRuleSerializer
-
-    queryset = LtmIRule.objects.select_related("device").all()
-    serializer_class = LtmIRuleSerializer
-    search_fields = ("name", "device__hostname")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class LtmSNATViewSet(viewsets.ModelViewSet):
-    from assets.models import LtmSNAT
-
-    from .serializers import LtmSNATSerializer
-
-    queryset = LtmSNAT.objects.select_related("device").all()
-    serializer_class = LtmSNATSerializer
-    search_fields = ("name", "device__hostname")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class LtmPersistViewSet(viewsets.ModelViewSet):
-    from assets.models import LtmPersist
-
-    from .serializers import LtmPersistSerializer
-
-    queryset = LtmPersist.objects.select_related("device").all()
-    serializer_class = LtmPersistSerializer
-    search_fields = ("name", "device__hostname")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-# ---------------------------------------------------------------------------
-# GSLB (GTM) ViewSets
-# ---------------------------------------------------------------------------
-
-
-class GtmDatacenterViewSet(viewsets.ModelViewSet):
-    from assets.models import GtmDatacenter
-
-    from .serializers import GtmDatacenterSerializer
-
-    queryset = GtmDatacenter.objects.select_related("device").all()
-    serializer_class = GtmDatacenterSerializer
-    search_fields = ("name", "device__hostname")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class GtmWideipViewSet(viewsets.ModelViewSet):
-    from assets.models import GtmWideip
-
-    from .serializers import GtmWideipSerializer
-
-    queryset = GtmWideip.objects.select_related("device").all()
-    serializer_class = GtmWideipSerializer
-    search_fields = ("name", "rtype", "lb_mode", "device__hostname")
-    ordering_fields = ("name", "device__hostname", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class GtmPoolViewSet(viewsets.ModelViewSet):
-    from assets.models import GtmPool
-
-    from .serializers import GtmPoolSerializer
-
-    queryset = GtmPool.objects.select_related("device").all()
-    serializer_class = GtmPoolSerializer
-    search_fields = ("name", "lb_mode", "fallback_ip", "device__hostname")
-    ordering_fields = ("name", "device__hostname", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class GtmServerViewSet(viewsets.ModelViewSet):
-    from assets.models import GtmServer
-
-    from .serializers import GtmServerSerializer
-
-    queryset = GtmServer.objects.select_related("device").all()
-    serializer_class = GtmServerSerializer
-    search_fields = ("name", "datacenter", "device__hostname")
-    ordering_fields = ("name", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class GtmVServerViewSet(viewsets.ModelViewSet):
-    from assets.models import GtmVServer
-
-    from .serializers import GtmVServerSerializer
-
-    queryset = GtmVServer.objects.select_related("device", "server").all()
-    serializer_class = GtmVServerSerializer
-    search_fields = ("name", "ip_address", "server__name", "device__hostname")
-    ordering_fields = ("name", "port", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        server_id = self.request.query_params.get("server")
-        if server_id:
-            qs = qs.filter(server_id=server_id)
-        return qs
-
-
-# ---------------------------------------------------------------------------
-# Firewall Policy ViewSets
-# ---------------------------------------------------------------------------
-
-
-class AddressBookViewSet(viewsets.ModelViewSet):
-    from assets.models import AddressBook
-
-    from .serializers import AddressBookSerializer
-
-    queryset = AddressBook.objects.select_related("device", "parent").all()
-    serializer_class = AddressBookSerializer
-    search_fields = ("name", "device__hostname")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class ServiceViewSet(viewsets.ModelViewSet):
-    from assets.models import Service
-
-    from .serializers import ServiceSerializer
-
-    queryset = Service.objects.select_related("device").all()
-    serializer_class = ServiceSerializer
-    search_fields = ("name", "protocol")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class PolicyViewSet(viewsets.ModelViewSet):
-    from assets.models import Policy
-
-    from .serializers import PolicySerializer
-
-    # 列表要展示源/目的地址（AddressBook）与端口（Service），三个 M2M 用 prefetch
-    # 一次取回，避免逐行查询（N+1）
-    queryset = Policy.objects.select_related("device").prefetch_related("source_addresses", "destination_addresses", "services").all()
-    serializer_class = PolicySerializer
-    search_fields = (
-        "name",
-        "policy_id",
-        "device__hostname",
-        "source_addresses__name",
-        "destination_addresses__name",
-        "services__name",
-    )
-    ordering_fields = ("order", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-class NatRuleViewSet(viewsets.ModelViewSet):
-    from assets.models import NatRule
-
-    from .serializers import NatRuleSerializer
-
-    queryset = NatRule.objects.select_related("device").all()
-    serializer_class = NatRuleSerializer
-    search_fields = ("name", "source_addresses__name", "destination_addresses__name", "device__hostname")
-    ordering_fields = ("order", "created_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        return qs
-
-
-# ---------------------------------------------------------------------------
-# IPAM ViewSets
-# ---------------------------------------------------------------------------
-
-
-class TagViewSet(viewsets.ModelViewSet):
+class TagViewSet(viewsets.ReadOnlyModelViewSet):
     from assets.models import Tag
 
-    from .serializers import TagSerializer
+    from ..serializers.asset import TagSerializer
 
     queryset = Tag.objects.all()
     serializer_class = TagSerializer
@@ -786,10 +142,10 @@ class TagViewSet(viewsets.ModelViewSet):
     ordering_fields = ("name", "created_at")
 
 
-class SubnetViewSet(viewsets.ModelViewSet):
+class SubnetViewSet(viewsets.ReadOnlyModelViewSet):
     from assets.models import Subnet
 
-    from .serializers import SubnetSerializer
+    from ..serializers.asset import SubnetSerializer
 
     queryset = Subnet.objects.prefetch_related("tags").all()
     serializer_class = SubnetSerializer
@@ -807,10 +163,10 @@ class SubnetViewSet(viewsets.ModelViewSet):
         return qs
 
 
-class IPAddressViewSet(viewsets.ModelViewSet):
+class IPAddressViewSet(viewsets.ReadOnlyModelViewSet):
     from assets.models import IPAddress
 
-    from .serializers import IPAddressSerializer
+    from ..serializers.asset import IPAddressSerializer
 
     queryset = IPAddress.objects.select_related("subnet", "device", "security_zone").all()
     serializer_class = IPAddressSerializer
@@ -831,31 +187,10 @@ class IPAddressViewSet(viewsets.ModelViewSet):
         return qs
 
 
-class RouteViewSet(viewsets.ModelViewSet):
-    from assets.models import Route
-
-    from .serializers import RouteSerializer
-
-    queryset = Route.objects.select_related("vrf", "vrf__device").all()
-    serializer_class = RouteSerializer
-    search_fields = ("destination", "nexthop", "vrf__name", "vrf__device__hostname")
-    ordering_fields = ("destination", "protocol", "metric")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(vrf__device_id=device_id)
-        protocol = self.request.query_params.get("protocol")
-        if protocol:
-            qs = qs.filter(protocol=protocol)
-        return qs
-
-
-class TopologyViewSet(viewsets.ModelViewSet):
+class TopologyViewSet(viewsets.ReadOnlyModelViewSet):
     from assets.models import Topology
 
-    from .serializers import TopologySerializer
+    from ..serializers.asset import TopologySerializer
 
     queryset = Topology.objects.all()
     serializer_class = TopologySerializer
@@ -863,34 +198,10 @@ class TopologyViewSet(viewsets.ModelViewSet):
     ordering_fields = ("name", "updated_at")
 
 
-class ArpMacViewSet(viewsets.ModelViewSet):
-    from assets.models import ArpMac
-
-    from .serializers import ArpMacSerializer
-
-    queryset = ArpMac.objects.select_related("device").all()
-    serializer_class = ArpMacSerializer
-    search_fields = ("ip_address", "mac_address", "device__hostname", "interface", "vendor")
-    ordering_fields = ("ip_address", "mac_address", "vlan", "learned_at", "updated_at")
-
-    def get_queryset(self):
-        qs = super().get_queryset()
-        device_id = self.request.query_params.get("device")
-        if device_id:
-            qs = qs.filter(device_id=device_id)
-        vlan = self.request.query_params.get("vlan")
-        if vlan:
-            qs = qs.filter(vlan=vlan)
-        arp_type = self.request.query_params.get("arp_type")
-        if arp_type:
-            qs = qs.filter(arp_type=arp_type)
-        return qs
-
-
-class SubnetUsageLogViewSet(viewsets.ModelViewSet):
+class SubnetUsageLogViewSet(viewsets.ReadOnlyModelViewSet):
     from assets.models import SubnetUsageLog
 
-    from .serializers import SubnetUsageLogSerializer
+    from ..serializers.asset import SubnetUsageLogSerializer
 
     queryset = SubnetUsageLog.objects.select_related("subnet").all()
     serializer_class = SubnetUsageLogSerializer
@@ -901,4 +212,201 @@ class SubnetUsageLogViewSet(viewsets.ModelViewSet):
         subnet_id = self.request.query_params.get("subnet")
         if subnet_id:
             qs = qs.filter(subnet_id=subnet_id)
+        return qs
+
+
+# 统一配置项体系（T1）：序列化器口径见 assets/serializers/asset.py
+class ConfigurationItemViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import ConfigurationItem
+    from assets.serializers.asset import ConfigurationItemSerializer
+
+    queryset = ConfigurationItem.objects.all()
+    serializer_class = ConfigurationItemSerializer
+    search_fields = ("ci_id", "name", "description", "owner", "applicant")
+    ordering_fields = ("asset_kind", "ci_type", "name", "created_at", "updated_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        ci_type = self.request.query_params.get("ci_type")
+        if ci_type:
+            qs = qs.filter(ci_type=ci_type)
+        # 大类过滤：asset_kind 是落库列，未登记的值自然过滤成空集
+        kind = self.request.query_params.get("kind")
+        if kind:
+            qs = qs.filter(asset_kind=kind)
+        for param in ("owner", "applicant"):
+            value = self.request.query_params.get(param)
+            if value:
+                qs = qs.filter(**{param: value})
+        return qs
+
+
+class PhysicalServerViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import PhysicalServer
+    from assets.serializers.asset import PhysicalServerSerializer
+
+    queryset = PhysicalServer.objects.select_related("ci", "cabinet", "cabinet__room", "cabinet__room__datacenter").all()
+    serializer_class = PhysicalServerSerializer
+    search_fields = ("hostname", "serial_number", "ci__name", "ci__ci_id")
+    ordering_fields = ("hostname", "created_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        # 上架状态过滤：cabinet 非空即已上架（与模型的 racked 口径一致）
+        racked = self.request.query_params.get("racked")
+        if racked == "true":
+            qs = qs.filter(cabinet__isnull=False)
+        elif racked == "false":
+            qs = qs.filter(cabinet__isnull=True)
+        return qs
+
+
+class VirtualMachineViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import VirtualMachine
+    from assets.serializers.asset import VirtualMachineSerializer
+
+    queryset = VirtualMachine.objects.select_related("ci").all()
+    serializer_class = VirtualMachineSerializer
+    search_fields = ("hostname", "host_name", "ci__name", "ci__ci_id")
+    ordering_fields = ("hostname", "created_at")
+
+
+class DatabaseInstanceViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import DatabaseInstance
+    from assets.serializers.asset import DatabaseInstanceSerializer
+
+    queryset = DatabaseInstance.objects.select_related("ci").all()
+    serializer_class = DatabaseInstanceSerializer
+    search_fields = ("engine", "version", "host_name", "ci__name", "ci__ci_id")
+    ordering_fields = ("engine", "created_at")
+
+
+class ApplicationServiceViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import ApplicationService
+    from assets.serializers.asset import ApplicationServiceSerializer
+
+    queryset = ApplicationService.objects.select_related("ci").all()
+    serializer_class = ApplicationServiceSerializer
+    search_fields = ("service_type", "url_path", "ci__name", "ci__ci_id")
+    ordering_fields = ("service_type", "created_at")
+
+
+# 统一关系表（T3）：支持 ?ci_id= 命中任一端
+class CIRelationshipViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import CIRelationship
+    from assets.serializers.asset import CIRelationshipSerializer
+
+    queryset = CIRelationship.objects.all()
+    serializer_class = CIRelationshipSerializer
+    search_fields = ("src_ci_id", "dst_ci_id")
+    ordering_fields = ("src_ci_id", "dst_ci_id", "relation_type", "created_at")
+
+    def get_queryset(self):
+        from django.db.models import Q
+
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get("src_ci_id"):
+            qs = qs.filter(src_ci_id=params["src_ci_id"])
+        if params.get("dst_ci_id"):
+            qs = qs.filter(dst_ci_id=params["dst_ci_id"])
+        if params.get("ci_id"):
+            qs = qs.filter(Q(src_ci_id=params["ci_id"]) | Q(dst_ci_id=params["ci_id"]))
+        if params.get("relation_type"):
+            qs = qs.filter(relation_type=params["relation_type"])
+        return qs
+
+
+# 软资产归并（T4）：只读，写入只由 sync_soft_assets 负责
+class DomainAssetViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import DomainAsset
+    from assets.serializers.asset import DomainAssetSerializer
+
+    queryset = DomainAsset.objects.select_related("ci").all()
+    serializer_class = DomainAssetSerializer
+    # JSON 字段不能进 search_fields（PG 的 jsonb 不支持 icontains），按设备 / VIP 走精确过滤
+    search_fields = ("fqdn", "ci__ci_id", "ci__name")
+    ordering_fields = ("fqdn", "ttl", "created_at", "updated_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get("inconsistent") in ("true", "false"):
+            qs = qs.filter(inconsistent=params["inconsistent"] == "true")
+        if params.get("scope") in ("internal", "external"):
+            qs = qs.filter(scope=params["scope"])
+        if params.get("device"):
+            qs = qs.filter(devices__contains=[params["device"]])
+        if params.get("vip"):
+            qs = qs.filter(vips__contains=[params["vip"]])
+        return qs
+
+
+class LoadBalancerServiceViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import LoadBalancerService
+    from assets.serializers.asset import LoadBalancerServiceSerializer
+
+    queryset = LoadBalancerService.objects.select_related("ci").all()
+    serializer_class = LoadBalancerServiceSerializer
+    search_fields = ("asset_key", "vip", "port", "ci__ci_id", "ci__name")
+    ordering_fields = ("vip", "port", "member_count", "created_at", "updated_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get("inconsistent") in ("true", "false"):
+            qs = qs.filter(inconsistent=params["inconsistent"] == "true")
+        if params.get("device"):
+            qs = qs.filter(devices__contains=[params["device"]])
+        if params.get("status"):
+            qs = qs.filter(status=params["status"])
+        if params.get("port"):
+            qs = qs.filter(port=params["port"])
+        return qs
+
+
+# 云资源缓存（只读）：写入只由 ingest 的同步命令负责
+class AliyunVPCViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import AliyunVPC
+    from assets.serializers.asset import AliyunVPCSerializer
+
+    queryset = AliyunVPC.objects.all()
+    serializer_class = AliyunVPCSerializer
+    search_fields = ("vpc_id", "vpc_name", "cidr_block")
+    ordering_fields = ("vpc_id", "vpc_name", "creation_time")
+
+
+class AliyunVSwitchViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import AliyunVSwitch
+    from assets.serializers.asset import AliyunVSwitchSerializer
+
+    queryset = AliyunVSwitch.objects.all()
+    serializer_class = AliyunVSwitchSerializer
+    search_fields = ("vswitch_id", "vswitch_name", "vpc_id", "cidr_block")
+    ordering_fields = ("vswitch_id", "vswitch_name", "available_ip_address_count", "creation_time")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        vpc_id = self.request.query_params.get("vpc")
+        if vpc_id:
+            qs = qs.filter(vpc_id=vpc_id)
+        return qs
+
+
+class AliyunVRouterTableViewSet(viewsets.ReadOnlyModelViewSet):
+    from assets.models import AliyunVRouterTable
+    from assets.serializers.asset import AliyunVRouterTableSerializer
+
+    queryset = AliyunVRouterTable.objects.all()
+    serializer_class = AliyunVRouterTableSerializer
+    search_fields = ("route_table_id", "route_table_name", "vpc_id", "vrouter_id")
+    ordering_fields = ("route_table_id", "route_table_name", "creation_time")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get("vpc"):
+            qs = qs.filter(vpc_id=params["vpc"])
+        if params.get("route_table_type"):
+            qs = qs.filter(route_table_type=params["route_table_type"])
         return qs

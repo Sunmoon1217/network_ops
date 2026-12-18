@@ -1,0 +1,32 @@
+# PostgreSQL 覆盖文件：默认不生效，显式加载才用——
+#   docker compose -f docker/compose.yml -f docker/compose.db.yml up -d
+# services.db 用 !override 整体替换 docker/compose.yml 里内建的 MySQL 服务（compose 2.24+）：
+# 多文件合并默认只做按键合并，volumes / ports / healthcheck 会与 MySQL 残留并集，
+# command 也会残留——必须整体替换而不是逐键覆盖。连接参数与凭据路径仍在 envs/db.env。
+#
+# Django 侧引擎（DB_ENGINE）不在本文件：PG 部署时把 envs/common.env 的
+# DB_ENGINE 改为 postgresql（宿主直跑读同一份，无需另配）。
+services:
+  db: !override
+    container_name: netops-db
+    image: ${DB_IMAGE_POSTGRES:-timescale/timescaledb:2.27.1-pg16}
+    restart: unless-stopped
+    init: true
+    # db 自包含：库名 / 账号 / 凭据路径全在 db.env，不加载 common.env
+    env_file:
+      - ../envs/db.env
+    secrets:
+      - db_user
+      - db_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "${DB_PORT_POSTGRES:-5432}:5432"
+    networks:
+      - internal
+    healthcheck:
+      # -U 不能省：healthcheck 由 docker 以镜像默认用户 root 执行，不带会刷 role "root" does not exist
+      test: ["CMD-SHELL", "pg_isready -U \"$$(cat /run/secrets/db_user)\" -d \"$${POSTGRES_DB:-netops}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5

@@ -1,0 +1,29 @@
+"""访问流重建任务的投递触点：PolicySaver（configs）→ ``core.Task``。
+
+configs 不 import analysis：任务类型由 analysis 在 ``ready()`` 注册，这里只按
+``settings.ACCESS_FLOW_TASK_TYPE`` 调 ``core.tasks.create_task``，任务页因此能看到
+每条重建记录。开关与降级语义见 handbook/analysis.md。
+"""
+
+from logging import getLogger
+
+from django.conf import settings
+from django.db import transaction
+
+logger = getLogger(__name__)
+
+
+def request_rebuild(device_id: int, hostname: str = "") -> None:
+    """事务提交后建一条「访问流重建」任务（任务页可见；开关关闭时静默跳过）。"""
+    if not settings.ACCESS_FLOW_DISPATCH:
+        return
+
+    def _submit() -> None:
+        from core.tasks import create_task
+
+        try:
+            create_task(settings.ACCESS_FLOW_TASK_TYPE, target_type="device", target_id=device_id, target_label=hostname)
+        except Exception:
+            logger.warning("投递 AccessFlow 重建任务失败（可用 rebuild_access_flows 手工补）: device=%s", device_id, exc_info=True)
+
+    transaction.on_commit(_submit)

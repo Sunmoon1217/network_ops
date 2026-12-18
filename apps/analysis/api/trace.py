@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 @api_view(["GET"])
 def path_trace(request):
-    """路径追踪: GET /api/trace/?src=&dst=&port="""
+    """路径追踪: GET /api/analysis/trace/?src=&dst=&port="""
     src_ip = request.query_params.get("src", "").strip()
     dst_ip = request.query_params.get("dst", "").strip()
     dst_port = request.query_params.get("port", "").strip()
@@ -63,7 +63,7 @@ def path_trace(request):
 def route_collect(request):
     """路由采集: 从外部服务获取路由表，TTP 解析后保存
 
-    POST /api/trace/route-collect/
+    POST /api/analysis/trace/route-collect/
     Body: {
         "device_id": 1,
         "api_url": "http://10.0.0.1/api/routing-table",
@@ -79,7 +79,8 @@ def route_collect(request):
     if not device_id:
         return Response({"error": "device_id 必填"}, status=http_status.HTTP_400_BAD_REQUEST)
 
-    from assets.models import Device, Route, Vrf
+    from assets.models import Device
+    from configs.models import Route, Vrf
 
     try:
         device = Device.objects.get(pk=device_id)
@@ -104,9 +105,8 @@ def route_collect(request):
     try:
         from ttp import ttp
 
-        # 模板是 ingest 解析管道的资产，路径经其公开常量取（analysis → ingest 单向依赖）。
-        # 别再手算相对路径：拆出 app 后 `parent.parent` 已指错——同「测试内资源定位」的坑。
-        from ingest.parsers.template_keys import TMPLS_DIR
+        # 模板路径经 configs 的公开常量取，不手算相对路径（拆出 app 后 parent.parent 会指错）
+        from configs.parsers.template_keys import TMPLS_DIR
 
         template_path = None
         for subdir in ("configs", "running"):
@@ -124,12 +124,9 @@ def route_collect(request):
         logger.error("TTP 解析失败: %s", e)
         return Response({"error": f"TTP 解析失败: {e}"}, status=http_status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-    # 保存路由。**整段放进一个事务**：原先 delete 在前、逐条 create 在后，任何一条插入
-    # 失败都会留下「旧路由已删、新路由一条没进」的空表，而异常被吞进 errors，接口还返回
-    # success=true。现在失败会整体回滚并返回非 2xx。
-    #
-    # device 必须显式传：Route.device 自 migration 0023 起是非空外键（与 vrf.device 冗余，
-    # Saver 里也是按 vrf.device 保持一致），漏传会撞 NotNullViolation。
+    # 保存路由。整段放进一个事务：delete 在前、逐条 create 在后时，任何一条插入失败都会
+    # 留下「旧路由已删、新路由一条没进」的空表；现在失败整体回滚并返回非 2xx。
+    # device 必须显式传：Route.device 是非空外键（与 vrf.device 冗余），漏传撞 NotNullViolation。
     vrf, _ = Vrf.objects.get_or_create(device=device, name=vrf_name)
 
     routes_data = parsed[0].get("routes", []) if isinstance(parsed, list) and parsed else []
@@ -180,7 +177,7 @@ def route_collect(request):
 
 @api_view(["POST"])
 def route_collect_raw(request):
-    """路由采集（直接提交文本）: POST /api/trace/route-collect-raw/
+    """路由采集（直接提交文本）: POST /api/analysis/trace/route-collect-raw/
     Body: {"device_id": 1, "raw_text": "...", "vrf_name": "default"}
     """
     device_id = request.data.get("device_id")
@@ -190,7 +187,8 @@ def route_collect_raw(request):
     if not device_id or not raw_text:
         return Response({"error": "device_id 和 raw_text 必填"}, status=http_status.HTTP_400_BAD_REQUEST)
 
-    from assets.models import Device, Route, Vrf
+    from assets.models import Device
+    from configs.models import Route, Vrf
 
     try:
         device = Device.objects.get(pk=device_id)
@@ -246,8 +244,8 @@ def route_collect_raw(request):
 
 @api_view(["GET"])
 def route_list(request):
-    """路由列表: GET /api/trace/routes/?device_id=&vrf=&protocol="""
-    from assets.models import Route
+    """路由列表: GET /api/analysis/trace/routes/?device_id=&vrf=&protocol="""
+    from configs.models import Route
 
     qs = Route.objects.select_related("vrf", "vrf__device").all()
     device_id = request.query_params.get("device_id")
@@ -279,7 +277,7 @@ def route_list(request):
 
 @api_view(["GET"])
 def dns_query(request):
-    """DNS 查询: GET /api/trace/dns-query/?domain=&type=&server="""
+    """DNS 查询: GET /api/analysis/trace/dns-query/?domain=&type=&server="""
     domain = request.query_params.get("domain", "").strip()
     record_type = request.query_params.get("type", "A").strip().upper()
     dns_server = request.query_params.get("server", "").strip()

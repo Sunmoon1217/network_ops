@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "gen-dts": "vite build --mode gen-dts",
+    "build": "vite build && vue-tsc --noEmit",
     "preview": "vite preview",
-    "type-check": "vue-tsc --noEmit"
+    "type-check": "pnpm gen-dts && vue-tsc --noEmit"
   },
   "dependencies": {
     "@antv/g6": "^5.1.1",

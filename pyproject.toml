@@ -3,7 +3,7 @@ name = "network-ops"
 version = "2.0.0"
 description = "网络运维管理平台：Django REST 后端 + Vue 3 前端"
 readme = "README.md"
-requires-python = ">=3.12, <3.13"
+requires-python = "~=3.12.0"
 dependencies = [
     "aliyun-log-python-sdk>=0.9.52",
     "aliyun-python-sdk-asapi>=2.4.7.2",
@@ -12,30 +12,43 @@ dependencies = [
     "aliyun-python-sdk-slb>=3.3.22",
     "aliyun-python-sdk-sls>=1.1.2",
     "aliyun-python-sdk-vpc>=3.0.48",
-    "celery>=5.6.3",
-    "django>=6.1",
+    "celery[redis]>=5.6.3",
+    "django>=5.2,<6.0",
+    "django-celery-beat>=2.8.1",
     "django-filter>=26.1",
     "djangorestframework>=3.18.0",
     "dnspython>=2.8.0",
+    "drf-spectacular>=0.30.0",
+    "drf-spectacular-sidecar>=2026.10.1",
     "gitpython>=3.1.61",
     "gunicorn>=26.2.0",
+    "httpx2>=2.16.0",
     "markdown>=3.11.2",
     "mcp>=2.3.0",
     "openpyxl>=3.1.5",
-    "psycopg2-binary>=2.9.12",
+    "psycopg[binary]>=3.3.9",
+    "pydantic>=2.14.2",
+    "pymysql>=1.2.4",
     "python-docx>=1.2.0",
-    "redis>=8.1.0",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.3",
     "requests>=2.34.2",
     "ttp>=0.10.1",
     "uvicorn>=0.53.0",
     "uvicorn-worker>=0.4.0",
+    "whitenoise>=6.12.0",
+    "zabbix-utils[async]==2.0.2",
 ]
 
+
 [tool.uv]
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64' and python_version == '3.12'",
+]
 exclude-dependencies = ["aliyun-python-sdk-core-v3"]
 
-[tool.pyrefly.errors]
-bad-override = "ignore"
+# [tool.pyrefly.errors]
+# bad-override = "ignore"
 
 [tool.django-stubs]
 django_settings_module = "netops.settings"
@@ -49,7 +62,19 @@ select = ["E", "F", "I", "N", "W"]
 ignore = ["F405", "F403", "E402"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["aliyun", "analysis", "assets", "core", "docs", "ingest", "netops"]
+known-first-party = [
+    "aliyun",
+    "analysis",
+    "assets",
+    "configs",
+    "core",
+    "docs",
+    "egest",
+    "ingest",
+    "llmtools",
+    "netops",
+    "scripts",
+]
 
 [tool.ruff.lint.per-file-ignores]
 "**/migrations/*" = ["E501"]
@@ -62,29 +87,48 @@ exclude = ["**/migrations/*"]
 DJANGO_SETTINGS_MODULE = "netops.settings"
 testpaths = ["tests"]
 
+
+[tool.ty.src]
+include = ["apps"]
+
+[tool.ty.environment]
+extra-paths = [".", "apps", "typings"]
+# typeshed = "typings"
+
+[tool.ty.rules]
+no-matching-overload = "ignore"
+invalid-argument-type = "ignore"
+incompatible-attribute-override = "ignore"
+redundant-cast = "ignore"
+
+
 [tool.pyright]
 typeCheckingMode = "standard"
 include = ["apps"]
+extraPaths = ["apps"]
 exclude = ["**/.*"]
-reportIncompatibleVariableOverride = "none"
+# reportIncompatibleVariableOverride = "none"
 
 [tool.pyrefly]
-search-path = ["apps"]
+site-packages-path = ["typings"]
+search-path = ["apps", "."]
 project-includes = ["apps"]
-project-excludes = ["**/.*"]
-infer-with-first-use = false
+project-excludes = ["**/.*", "**/migrations/*"]
 
 
 [dependency-groups]
-dev = [
+check = [
+    "pyrefly>=1.4.1",
+    "ruff>=0.17.4",
+    "ty>=0.0.107",
     "celery-stubs>=0.1.3",
     "django-stubs>=6.1.0",
-    "djangorestframework-stubs>=3.18.1",
-    "ipykernel>=7.3.0",
+    "django-ty>=0.8.0",
+    "django-types>=0.24.0",
     "openpyxl-stubs>=0.1.25",
-    "pyrefly>=1.4.0",
-    "pytest>=9.1.1",
-    "pytest-django>=4.14.0",
-    "ruff>=0.16.5",
     "types-markdown>=3.11.2.20261029",
+    "djangorestframework-stubs>=3.18.1",
 ]
+dev = ["ipython>=9.18.1"]
+jupyter = ["ipykernel>=7.4.0"]
+test = ["pytest>=9.2.0", "pytest-django>=4.14.0", "pytest-xdist>=3.8.0"]

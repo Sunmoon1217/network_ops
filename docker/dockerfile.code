@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1
+# 代码镜像：busybox + 代码 + 静态成品（frontend/dist 与 www），跨沙箱传输用。
+# code-init 把 /opt/netops/code 整份铺进 code 卷（静态由 whitenoise / SPA 视图直出）；
+# 构建与 tag 规则见 handbook/deploy.md。
+
+FROM busybox:1.38
+
+WORKDIR /opt/netops
+
+COPY manage.py pyproject.toml uv.lock ./code/
+COPY netops/ ./code/netops/
+COPY apps/ ./code/apps/
+COPY llmtools/ ./code/llmtools/
+COPY docker/entrypoint/ ./code/entrypoint/
+COPY frontend/dist ./code/frontend/dist
+COPY www ./code/www
+
+RUN chmod +x ./code/entrypoint/*.sh
+
+# 校验静态成品（与项目镜像同款检查）
+RUN set -eux; \
+    if [ ! -f /opt/netops/code/frontend/dist/index.html ]; then \
+        echo "错误：frontend/dist 缺少 index.html。请先在宿主机执行 cd frontend && pnpm build" >&2; \
+        exit 1; \
+    fi; \
+    if [ ! -f /opt/netops/code/frontend/dist/dashboard.html ]; then \
+        echo "错误：frontend/dist 缺少 dashboard.html（Vite 双入口，请重新 pnpm build）" >&2; \
+        exit 1; \
+    fi; \
+    if [ -z "$(ls -A /opt/netops/code/www)" ]; then \
+        echo "错误：www 是空目录。请先在宿主机执行 uv run python manage.py collectstatic --noinput" >&2; \
+        exit 1; \
+    fi; \
+    echo "static files: www=$(find /opt/netops/code/www -type f | wc -l) dist=$(find /opt/netops/code/frontend/dist -type f | wc -l)"

@@ -1,0 +1,243 @@
+# 配置分工：docker/.env 给 compose 插值，envs/*.env 给进程，envs/secrets/* 给凭据。
+# 变量分层见 envs/README.md；部署与排障见 handbook/deploy.md 与 docker/entrypoint/README.md。
+# 项目目录是本文件所在 docker/：从仓库根目录执行 docker compose -f docker/compose.yml ...
+
+name: network_ops
+
+x-secrets: &db-secrets
+  - db_user
+  - db_password
+  - django_secret_key
+
+# 五个应用进程共用 venv 镜像，代码与静态成品由 code-init 铺进 code 卷（跨沙箱只传镜像）。
+x-app-base: &app-base
+  image: ${VENV_IMAGE:-network-ops-venv:latest}
+  init: true
+  # environment 优先于 env_file：DJANGO_ENV 由根 .env 插值（./scripts/switch-env.sh 同步两处），
+  # DJANGO_SECRET_KEY_FILE 盖掉 common.env 里可能的宿主相对路径（容器只认 /run/secrets/*）
+  environment:
+    DJANGO_ENV: ${DJANGO_ENV:-dev}
+    DJANGO_SECRET_KEY_FILE: /run/secrets/django_secret_key
+
+services:
+  # 初始化代码卷（一次性）：从 code 镜像复制代码到命名卷
+  code-init:
+    container_name: netops-codeinit
+    image: ${CODE_IMAGE:?请在 .env 设置 CODE_IMAGE，如 network-ops-code:<git-sha>}
+    init: true
+    entrypoint: ["/opt/netops/code/entrypoint/code_init.sh"]
+    volumes:
+      - code:/app
+    restart: "no"
+    networks:
+      - internal
+
+  # 默认数据库 MySQL：定义直接内建，数据库类型不再由环境变量选择。
+  # PostgreSQL：docker compose -f docker/compose.yml -f docker/compose.db.yml 启动（override 文件用
+  # !override 整体替换本服务，避免 volumes/ports/healthcheck 与 MySQL 残留合并）。
+  # 需要环境 DJANGO_ENV：mysql_init.sh 据此判断 prod 跳过测试库授权
+  db:
+    container_name: netops-db
+    image: ${DB_IMAGE_MYSQL:-mysql:8.0-oracle}
+    restart: unless-stopped
+    init: true
+    # 显式钉住字符集与排序规则：as_cs 区分大小写与重音、NO PAD，与 PG varchar 等值
+    # 语义一致（存量数据卷由 configs.0007 全表 CONVERT，幂等跳过已一致的表）
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_as_cs"]
+    environment:
+      DJANGO_ENV: ${DJANGO_ENV:-dev}
+    # db 自包含：库名 / 账号 / 凭据路径全在 db.env，不加载 common.env
+    env_file:
+      - ../envs/db.env
+    secrets:
+      - db_password
+    volumes:
+      - mysql_data:/var/lib/mysql
+      # 首次初始化时授予测试库权限；已有数据卷需手动执行，见 docker/entrypoint/mysql_init.sh
+      - ./entrypoint/mysql_init.sh:/docker-entrypoint-initdb.d/01-grant-test-db.sh:ro
+    ports:
+      - "${DB_PORT_MYSQL:-3306}:3306"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$(cat /run/secrets/db_password)\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:8.8.0
+    container_name: netops-redis
+    restart: unless-stopped
+    init: true
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # app 直接对外：宿主端口由 WEB_PORT 映射，容器内 gunicorn 固定 0.0.0.0:8000（--bind 写死在 app.sh）；
+  # 静态托管在 Django 侧由 whitenoise（/static）与 SPA 视图（/、/dashboard、/assets、favicon）完成
+  app:
+    <<: *app-base
+    container_name: netops-app
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8000}:8000"
+    entrypoint: ["/app/entrypoint/app.sh"]
+    env_file:
+      - ../envs/common.env
+      - ../envs/gunicorn.env
+      - ../envs/db.env
+    secrets: *db-secrets
+    volumes:
+      - code:/app:ro
+      - repo:/configs
+      - data:/data
+      # 大屏链路配置：只读 bind，改 JSON + refresh_link_cache 即生效，重跑 code-init 不覆盖
+      - ../conf:/etc/netops/conf:ro
+    depends_on:
+      code-init:
+        condition: service_completed_successfully
+      db:
+        condition: service_started
+      redis:
+        condition: service_started
+    healthcheck:
+      # /static/* 由 whitenoise 在 CommonMiddleware 之前应答（不吃 Host 校验），探 sidecar css
+      # 同时验证「gunicorn 已起 + 静态成品已铺进 code 卷」；ProxyHandler({}) 等价 curl 的
+      # --noproxy '*'，环境代理变量不影响探活
+      test: ["CMD-SHELL", "python -c \"import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8000/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui.css', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - internal
+
+  worker:
+    <<: *app-base
+    container_name: netops-worker
+    restart: unless-stopped
+    entrypoint: ["/app/entrypoint/worker.sh"]
+    env_file:
+      - ../envs/common.env
+      - ../envs/db.env
+    secrets: *db-secrets
+    volumes_from:
+      - app:ro
+    depends_on:
+      app:
+        condition: service_started
+    networks:
+      - internal
+
+  # fast 队列专用消费者：只跑 beat 周期心跳（探活 / 大屏 / 巡检），与慢任务隔离。
+  # 与 worker 共用入口脚本，靠 CELERY_QUEUES=fast 区分（environment 盖掉默认队列）。
+  worker-fast:
+    <<: *app-base
+    container_name: netops-worker-fast
+    restart: unless-stopped
+    entrypoint: ["/app/entrypoint/worker.sh"]
+    environment:
+      DJANGO_ENV: ${DJANGO_ENV:-dev}
+      CELERY_QUEUES: fast
+      CELERY_NODENAME: worker-fast
+    env_file:
+      - ../envs/common.env
+      - ../envs/db.env
+    secrets: *db-secrets
+    volumes_from:
+      - app:ro
+    depends_on:
+      app:
+        condition: service_started
+    networks:
+      - internal
+
+  # 访问流单写者消费者：只能跑一个实例（消费者组会摊消息，多实例即多写者）。
+  # 判活看 Redis 的 access_flow:heartbeat（TTL 300s）。
+  consumer:
+    <<: *app-base
+    container_name: netops-consumer
+    restart: unless-stopped
+    entrypoint: ["/app/entrypoint/consumer.sh"]
+    env_file:
+      - ../envs/common.env
+      - ../envs/db.env
+    secrets: *db-secrets
+    volumes_from:
+      - app:ro
+    depends_on:
+      app:
+        condition: service_started
+    networks:
+      - internal
+
+  # beat：单实例，周期投递大屏三条链；启动钩子见 docker/entrypoint/beat.sh。
+  beat:
+    <<: *app-base
+    container_name: netops-beat
+    restart: unless-stopped
+    entrypoint: ["/app/entrypoint/beat.sh"]
+    env_file:
+      - ../envs/common.env
+      - ../envs/db.env
+    secrets: *db-secrets
+    volumes_from:
+      - app:ro
+    depends_on:
+      code-init:
+        condition: service_completed_successfully
+      app:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    networks:
+      - internal
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  # 两个引擎各一套数据卷（PG 覆盖文件只引用 postgres_data；未引用到的不会被创建）
+  postgres_data:
+    driver: local
+    name: network-ops-pgdata
+  mysql_data:
+    driver: local
+    name: network-ops-mysqldata
+  redis_data:
+    driver: local
+    name: network-ops-redis
+  code:
+    driver: local
+    name: network-ops-code
+  # 配置仓库（git，每台设备一个独立仓库）：app 写入 / worker 读取，纯内部数据用命名卷
+  repo:
+    driver: local
+    name: network-ops-configrepo
+  # 配置源目录：bind 宿主机 data 目录；首次部署先 mkdir -p data（目录不存在 up 会失败）
+  data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${PWD}/data
+    name: network-ops-extradata
+
+secrets:
+  db_user:
+    file: ${DB_USER_SECRET_FILE:-../envs/secrets/db_user}
+  db_password:
+    file: ${DB_PASSWORD_SECRET_FILE:-../envs/secrets/db_password}
+  django_secret_key:
+    file: ${DJANGO_SECRET_KEY_SECRET_FILE:-../envs/secrets/django_secret_key}

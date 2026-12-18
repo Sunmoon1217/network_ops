@@ -1,21 +1,10 @@
-"""重新解析已保存到 Git 的设备配置，并重跑 Saver 入库。
+"""重新解析已保存到 Git 的设备配置并重跑 Saver（改模板 / 补厂商型号 / 修 Saver 后用）。
 
-用途：改了 TTP 模板、补上设备的厂商/型号、或修好某个 Saver 之后，
-对已有的 DeviceConfig 重跑一遍整条链路——正常流程只在 DeviceConfig 新建时触发，
-重复导入同一 commit 是空操作，所以需要一个显式入口。
+    python manage.py reparse --device sw-bj-01 [--device ...]
+    python manage.py reparse --all [--no-parse] [--workers 4]
 
-    python manage.py reparse --device sw-bj-01
-    python manage.py reparse --device sw-bj-01 --device fw-bj-01
-    python manage.py reparse --all
-    python manage.py reparse --all --no-parse     # 只重跑 Saver，沿用已有 config_json
-    python manage.py reparse --all --workers 4    # 跨设备并行
-
-``--workers`` 的并行单位是**设备**：解析（TTP）与 Saver 里的 DRF 校验都是 CPU
-密集型，进程比线程更能扩展，所以用进程池而不是线程池。每个设备只派一个任务，
-任务之间没有共享行，因此并行不会让它们互相写坏。
-
-⚠️ 只保证「本命令内部」不会让同一台设备并发。信号路径（Web 导入配置）没有
-设备级互斥，如果一边跑 reparse 一边有请求导入同一台设备，两边仍会同时写同一批行。
+``--workers`` 用进程池（解析与 DRF 校验是 CPU 密集型），并行单位是设备。
+只保证本命令内部不并发写同一台设备；信号路径（Web 导入）没有设备级互斥。
 """
 
 import multiprocessing
@@ -23,7 +12,8 @@ import multiprocessing
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connections
 
-from assets.models import Device, DeviceConfig
+from assets.models import Device
+from configs.models import DeviceConfig
 
 
 def _run_one(config_pk: int, force_parse: bool) -> dict:
@@ -41,9 +31,7 @@ def _run_one(config_pk: int, force_parse: bool) -> dict:
         "parsed": result.parsed,
         "key_count": len(result.config_json),
         "skipped": result.skipped,
-        "outcomes": [
-            {"label": o.label, "created": o.created, "updated": o.updated, "error": o.error} for o in result.outcomes
-        ],
+        "outcomes": [{"label": o.label, "created": o.created, "updated": o.updated, "error": o.error} for o in result.outcomes],
     }
 
 
@@ -132,6 +120,12 @@ class Command(BaseCommand):
         self.stdout.write("")
         suffix = f"，并行度 {workers}" if workers > 1 else ""
         self.stdout.write(f"完成：{len(configs)} 台设备，{failed} 个 Saver 失败，{skipped} 台跳过{suffix}")
+
+        # 重跑 Saver 会改配置行 → 统一刷新一次软资产（子进程里不触发，避免并发全量归并）
+        if any(summary["outcomes"] for summary in summaries):
+            from configs.refresh import request_soft_asset_sync
+
+            request_soft_asset_sync(f"reparse 重跑 {len(configs)} 台设备")
 
         if workers == 1 and len(configs) > 1:
             self.stdout.write(self.style.HTTP_INFO("提示：加 --workers N 可以跨设备并行（每台设备只派一个任务）"))

@@ -1,4 +1,4 @@
-"""积压明细（analysis.queue_monitor.collect_backlog + manage.py queue_backlog）：
+"""积压明细（analysis.monitor.queue.collect_backlog + manage.py queue_backlog）：
 
 与 test_queue_monitor 的「数量 + 告警」互补，这里对账「积压了哪些」的三段清单：
 队列排队消息（broker JSON + base64 解码）、Stream PEL（重投排序、点名设备）、
@@ -13,7 +13,7 @@ import pytest
 from django.core.management import call_command
 
 from analysis.access_stream import GROUP
-from analysis.queue_monitor import collect_backlog
+from analysis.monitor.queue import collect_backlog
 
 
 def broker_message(task: str, task_id: str, args) -> bytes:
@@ -44,11 +44,13 @@ class FakeRedis:
         if not self.groups:
             raise LookupError("no such key")
         # 真实 redis-py：name / last-delivered-id 都是 bytes，且字段名是 last-delivered-id
-        return [{
-            "name": GROUP.encode(),
-            "last-delivered-id": self.last_delivered.encode(),
-            "lag": len(self.undelivered),
-        }]
+        return [
+            {
+                "name": GROUP.encode(),
+                "last-delivered-id": self.last_delivered.encode(),
+                "lag": len(self.undelivered),
+            }
+        ]
 
     def xrange(self, stream, min="-", max="+", count=None):
         self.xrange_calls.append(min)
@@ -66,9 +68,7 @@ def _fields(device_id: int, hostname: str) -> dict:
     return {b"device_id": str(device_id).encode(), b"hostname": hostname.encode(), b"flows": b"[]"}
 
 
-# ---------------------------------------------------------------------------
 # 队列排队消息
-# ---------------------------------------------------------------------------
 
 
 def test_queue_entries_are_decoded():
@@ -76,14 +76,14 @@ def test_queue_entries_are_decoded():
         queues={
             "celery": [
                 broker_message("ingest.tasks.run_collection_stage", "id-1", [12]),
-                broker_message("analysis.rebuild_access_flows", "id-2", ["NET-FW01"]),
+                broker_message("analysis.run_access_flow_rebuild_stage", "id-2", [12]),
             ]
         }
     )
     stats = collect_backlog(client=client, limit=20)
     assert stats["redis_ok"] is True
     items = stats["queues"]["celery"]
-    assert [i["task"] for i in items] == ["ingest.tasks.run_collection_stage", "analysis.rebuild_access_flows"]
+    assert [i["task"] for i in items] == ["ingest.tasks.run_collection_stage", "analysis.run_access_flow_rebuild_stage"]
     assert items[0]["id"] == "id-1"
     assert items[0]["decode_error"] is False
 
@@ -109,9 +109,7 @@ def test_limit_caps_queue_entries():
     assert len(stats["queues"]["celery"]) == 5
 
 
-# ---------------------------------------------------------------------------
 # Stream 两段积压
-# ---------------------------------------------------------------------------
 
 
 def test_pending_sorted_by_deliveries_and_named_by_device():
@@ -154,9 +152,7 @@ def test_redis_down_degrades_not_crash():
     assert "redis down" in stats["error"]
 
 
-# ---------------------------------------------------------------------------
 # 命令
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.django_db
@@ -167,7 +163,7 @@ def test_command_renders_three_sections(monkeypatch, capsys):
         undelivered=[("2-0", _fields(3, "NET-FW01"))],
         last_delivered="1-0",
     )
-    monkeypatch.setattr("analysis.queue_monitor.get_redis", lambda: client)
+    monkeypatch.setattr("analysis.monitor.queue.get_redis", lambda: client)
     call_command("queue_backlog")
     out = capsys.readouterr().out
     assert "ingest.tasks.x" in out  # 队列消息解码
@@ -177,7 +173,7 @@ def test_command_renders_three_sections(monkeypatch, capsys):
 
 @pytest.mark.django_db
 def test_command_json_output(monkeypatch, capsys):
-    monkeypatch.setattr("analysis.queue_monitor.get_redis", lambda: FakeRedis())
+    monkeypatch.setattr("analysis.monitor.queue.get_redis", lambda: FakeRedis())
     call_command("queue_backlog", "--json", "--limit", "3")
     payload = json.loads(capsys.readouterr().out.strip())
     assert payload["limit"] == 3
@@ -190,6 +186,6 @@ def test_command_renders_redis_outage(monkeypatch, capsys):
         def lrange(self, name, start, end):
             raise ConnectionError("redis down")
 
-    monkeypatch.setattr("analysis.queue_monitor.get_redis", lambda: Broken())
+    monkeypatch.setattr("analysis.monitor.queue.get_redis", lambda: Broken())
     call_command("queue_backlog")  # 不抛异常，如实降级
     assert "Redis 不可达" in capsys.readouterr().out

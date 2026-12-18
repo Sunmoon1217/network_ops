@@ -1,0 +1,52 @@
+/* 全局主题细节（两种模式通用）：color-scheme、选区、滚动条，以及暗色下亮青主色上的文字对比度。
+   调色板本体在 netops/stores/theme.ts（主题变量唯一源头）。 */
+
+html { color-scheme: light; }
+html.dark { color-scheme: dark; }
+
+/* 文字选区跟主色走 */
+::selection {
+  background: color-mix(in srgb, var(--el-color-primary) 28%, transparent);
+}
+
+/* 滚动条跟主题走（窄条 + 中性色，两种模式下都不突兀） */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--el-border-color-dark);
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--el-border-color-darker);
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* 暗色主色是亮青色（#34c8ff），白字对比度不够：实心主色按钮上的文字改用深色。
+   link / text / plain 变体没有实底，仍用主色文字（否则暗底上深色字不可见）。 */
+html.dark .el-button--primary:not(.is-link):not(.is-text):not(.is-plain) {
+  --el-button-text-color: var(--netops-on-primary);
+  --el-button-hover-text-color: var(--netops-on-primary);
+  --el-button-active-text-color: var(--netops-on-primary);
+}
+html.dark .el-checkbox__input.is-checked .el-checkbox__inner::after {
+  border-color: var(--netops-on-primary);
+}
+html.dark .el-checkbox__input.is-indeterminate .el-checkbox__inner::before {
+  background-color: var(--netops-on-primary);
+}
+html.dark .el-radio__input.is-checked .el-radio__inner::after {
+  background-color: var(--netops-on-primary);
+}
+html.dark .el-date-table td.current:not(.disabled) .el-date-table-cell__text {
+  color: var(--netops-on-primary);
+}
+html.dark .el-tag--dark {
+  color: var(--netops-on-primary);
+}

@@ -10,8 +10,7 @@
 且配置入库是低频动作、数据随时可能被重新解析覆盖，实时查即可——
 真出现慢查询再考虑缓存表，别提前背上失效同步的包袱。
 
-URL 前缀 ``/api/lb-chain/`` 沿用 analysis「路由跟 view 走」的惯例挂进
-``analysis/api/urls.py``；聚合口径（GTM 成员三种形态的兼容）复用
+URL 前缀 ``/api/analysis/lb-chain/``：聚合口径（GTM 成员三种形态的兼容）复用
 ``analysis.api.analysis._parse_member_entry``，避免两处各写一份漂移。
 """
 
@@ -29,8 +28,8 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from analysis.api.analysis import _join_ip_port, _parse_member_entry
-from assets.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
+from analysis.internet_soft import _join_ip_port, _parse_member_entry
+from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
 from netops.pagination import StandardPagination
 
 # 模糊搜索反查出的 (device, pool) 组合上限：搜索词极短时可能命中全表，
@@ -79,9 +78,7 @@ def _page(request, qs):
     return list(page or []), paginator
 
 
-# ---------------------------------------------------------------------------
 # LTM：VS → 池 → 成员
-# ---------------------------------------------------------------------------
 
 
 def _split_addr_port(term: str):
@@ -183,7 +180,7 @@ def _ltm_rows(page: list[LtmVirtualServer]) -> list[dict]:
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def ltm_chains(request):
-    """负载均衡关联链：GET /api/lb-chain/slb/?device=&search=&ordering=&page="""
+    """负载均衡关联链：GET /api/analysis/lb-chain/slb/?device=&search=&ordering=&page="""
     qs = _device_filter(request, LtmVirtualServer.objects.select_related("device").all())
     search = (request.query_params.get("search") or "").strip()
     if search:
@@ -196,9 +193,7 @@ def ltm_chains(request):
     return paginator.get_paginated_response(_ltm_rows(page))
 
 
-# ---------------------------------------------------------------------------
 # GTM：WideIP → 池 → GTM 虚拟服务器
-# ---------------------------------------------------------------------------
 
 
 def _wideip_pairs_q(pairs) -> Q:
@@ -289,17 +284,19 @@ def _gtm_rows(page: list[GtmWideip]) -> list[dict]:
     if wideip_pool_names:
         pools = {(p.device_id, p.name): p for p in GtmPool.objects.filter(device_id__in=device_ids, name__in=wideip_pool_names)}
 
-    # (device_id, server 名, vs 名) → GtmVServer；server 是 FK，名字与数据中心在 GtmServer 上
+    # (device_id, server 名, vs 名) → GtmVServer；server 是 FK，名字/数据中心/监控在 GtmServer 上
     vserver_index: dict[tuple[int, str, str], GtmVServer] = {}
     server_dc: dict[tuple[int, str], str] = {}
+    server_monitor: dict[tuple[int, str], str] = {}
     server_names: dict[int, str] = {}
     if device_ids:
-        # 一次查询同时建 id→名（vserver 索引用）与 (device_id, 名)→数据中心（成员列用）两个索引；
+        # 一次查询同时建 id→名（vserver 索引用）与 (device_id, 名)→数据中心/监控（成员列用）三个索引；
         # 后者的键必须是 device_id——写成 server.id 会在两者恰好相等时「蒙对」，套跑即错
-        servers_qs = GtmServer.objects.filter(device_id__in=device_ids).values_list("id", "device_id", "name", "datacenter")
-        for sid, sdev, sname, sdc in servers_qs.iterator():
+        servers_qs = GtmServer.objects.filter(device_id__in=device_ids).values_list("id", "device_id", "name", "datacenter", "monitor")
+        for sid, sdev, sname, sdc, smon in servers_qs.iterator():
             server_names[sid] = sname
             server_dc[(sdev, sname)] = sdc or ""
+            server_monitor[(sdev, sname)] = smon or ""
         for vs in GtmVServer.objects.filter(device_id__in=device_ids).select_related("server"):
             vserver_index[(vs.device_id, server_names.get(vs.server_id) or vs.server.name, vs.name)] = vs
 
@@ -326,6 +323,10 @@ def _gtm_rows(page: list[GtmWideip]) -> list[dict]:
                             "order": raw.get("order", raw.get("member_order")),
                             "ratio": raw.get("ratio", raw.get("member_ratio")),
                             "monitor": str(raw.get("monitor") or raw.get("member_monitor") or ""),
+                            # server / vs 两级的健康检查与 vs 启停来自反查到的对象；vs 缺失时为空/None
+                            "server_monitor": server_monitor.get((w.device_id, server_name), ""),
+                            "vs_monitor": (target.monitor if target else "") or "",
+                            "vs_enabled": target.enabled if target else None,
                             # 找不到 GtmVServer 就没有 IP——前端回退显示 server/vserver 名字；
                             # 数据中心只挂在 server 上，vs 缺失时仍能给出
                             "address": target.ip_address if target else None,
@@ -348,6 +349,8 @@ def _gtm_rows(page: list[GtmWideip]) -> list[dict]:
                     "fallback_ip": (pool.fallback_ip if pool else None) or "",
                     "ttl": pool.ttl if pool else None,
                     "monitor": (pool.monitor if pool else []) or [],
+                    # 池是否启用（GtmPool.is_active）；wideip 引用了但池缺失时给 None
+                    "enabled": pool.is_active if pool else None,
                     "members": member_out,
                 }
             )
@@ -378,7 +381,7 @@ def _gtm_filter_monitor(qs, monitor: str):
 @permission_classes([AllowAny])
 def gtm_chains(request):
     """域名解析关联链：
-    GET /api/lb-chain/gslb/?device=&rtype=&monitor=&search=&ordering=&page=
+    GET /api/analysis/lb-chain/gslb/?device=&rtype=&monitor=&search=&ordering=&page=
 
     - ``rtype``：WideIP 记录类型精确过滤（下拉）；
     - ``monitor``：健康检查类型过滤，池/服务器/虚拟服务器三处 monitor 命中其一即可。
@@ -420,17 +423,12 @@ def gtm_facet_values() -> dict:
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def gtm_facets(request):
-    """过滤下拉选项：GET /api/lb-chain/gslb/facets/（取值口径见 ``gtm_facet_values``）。"""
+    """过滤下拉选项：GET /api/analysis/lb-chain/gslb/facets/（取值口径见 ``gtm_facet_values``）。"""
     return Response(gtm_facet_values())
 
 
-# ---------------------------------------------------------------------------
-# 导出：扁平宽表 xlsx（openpyxl 后端生成、前端只下载 Blob——与互联网资产分析同模式）
-#
-# **列序与前端 slb.vue / gslb.vue 的扁平列组手工保持一致**（表格渲染在前端、
-# 导出在后端的两份扁平化并存是项目既定先例，见 internet-asset 的 build_path_rows）。
-# ---------------------------------------------------------------------------
-
+# 导出：扁平宽表 xlsx（openpyxl 后端生成、前端只下载 Blob）。
+# 列序与前端 slb.vue / gslb.vue 的扁平列组手工保持一致——改列时两边一起改（见 handbook/analysis.md）
 SLB_EXPORT_HEADERS = [
     "设备",
     "VS地址#端口",
@@ -454,19 +452,25 @@ GSLB_EXPORT_HEADERS = [
     "WideIP算法",
     "池Order",
     "池Ratio",
+    "池Enabled",
     "池名",
     "池监控",
     "池算法",
     "fallback",
     "TTL",
-    "名称",  # 成员地址#端口；回退行是池名 / 域名
     "成员Order",
     "成员Ratio",
     "成员监控",
+    "成员Enabled",  # 成员状态：正常 / 停用 / 未找到
+    "解析值",  # 成员地址#端口；回退行是池名 / 域名
+    "server",
     "数据中心",
-    "状态",
+    "server监控",
+    "vs",
+    "vs监控",
+    "vsEnabled",
 ]
-GSLB_EXPORT_COLUMN_WIDTHS = (16, 24, 10, 14, 10, 10, 16, 22, 24, 20, 8, 24, 12, 12, 14, 14, 10)
+GSLB_EXPORT_COLUMN_WIDTHS = (16, 24, 10, 14, 10, 10, 10, 16, 22, 24, 20, 8, 12, 12, 14, 10, 24, 14, 14, 14, 16, 14, 10)
 
 _STATE_LABELS = {"ok": "正常", "disabled": "停用", "lost": "未找到"}
 
@@ -501,24 +505,31 @@ def _ltm_flat_rows(chain_rows: list[dict]) -> list[list]:
 
 
 def _gtm_flat_rows(chain_rows: list[dict]) -> list[list]:
-    """GSLB 扁平宽表：粒度规则同 LTM；池级 Order/Ratio = 池内成员取值集合去重。
+    """GSLB 扁平宽表：粒度规则同 LTM；池级 Order/Ratio = wideip 池条目自身的权重。
 
-    列序按链层级排：wideip 段 → 池段（权重→名→监控→算法/fallback/TTL）→ 成员段（名称领头）。
+    列序与前端扁平列组一致：wideip 段 → 池段（权重→Enabled→名→监控→算法/fallback/TTL）
+    → 成员段（权重/监控/状态）→ 解析值 → server 段（server→数据中心→监控）→ vs 段（vs→监控→Enabled）。
     """
     rows: list[list] = []
     for w in chain_rows:
         wide = [w["device_hostname"], w["name"], w["rtype"] or "-", w["lb_mode"] or "-"]
-        empty_pool = ["-"] * 7  # 池Order/池Ratio/池名/池监控/池算法/fallback/TTL
-        empty_member = ["", "", "", "", "-"]  # 成员Order/成员Ratio/成员监控/数据中心/状态
+
+        def empty_member(label: str) -> list[str]:
+            # 成员Order/成员Ratio/成员监控/成员Enabled/解析值/server/数据中心/server监控/vs/vs监控/vsEnabled
+            # 回退行（无池 / 池无成员）只有解析值有名字，成员状态给 '-'
+            return ["", "", "", "-", label, "", "", "", "", "", ""]
+
         if not w["pools"]:
-            rows.append(wide + empty_pool + [w["name"]] + empty_member)
+            rows.append(wide + ["-"] * 8 + empty_member(w["name"]))
             continue
         for p in w["pools"]:
             algo = " / ".join(x for x in (p["lb_mode"], p["alternate_mode"]) if x) or "-"
             fallback = (p["fallback_mode"] or "") + (f"（{p['fallback_ip']}）" if p["fallback_ip"] else "")
             pool_seg = [
-                "、".join(str(x) for x in sorted({m["order"] for m in p["members"] if m["order"] is not None})) or "-",
-                "、".join(str(x) for x in sorted({m["ratio"] for m in p["members"] if m["ratio"] is not None})) or "-",
+                "" if p["order"] is None else str(p["order"]),
+                # ratio 老数据没有 → 兜底 1（与前端扁平列、明细面板同口径）
+                "1" if p["ratio"] is None else str(p["ratio"]),
+                "-" if p["enabled"] is None else ("启用" if p["enabled"] else "停用"),
                 p["name"],
                 "、".join(p["monitor"]) or "-",
                 algo,
@@ -526,7 +537,7 @@ def _gtm_flat_rows(chain_rows: list[dict]) -> list[list]:
                 str(p["ttl"]) if p["ttl"] is not None else "-",
             ]
             if not p["members"]:
-                rows.append(wide + pool_seg + [p["name"]] + empty_member)
+                rows.append(wide + pool_seg + empty_member(p["name"]))
                 continue
             for m in p["members"]:
                 label = _join_ip_port(m["address"], m["port"]) if m["found"] and m["address"] else f"{m['server']}/{m['vserver']}"
@@ -535,10 +546,16 @@ def _gtm_flat_rows(chain_rows: list[dict]) -> list[list]:
                     "" if m["order"] is None else str(m["order"]),
                     "" if m["ratio"] is None else str(m["ratio"]),
                     m["monitor"],
-                    m["datacenter"],
                     _STATE_LABELS.get(state_key, "-"),
+                    label,
+                    m["server"],
+                    m["datacenter"],
+                    m["server_monitor"],
+                    m["vserver"],
+                    m["vs_monitor"],
+                    "" if m["vs_enabled"] is None else ("启用" if m["vs_enabled"] else "停用"),
                 ]
-                rows.append(wide + pool_seg + [label] + member_seg)
+                rows.append(wide + pool_seg + member_seg)
     return rows
 
 
@@ -570,7 +587,7 @@ def _xlsx_response(headers: list[str], widths: tuple, rows: list[list], title: s
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def ltm_export(request):
-    """导出 SLB 扁平宽表：GET /api/lb-chain/slb/export/?device=&search=
+    """导出 SLB 扁平宽表：GET /api/analysis/lb-chain/slb/export/?device=&search=
 
     全量导出（不分页），过滤/搜索参数与列表接口同语义。
     """
@@ -591,7 +608,7 @@ def ltm_export(request):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def gtm_export(request):
-    """导出 GSLB 扁平宽表：GET /api/lb-chain/gslb/export/?device=&rtype=&monitor=&search="""
+    """导出 GSLB 扁平宽表：GET /api/analysis/lb-chain/gslb/export/?device=&rtype=&monitor=&search="""
     qs = _device_filter(request, GtmWideip.objects.select_related("device").all())
     rtype = (request.query_params.get("rtype") or "").strip()
     if rtype:

@@ -11,11 +11,12 @@
 import pytest
 from django.conf import settings
 
-from assets.models import AddressBook, Device, Interface, Policy, Service
-from ingest.parsers.factory import ParserFactory
-from ingest.savers.firewall import AddressBookSaver, PolicySaver, ServiceSaver
-from ingest.savers.interface import InterfaceSaver
-from ingest.savers.registry import build_saver_payloads
+from assets.models import Device
+from configs.models import AddressBook, Interface, Policy, Service
+from configs.parsers.factory import ParserFactory
+from configs.savers.firewall import AddressBookSaver, PolicySaver, ServiceSaver
+from configs.savers.interface import InterfaceSaver
+from configs.savers.registry import build_saver_payloads
 
 HILLSTONE_CONFIG = """interface ge0/1
 exit
@@ -105,9 +106,7 @@ def test_flat_manual_payload_still_accepted():
     assert Interface.objects.get(device=device, interface="eth9").mode == "access"
 
 
-# ---------------------------------------------------------------------------
 # 全厂商样例端到端：有产出 + 有 Saver 的键必须入库 >0 行
-# ---------------------------------------------------------------------------
 
 SAMPLES = [
     ("cisco_fw", "Cisco", "firewall"),
@@ -141,15 +140,10 @@ def test_sample_config_lands_in_db(fname, vendor, dtype):
 
     for saver, payload in payloads:
         created, updated = saver.save(device, payload)
-        assert created + updated > 0, (
-            f"{fname}: {type(saver).__name__} 收到键 {sorted(payload)} 却 0 行入库"
-            "——模板产出结构/字段与 Saver 不匹配（hillstone service 同类问题）"
-        )
+        assert created + updated > 0, f"{fname}: {type(saver).__name__} 收到键 {sorted(payload)} 却 0 行入库——模板产出结构/字段与 Saver 不匹配（hillstone service 同类问题）"
 
 
-# ---------------------------------------------------------------------------
 # 无样例文件厂商的内联配置端到端（F5 / A10 / Maipu / Ruijie）
-# ---------------------------------------------------------------------------
 
 _INLINE = [
     (
@@ -224,9 +218,10 @@ gtm wideip A www.example.com {
    port 80 tcp
 slb service-group sg1 tcp
     method round-robin
+    member 10.1.1.1:80
 slb virtual-server vs1 10.2.2.2
-    port 80 tcp
-       service-group sg1
+   port 80 tcp
+      service-group sg1
 """,
     ),
     (
@@ -267,12 +262,12 @@ interface GigabitEthernet0/1
 def test_inline_config_lands_in_db(cid, vendor, dtype, cfg):
     """内联配置端到端，判据同上：有产出有 Saver 必须入库 >0 行。
 
-    A10 的全部顶层键（servers/service_groups/virtual_server）目前都在
-    KNOWN_UNCONSUMED_PRODUCTS 里（无 Saver 是登记在案的缺口）——它验证的是
-    「产出键没有出现新的未消费缺口」，而不是入库行数。
+    A10 的 service_groups / virtual_server 已有 Saver（servers / account 仍是
+    登记在案的未消费缺口）；``if not payloads`` 分支防御性地覆盖「某厂商全部
+    产出键都无 Saver」的情形，验证没有出现新的未消费缺口。
     """
-    from ingest.mapping import canonical_key
-    from ingest.parsers.contract import KNOWN_UNCONSUMED_PRODUCTS
+    from configs.mapping import canonical_key
+    from configs.parsers.contract import KNOWN_UNCONSUMED_PRODUCTS
 
     parsed = ParserFactory.get_parser_by_keys(vendor, dtype).parse(cfg)
     device = Device.objects.create(hostname=f"_t_inline_{cid}", device_type=dtype)
@@ -281,9 +276,7 @@ def test_inline_config_lands_in_db(cid, vendor, dtype, cfg):
     if not payloads:
         known = KNOWN_UNCONSUMED_PRODUCTS.get(dtype, set())
         produced = {canonical_key(k) for k, v in parsed.items() if v}
-        assert produced and produced <= known, (
-            f"{cid}: 产出 {sorted(produced)} 无任何 Saver，且不在 KNOWN_UNCONSUMED_PRODUCTS"
-        )
+        assert produced and produced <= known, f"{cid}: 产出 {sorted(produced)} 无任何 Saver，且不在 KNOWN_UNCONSUMED_PRODUCTS"
         pytest.skip(f"{cid}: 全部产出键为登记在案的未消费缺口，无 Saver 可验")
 
     for saver, payload in payloads:
@@ -291,9 +284,7 @@ def test_inline_config_lands_in_db(cid, vendor, dtype, cfg):
         assert created + updated > 0, f"{cid}: {type(saver).__name__} 收到 {sorted(payload)} 却 0 行入库"
 
 
-# ---------------------------------------------------------------------------
 # 接口 enabled 三态：启用行 / 禁用行 / 无行（真机默认启用）
-# ---------------------------------------------------------------------------
 
 _H3C_STYLE = """interface GigabitEthernet1/0/1
  {up}
@@ -349,8 +340,8 @@ def test_interface_enabled_three_states(cid, vendor, template):
     is True——三处叠加的结果是**接口永远存成启用**。此测试三态逐一断言，任何一环
     回退都会红。
     """
-    from assets.models import Interface
-    from ingest.savers.interface import InterfaceSaver
+    from configs.models import Interface
+    from configs.savers.interface import InterfaceSaver
 
     parsed = ParserFactory.get_parser_by_keys(vendor, "switch").parse(template)
     device = Device.objects.create(hostname=f"_t_en_{cid}", device_type="switch")
@@ -371,8 +362,8 @@ def test_cisco_interface_shutdown_two_states():
     shutdown 行——禁用接口恒存启用。修复：字面 ``shutdown`` 行插到 interface 之后
     （带 default(1) 使行可选），与四家交换机同款。
     """
-    from assets.models import Interface
-    from ingest.savers.interface import InterfaceSaver
+    from configs.models import Interface
+    from configs.savers.interface import InterfaceSaver
 
     cfg = """interface GigabitEthernet0/0
  shutdown
@@ -402,9 +393,8 @@ interface GigabitEthernet0/1
     assert first.get("nameif") == "outside"
 
 
-# ---------------------------------------------------------------------------
 # 状态行统一模式（禁用词 {{ enabled | set(0) | default(1) }}）的落库两态
-# ---------------------------------------------------------------------------
+
 
 @pytest.mark.django_db
 def test_f5_virtual_status_two_states_after_unify():
@@ -414,8 +404,8 @@ def test_f5_virtual_status_two_states_after_unify():
     字面禁用词行（字段统一 ``enabled`` 0/1）；LtmVirtualServer.status 是 str
     字段，由 Saver 侧 ``status_enabled`` 双轨转换。
     """
-    from assets.models import LtmVirtualServer
-    from ingest.savers.lb import LBVirtualServerSaver
+    from configs.models import LtmVirtualServer
+    from configs.savers.lb import LBVirtualServerSaver
 
     cfg = """ltm virtual /Common/v1 {
     destination /Common/10.2.2.1:80
@@ -442,7 +432,7 @@ ltm virtual /Common/v2 {
 def test_manual_legacy_status_payload_still_accepted():
     """手工 payload 的 legacy 形态（status/pool_status/rule_status str）不许被统一改造弄丢——
     这是既有测试与存量 config_json 的契约。"""
-    from ingest.savers.base import status_enabled
+    from configs.savers.base import status_enabled
 
     assert status_enabled({"status": "disabled"}, "status") is False
     assert status_enabled({"status": "enabled"}, "status") is True

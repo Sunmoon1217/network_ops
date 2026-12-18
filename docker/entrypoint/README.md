@@ -1,0 +1,196 @@
+# 容器化说明（构建手册）
+
+> 这份文档只讲**怎么构建、每个镜像层为什么这么写、哪些改动会踩坑**——也就是原先散在
+> `docker/dockerfile.base` / `docker/dockerfile` / `docker/compose.yml` 注释里的内容。
+>
+> 别处的既有说明（**不在这里复述**）：
+> `AGENTS.md`「关键约定」= 项目自身的挂载点语义 / 静态托管 / env 分工 / healthcheck / gunicorn 旋钮 / 启动流程；
+> `envs/README.md`、`envs/secrets/README.md` = 变量与密钥；
+> 第三方软件的实测行为 = 技能（见 §6）。
+>
+> ⚠️ **当前镜像布局（以 `docker/compose.yml` 与 `docker/entrypoint/*.sh` 为准）**：`docker/dockerfile.base` →
+> `docker/dockerfile.venv` → `docker/dockerfile.code`（busybox + 源码 + 静态成品），由一次性容器 `code-init`
+> 把 `code` 命名卷铺满，app / worker / consumer / beat 挂 `code:/app:ro` 运行；**换代码镜像
+> 或改源码后必须重跑 `code-init`**。下面 §1–§4 讲的 `docker/dockerfile.base / docker/dockerfile.venv / docker/dockerfile`
+> 是**传统方案**（代码打进镜像），对应现在的 `docker/dockerfile.base` / `docker/dockerfile.venv` / `docker/dockerfile`，
+> 仍可构建但不再是默认部署路径。
+
+## 1. 三个文件的职责
+
+| 文件 | 职责 | 变它意味着 |
+|------|------|-----------|
+| `docker/dockerfile.base` | OS 运行时镜像：只装 `git` / `libpq5`、清系统 pip，**不含 Python 依赖** | 重建一次、长期复用；换 Python 版本 / OS / 镜像源时重建 |
+| `docker/dockerfile.venv` | Python venv 镜像：`FROM ${BASE_IMAGE}` + `/opt/venv` + 冒烟清单 | `pyproject.toml` / `uv.lock` 变了必须重建 |
+| `docker/dockerfile` | 项目镜像：`FROM ${VENV_IMAGE}` + 源码 + **宿主机构建好的静态成品** | 每次改源码 / 入口脚本都要重建 |
+| `docker/compose.yml` | db / redis / code-init / app / worker 的编排 | 只改 env 文件的话不必重建镜像 |
+
+**三层链式继承**：
+
+```
+python:3.12-slim
+  └── docker/dockerfile.base  →  network-ops-base:py312   （OS：git / libpq5）
+        └── docker/dockerfile.venv  →  network-ops-venv:latest   （Python：/opt/venv）
+              └── docker/dockerfile  →  network-ops:latest   （项目：源码 + 静态成品）
+```
+
+**为什么拆三层**（而不是 base 一个镜像装全部）：改 `pyproject.toml` 只重建 `docker/dockerfile.venv`，不碰 OS 层；改 OS 包（`git` / `libpq5`）只重建 `docker/dockerfile.base`，venv 层复用缓存。两层的失效条件完全不同，合并成一个镜像会让"改依赖 = 重装 OS 包"或"改 OS 包 = 重装依赖"白跑一遍。
+
+## 2. 构建顺序与命令（构建上下文是仓库根目录，从根目录执行）
+
+```bash
+# ① OS 运行时镜像（改了 Python 版本 / OS / APT_MIRROR 就要重跑）
+docker build --network=host -f docker/dockerfile.base -t network-ops-base:py312 .
+
+# ② venv 镜像（改了 pyproject.toml / uv.lock 就要重跑）
+docker build --network=host -f docker/dockerfile.venv -t network-ops-venv:latest \
+    --build-arg BASE_IMAGE=network-ops-base:py312 .
+
+# ③ 静态成品：必须在**宿主机**做，镜像里不跑 pnpm / collectstatic
+cd frontend && pnpm build && cd ..
+uv run python manage.py collectstatic --noinput
+
+# ④ 项目镜像
+docker build -f docker/dockerfile -t network-ops:latest \
+    --build-arg VENV_IMAGE=network-ops-venv:latest .
+#    换 venv 镜像（app 与 worker 一起，用同一个 build arg）：
+VENV_IMAGE=registry.example.com/netops-venv:latest docker compose -f docker/compose.yml build app worker
+
+# ⑤ 换容器（构建与替换是两步，见 AGENTS.md / 技能 docker-compose-behavior 第 3 节）
+docker compose -f docker/compose.yml up -d app worker
+```
+
+- `--network=host`：构建容器默认走 Docker 自己的网络栈（`daemon.json` 的 `proxies` 只作用于拉基础镜像）。受限网络下拉 APT / PyPI 慢就加它；**加了就别再传** `--build-arg http_proxy=...`——此时容器不再有 `172.17.0.1` 这个网关，代理地址要换成宿主真实地址。
+- 三条命令都不带 `--build`：`docker compose -f docker/compose.yml up -d --build` 只构建、**不换容器**（坑与正确做法：技能 `docker-compose-behavior` 第 3 节）。
+
+## 3. `docker/dockerfile.base`（OS 运行时镜像）
+
+### 3.1 分层与取舍
+
+| 写法 | 为什么 |
+|------|--------|
+| `FROM python:3.12-slim` | Debian trixie / glibc：`manylinux` 轮子覆盖最全；代价是基础层 119MB（alpine 只有 55MB）。选型理由见本节末 |
+| 不装 `build-essential` / `libpq-dev` / `curl` | 带 C 扩展的依赖（`psycopg2-binary` / `cryptography` / `lz4` / `cffi`）都有 `cp312 manylinux` 轮子；少数只有 sdist 的纯 Python 包（`aliyun-python-sdk-*`）uv 会现场打包，但**不需要编译器**。`build-essential` 会带进 gcc / g++ / make，装进运行期镜像纯属体积 |
+| `apt-get update` 与 `install` 同一层，并加 `--no-install-recommends` | 分开会用到过期索引；不装 recommends 可避免把 git 的 `ssh-client` / `less` / `patch` 等拖进来 |
+| 运行期必须有 `git` 可执行文件 | `apps/core/repo.py` 用 GitPython（底层是 git CLI）操作配置仓库 |
+| 运行期 `libpq5` | psycopg2 用的是 `psycopg2-binary`（自带 libpq），系统库只是兜底；不需要 `libpq-dev` |
+| 删系统 pip / site-packages（路径用 `site.getsitepackages()` 取） | 基础镜像自带的那份约 7MB，依赖都将在 `docker/dockerfile.venv` 里装进 `/opt/venv`；不写死 `python3.12`，换小版本不会删错 |
+
+**为什么是 slim 而不是 alpine**：alpine 基础层小一半（55MB vs 119MB），但 musl 与 glibc 的差异会以「某个依赖没有 musllinux 轮子 → 构建期现场编译」「musl 的解析器 / 本地化行为与开发机不一致」的形式出现；本项目依赖里有 `lz4`、`protobuf`、`cryptography` 这类带 C 扩展的包，slim 的 manylinux 轮子覆盖最全、与开发机（glibc）同构。用 64MB 换掉一类构建 / 运行期不确定性，划算。
+
+**体积账**（实测三层链式继承）：
+
+| 镜像 | 累计大小 | 内容 |
+|------|---------|------|
+| `network-ops-base:py312` | ~193MB | slim 基础层 119MB + git 及其 perl 依赖 ~74MB |
+| `network-ops-venv:latest` | ~332MB | 再加 `/opt/venv` ~139MB |
+| `network-ops:latest` | ~344MB | 再加源码 + 静态成品 ~12MB |
+
+大头是 **Debian 的 git 硬依赖 `perl` / `perl-modules` / `git-man`（约 58MB）**——`--no-install-recommends` 省不掉（它们是 `Depends`），alpine 的 git 则不拖 perl。这是选 slim 的固定成本，不是可以再「优化」掉的浪费。
+
+## 3.5 `docker/dockerfile.venv`（Python venv 镜像）
+
+### 3.5.2 `uv sync` 的参数
+
+`uv sync --frozen --no-dev --no-install-project --active --no-cache`，一层到底（装完即清理）：
+
+| 参数 | 含义 |
+|------|------|
+| `--frozen` | 严格按 `uv.lock` 装，不重新解析 |
+| `--no-dev` | 不装 dev 组（pytest / ruff） |
+| `--no-install-project` | 不装项目自身——源码这时还没 COPY 进来 |
+| `--active` | 装进 `VIRTUAL_ENV`（`/opt/venv`），而不是另建 `.venv` |
+| `--no-cache` | 不读也不写缓存，层里不留 `~/.cache/uv` |
+
+### 3.5.3 冒烟自检（**契约：与 `dependencies` 对齐**）
+
+```dockerfile
+RUN python -c "import importlib.metadata as m; [__import__(n) for n in (...)]; print('deps ok:', {...})"
+```
+
+- **清单必须与 `pyproject.toml` 的 `dependencies` 一致**：漏检的包会让这里"看起来构建成功"，到 `docker/dockerfile` 运行期（甚至只在某个功能被调用时）才 `ModuleNotFoundError`。**加依赖要改两处**。
+- 版本号只能走 `importlib.metadata`——`ttp` 这类包没有 `__version__`。
+
+### 3.5.4 镜像源
+
+- `UV_DEFAULT_INDEX`（继承自 `docker/dockerfile.base`）：⚠️ Python 包**只能**用 uv 自己的变量（uv 不读 `pip.conf` / `PIP_*`）；且 `uv.lock` 固化了 registry 与 wheel URL → **换源后必须 `uv lock` 重解析**。细节与实测：技能 `uv-package-and-lockfile`。
+
+### 3.5.5 刻意不定义 `CMD` / `ENTRYPOINT`
+
+本镜像只有环境、单独 `docker run` 跑不起来。一旦写了会被项目镜像**继承**，等于把 gunicorn 参数钉回镜像、`envs/gunicorn.env` 的 `GUNICORN_*` 就调不动了（命令整条在 `docker/entrypoint/app.sh` 里拼）。
+
+### 3.6 `docker/dockerfile.base` 的镜像源（APT_MIRROR）
+
+- `APT_MIRROR`：`sed` 替换 `/etc/apt/sources.list.d/debian.sources` 里的 `deb.debian.org`（deb822 格式；只换主机名，`/debian` 与 `/debian-security` 两个路径保持不变）。
+
+## 4. `docker/dockerfile`（项目镜像）
+
+### 4.0 FROM ${VENV_IMAGE}
+
+`docker/dockerfile` 从 `docker/dockerfile.venv` 产出的镜像继承（不再是 `docker/dockerfile.base`）。compose 的 `x-app-build` 锚点给 app / worker / consumer 传同一个 `VENV_IMAGE`，默认值 `network-ops-venv:latest`（`docker/.env` 可覆盖）。
+
+### 4.1 构建前置（镜像里不做）
+
+`frontend/dist`（`pnpm build`）与 `www`（`collectstatic`）必须是宿主机构建好的成品——镜像里没有 node，也不该在构建期跑 Django。下面的 `RUN` 会**校验**这两个目录，缺了直接构建失败并打印要执行的命令（比构建成功、运行起来才 404 好）。
+
+### 4.2 `COPY` 范围
+
+| 复制 | 不复制 |
+|------|--------|
+| `manage.py`、`pyproject.toml`、`uv.lock`、`netops/`、`apps/` | `tests/`（它依赖 dev 组的 pytest，镜像里没装） |
+| `frontend/dist`、`www`（靠 `.dockerignore` 放开） | `data/`、`.dsh/`、`frontend/src` 等（`data/*` 与 `.dsh/` 已在 `.dockerignore` 里忽略） |
+
+`frontend/dist` 与 `www` 是 `.dockerignore` 里**唯一被显式放开**的构建产物目录——改 `.dockerignore` 时别顺手加通配把这两个也忽略掉。
+
+### 4.3 挂载点（compose 定义，镜像不建目录）
+
+镜像里**没有 `mkdir` 任何挂载点**——docker 起容器时自动创建挂载目标，属主随命名卷首次播种继承（技能 `docker-mounts-and-ownership`）。运行期实际用到这几处：
+
+| 容器内 | 来源 | 用途 |
+|--------|------|------|
+| `/app` | 命名卷 `network-ops-code`（`ro`） | 代码 + 静态成品（frontend/dist、www），由 `code-init` 权威铺入 |
+| `/configs` | 命名卷 `network-ops-configrepo` | 配置仓库（每台设备一个独立 git 仓库），即 `settings.CONFIG_REPO_PATH` |
+| `/data` | 宿主 `./data` bind | 运维放文件的地方（配置原文目录默认 `/data/configs`） |
+| `/etc/netops/conf` | 宿主 `./conf` bind（`ro`） | 平台自身配置 `links.json` |
+
+宿主 `./data` 是唯一的 bind 数据目录：目录不存在时 `up` 直接失败（`driver_opts` 不会替你建），首次部署先 `mkdir -p data`。逐项语义与沿革见 [`../handbook/deploy.md`](../handbook/deploy.md)。
+
+### 4.4 git 提交身份
+
+`git config --system user.name / user.email`：容器主机名没有域名段，git 自己推断不出邮箱、**root 也提交不了**，而配置仓库每次导入都要 commit。原因与复现：技能 `git-in-containers`。
+
+### 4.5 刻意**不放** `safe.directory`（⚠️ 改回去时必须加回）
+
+现在配置仓库是命名卷 + root，仓库属主与进程用户一致，用不到 `safe.directory`。**一旦**改回 bind、或给容器加 `user:`（uid 与卷不符），必须补回**镜像层**的：
+
+```dockerfile
+RUN git config --system --add safe.directory '*'
+```
+
+否则 GitPython 走 git CLI 会因 `dubious ownership` 静默失败（保存配置"成功"但仓库里什么都没提交）——技能 `git-in-containers`。
+
+### 4.6 构建期校验
+
+`django.setup()` + `from netops.asgi import application`：只有它能发现「`INSTALLED_APPS` 里某个包没装」这类问题（依赖齐全但应用注册不上）。
+
+### 4.7 不定义 `CMD`
+
+基础镜像也没有。同一镜像还要当 celery worker 用，worker 在 compose 里被整条 `command` 换掉、走不到 gunicorn；且 `CMD` 的 exec 形式不展开 `${...}`。
+
+## 5. `docker/compose.yml` 里"看不出来"的约束
+
+- **app 映射 `WEB_PORT`→容器内 8000 对外**：容器之间能不能通只取决于进程有没有在监听；宿主端口由 `docker/.env` 的 `WEB_PORT` 控制。调试用 `docker compose -f docker/compose.yml exec app python manage.py shell`。
+- app 探活用**标准库 urllib**（venv 镜像没有 curl）：`ProxyHandler({})` 等价 curl 的 `--noproxy '*'`，环境代理变量不影响探活；探 `/static/` 下的 sidecar 文件还绕开了 `ALLOWED_HOSTS` 校验，细节见 `handbook/deploy.md`「健康检查」。
+- 配置仓库卷 `network-ops-configrepo` **刻意新起名字**，不复用旧方案留下的数据卷——那里面是另一份历史，复用等于把两份不相干的历史静默合并。旧卷不会自动删除，确认空了再 `docker volume rm`。
+- **访问流的 Celery 队列与消费者**：策略展开走独立的 `access_flow` Celery 队列（`settings.CELERY_TASK_ROUTES`），由 `worker` 一并消费（command 里的 `-Q celery,access_flow` + `--concurrency=2`）。任务本体现在是 `analysis.run_access_flow_rebuild_stage`，由配置保存后建的 `core.Task`（类型 `access_flow_rebuild`）驱动、任务页可查（原 `analysis.rebuild_access_flows(device_id)` 裸消息已废弃）——队列名、stream 名、心跳键、命令名不变，但**任务名与参数都变了**：升级时 Redis 里旧消息会 `Unknown task` 或参数错位，**停 worker、清空 access_flow 队列再滚动**。曾为它单开 `worker-access` 服务做故障域隔离，**已合并**：两条链皆低频，共享 2 个并发槽的最坏代价是秒级排队，而独占服务是 +677MB/+16 进程的常驻保费；队列本身保持独立，出现主链被饿死的实测证据时，把独占服务加回来即可。`access-flow-consumer` 是 AccessFlow 的**唯一写者**：只能跑一个实例（`scale` 起多份 = 多写者，先查后合并的前提就没了），它不挂任何卷、只连 db 与 redis；探活看 redis 里的 `access_flow:heartbeat` 键（消费循环**每轮开头**盖章、TTL 300s，healthcheck 阈值 120s；心跳必须在 `XREADGROUP` **之前**盖——读超时走进 except 分支时也得盖，否则读持续失败会让心跳停更、把活着的进程判死），光看 PID 判断不了死循环卡住。**`get_redis()` 的 `socket_timeout=10` 必须 > 消费端的 `block=5000`**：两者相等时 stream 一空，服务端恰好阻塞满 5s 才回包、客户端 5s 就断读，每轮必抛 TimeoutError（实测消费循环空转 32 次/6 分钟）。背压阈值是 `ACCESS_FLOW_MAX_QUEUE`（envs/common.env 可覆盖，默认 500，2026-10 由 50000 调低）：生产者投递前查 Stream **未投递积压**（`XINFO GROUPS` 的 `lag`，不是 XLEN——XACK 不删条目，已消费的会躺到 maxlen trim 才走，用 XLEN 会把「消化完了但条目还躺着」误判成积压），超了就 `self.retry` 让路——绝不在任务里 sleep 等待（会占死 worker 进程）。**积压监控**：`manage.py queue_status`（人看表格 / `--json`，超阈值退出码 1 可接 cron）与 `/api/analysis/queue-status/`（Home 页「任务队列监控」卡片 30s 轮询）——采集口径与告警阈值见 `analysis/monitor/queue.py` 模块注释；毒消息（PEL 里重投次数高的条目）会直接点名消息 ID。
+
+## 6. 其余主题去哪儿看
+
+| 主题 | 出处 |
+|------|------|
+| 挂载与属主、卷的播种时机 | 技能 `docker-mounts-and-ownership` |
+| `${VAR}` 插值 / `$$` / `up -d --build` / 残留卷 | 技能 `docker-compose-behavior` |
+| healthcheck 的执行用户、`-U`、`--noproxy '*'`、`-d`、secrets | 技能 `container-healthchecks` |
+| 容器里的 git | 技能 `git-in-containers` |
+| uv 换源与 lock 固化 | 技能 `uv-package-and-lockfile` |
+| 变量与密钥的生成、轮换 | `envs/README.md`、`envs/secrets/README.md` |
+| 迁移 / 初始管理员 / gunicorn 旋钮 / 挂载点语义 | `AGENTS.md`「关键约定」 |

@@ -12,7 +12,8 @@ import pytest
 from openpyxl import load_workbook
 from rest_framework.test import APIClient
 
-from assets.models import Device, DeviceGroup, DeviceGroupMember, GtmPool, GtmServer, GtmVServer, GtmWideip
+from assets.models import Device, DeviceGroup, DeviceGroupMember
+from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip
 
 BASE = "/api/analysis/gslb-clusters/"
 
@@ -34,9 +35,7 @@ def _cluster_group(name: str, devices: list[Device]) -> DeviceGroup:
 
 
 def _wideip(device, name="www.example.com", rtype="A", lb_mode="global", pools=None) -> GtmWideip:
-    return GtmWideip.objects.create(
-        device=device, name=name, rtype=rtype, lb_mode=lb_mode, pools=pools if pools is not None else ["pool_dns"]
-    )
+    return GtmWideip.objects.create(device=device, name=name, rtype=rtype, lb_mode=lb_mode, pools=pools if pools is not None else ["pool_dns"])
 
 
 def _pool(device, name="pool_dns", members=None, **kwargs) -> GtmPool:
@@ -269,20 +268,18 @@ def test_facets_match_legacy_gtm_endpoint(api):
     _vserver(device, "srv1", "vs1", "10.1.1.1", "80")
 
     cluster_facets = api.get(f"{BASE}facets/").data
-    legacy_facets = api.get("/api/lb-chain/gslb/facets/").data
+    legacy_facets = api.get("/api/analysis/lb-chain/gslb/facets/").data
     assert {key: cluster_facets[key] for key in ("rtypes", "monitors")} == legacy_facets
     assert cluster_facets["rtypes"] == ["A"]
     assert "http" in cluster_facets["monitors"]
     # 单机集群：group_id 为 null，name 即设备名
-    assert cluster_facets["clusters"] == [
-        {"key": f"device-{device.id}", "name": "gtm-a", "group_id": None, "devices": ["gtm-a"]}
-    ]
+    assert cluster_facets["clusters"] == [{"key": f"device-{device.id}", "name": "gtm-a", "group_id": None, "devices": ["gtm-a"]}]
 
 
 @pytest.mark.django_db
 def test_export_flat_rows_includes_device_join_and_inconsistency(api):
     """导出：设备列是逗号拼接串，末列标出不一致；列宽与表头一一对应。"""
-    from analysis.api.gslb_clusters import CLUSTER_EXPORT_COLUMN_WIDTHS, CLUSTER_EXPORT_HEADERS
+    from analysis.api.groups.gslb import CLUSTER_EXPORT_COLUMN_WIDTHS, CLUSTER_EXPORT_HEADERS
 
     a, b = _device("gtm-a"), _device("gtm-b")
     _cluster_group("cs-gtm", [a, b])

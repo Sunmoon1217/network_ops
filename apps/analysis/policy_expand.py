@@ -1,29 +1,17 @@
 """策略展开：把 Policy 的 src/dst/service 三个 M2M 展开成访问流（AccessFlow）并合并入库。
 
-（2026-09 由 ingest 迁入 analysis：AccessFlow 是策略展开的派生/分析产物。）
+三个维度是笛卡尔积（≈343 行/策略），同一条访问流又可能出现在多台设备/多条策略上——
+所以唯一键是归一化后的**十元组**（地址三段 ×2 + protocol/port/port2 + action），
+``(device_id, policy_pk)`` 聚进同一行的 ``contexts``。
 
-一条策略的三个维度是笛卡尔积（7×7×7 ≈ 343 行/策略），但**同一条访问流可能出现在
-多台设备、多条策略上**——所以唯一键是归一化后的**十元组**（地址每侧 ip/prefix/range_end
-三段 + protocol/port/port2 三段 + **action** 一位，见 ``AccessFlow``），
-``(device_id, policy_pk)`` 作为上下文聚进同一行的 ``contexts``（dict，键
-``"<device_id>:<policy_pk>"``）。同五元组被 allow 与 deny 策略命中时是**两行**——
-展开侧按含 action 的键聚合天然分开。
-
-contexts 的键语义（别改坏）：
-
-- 键带的是**策略主键**，不是内容——同一台设备上内容重复的两条策略会各占一个键、
-  互不覆盖，这正是「设备内重复策略 / 多开」审计的数据来源；
-- 重跑/重放时同键覆盖（策略改了内容会更新），不同键各自保留，幂等；
-- 摘除按设备前缀（``f"{device_id}:"``）整体剥离，见 ``remove_device_context``。
-
-写库方式是**先查后合并 + bulk_create/bulk_update**（不是 update_or_create——逐行
-往返在万级策略下不可用）。这条路径是给**单写者**用的（见 ``analysis/access_stream.py``：
-只有 access_flow_consumer 一个进程写 AccessFlow），所以不需要 ON CONFLICT / 行锁。
+写库是**先查后合并 + bulk**，**只给单写者用**（只有 access_flow_consumer 写 AccessFlow），
+所以不需要 ON CONFLICT / 行锁。键语义、归一规则与同步语义见 handbook/analysis.md
 """
 
 from __future__ import annotations
 
 import ipaddress
+import time
 from itertools import product
 from logging import getLogger
 from typing import Any, Iterable
@@ -52,20 +40,11 @@ AddrPart = tuple[str, int, str]
 ComboKey = tuple[str, int, str, str, int, str, str, str, str, str]
 
 
-# ---------------------------------------------------------------------------
-# 归一化：唯一键的三个维度
-# ---------------------------------------------------------------------------
-
-
 def _canon_ip(value: Any) -> str | None:
-    """IP 规范化：IPv6 大小写/压缩写法（``2001:DB8::1`` vs ``2001:db8::1``）必须落到同一个键。"""
-    text = str(value or "").strip()
-    if not text:
-        return None
-    try:
-        return str(ipaddress.ip_address(text))
-    except ValueError:
-        return None
+    """IP 规范化：IPv6 大小写/压缩写法必须落到同一个键。委托给 ``netops.utils.ip``。"""
+    from netops.utils.ip import canon_ip_or_none
+
+    return canon_ip_or_none(value)
 
 
 def _host_part(ip: str) -> AddrPart:
@@ -93,8 +72,7 @@ def _addr_parts(book) -> list[AddrPart]:
         # range 没有前缀语义，prefix 固定 0；区分度靠 range_end 非空
         return [(start, 0, end)] if start and end else [ANY_ADDR]
     if kind == "addressbook":
-        # 地址簿组：展开成成员条目。空组（PolicySaver 的占位记录、或解析还没填内容）
-        # 按 any 处理——宁可保守地标成「任意」也不静默丢掉整条策略。
+        # 组展开成成员；空组（占位记录或解析还没填内容）按 any——宁可标「任意」也不丢策略
         parts: list[AddrPart] = []
         seen: set[AddrPart] = set()
         for child in book.children.all():
@@ -118,30 +96,18 @@ def _dim_parts(books: Iterable) -> list[AddrPart]:
     return parts or [ANY_ADDR]
 
 
-def _canon_port(value: Any) -> str:
-    """端口归一：空即空串（非 NULL，参与唯一约束），纯数字去掉前导零（080 == 80）。"""
-    text = str(value or "").strip()
-    return str(int(text)) if text.isdigit() else text
-
-
 def service_parts(service) -> tuple[str, str, str]:
     """一条 Service → ``(protocol, port, port2)``。
 
     protocol 取值与 ``Service.protocol`` 同一套（空值归 any）；port2 表示范围结束，
     与 port 相同或为空时归一成空串（``80-80`` 就是单端口）；icmp 等无端口的服务
-    两段皆空。
+    两段皆空。端口归一委托 ``netops.utils.ports.normalize_port``。
     """
+    from netops.utils.ports import normalize_port
+
     protocol = str(service.protocol or "").strip().lower() or ANY
-    port = _canon_port(service.port)
-    port2 = _canon_port(service.port2)
-    if port2 == port:
-        port2 = ""
+    port, port2 = normalize_port(service.port, service.port2)
     return (protocol, port, port2)
-
-
-# ---------------------------------------------------------------------------
-# 展开
-# ---------------------------------------------------------------------------
 
 
 def _context_of(policy) -> dict[str, Any]:
@@ -171,20 +137,17 @@ def expand_policy(policy) -> list[dict]:
 
     context_key = f"{policy.device_id}:{policy.pk}"
     context = _context_of(policy)
-    # action 归一进键：模型 choices 管不到「没走序列化器的手工数据」，与 _canon_port
+    # action 归一进键：模型 choices 管不到「没走序列化器的手工数据」，与端口归一
     # 同哲学——出口处兜一次底，键值恒为小写 allow/deny
     action = str(policy.action or "allow").strip().lower() or "allow"
     if action not in ("allow", "deny"):
         action = "allow"
-    return [
-        {"key": (*source, *destination, *service, action), "contexts": {context_key: context}}
-        for source, destination, service in product(sources, destinations, services)
-    ]
+    return [{"key": (*source, *destination, *service, action), "contexts": {context_key: context}} for source, destination, service in product(sources, destinations, services)]
 
 
 def collect_device_flows(device) -> list[dict]:
     """一台设备的全部策略 → 按唯一键聚合后的展开结果（不含上下文摘除，那是入库的事）。"""
-    from assets.models import AddressBook, Policy
+    from configs.models import AddressBook, Policy
 
     policies = (
         Policy.objects.filter(device=device)
@@ -198,21 +161,28 @@ def collect_device_flows(device) -> list[dict]:
         .order_by("order")
     )
 
+    # 计时口径：查询 = 主表 + prefetch 取数，展开 = 笛卡尔积 + 聚合（纯 CPU）
+    started = time.perf_counter()
+    policy_list = list(policies)
+    query_ms = (time.perf_counter() - started) * 1000
+
     merged: dict[ComboKey, dict] = {}
-    count = 0
-    for policy in policies:
-        count += 1
+    expand_started = time.perf_counter()
+    for policy in policy_list:
         for flow in expand_policy(policy):
             key: ComboKey = flow["key"]
             bucket = merged.setdefault(key, {"key": key, "contexts": {}})
             bucket["contexts"].update(flow["contexts"])
-    logger.debug("设备 %s 展开 %s 条策略 → %s 个访问流", device.hostname, count, len(merged))
+    expand_ms = (time.perf_counter() - expand_started) * 1000
+    logger.info(
+        "[访问流计时] 设备=%s 策略=%d 组合=%d 查询=%dms 展开=%dms",
+        device.hostname,
+        len(policy_list),
+        len(merged),
+        round(query_ms),
+        round(expand_ms),
+    )
     return list(merged.values())
-
-
-# ---------------------------------------------------------------------------
-# 合并入库（先查后合并 + bulk；单写者前提）
-# ---------------------------------------------------------------------------
 
 
 def _row_key(row: AccessFlow) -> ComboKey:
@@ -280,9 +250,11 @@ def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
 
     existing: dict[ComboKey, AccessFlow] = {}
     keys = list(merged)
+    fetch_started = time.perf_counter()
     for start in range(0, len(keys), _CHUNK):
         for row in AccessFlow.objects.filter(_key_query(keys[start : start + _CHUNK])):
             existing[_row_key(row)] = row
+    fetch_ms = (time.perf_counter() - fetch_started) * 1000
 
     to_create: list[AccessFlow] = []
     to_update: list[AccessFlow] = []
@@ -316,31 +288,32 @@ def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
         row.policy_ids = _policy_ids(merged_contexts)
         to_update.append(row)
 
+    write_started = time.perf_counter()
     with transaction.atomic():
         if to_create:
             AccessFlow.objects.bulk_create(to_create, batch_size=500)
         if to_update:
             _touch(to_update)
+    write_ms = (time.perf_counter() - write_started) * 1000
+    logger.info(
+        "[访问流计时] upsert 键=%d 查已存在=%dms 写库=%dms 新建=%d 更新=%d",
+        len(keys),
+        round(fetch_ms),
+        round(write_ms),
+        len(to_create),
+        len(to_update),
+    )
     return (len(to_create), len(to_update))
-
-
-# ---------------------------------------------------------------------------
-# 上下文摘除与整设备重建
-# ---------------------------------------------------------------------------
 
 
 def remove_device_context(device_id: int, keep_flow_keys: set[ComboKey] | None = None) -> int:
     """把一台设备从所有行的 contexts 里摘掉，返回受影响行数（行空了就整行删除）。
 
     策略变更/删除后旧 context 必须先清，否则「遗漏 / 多开」审计会残留过期数据。
-    键前缀带冒号（``"1:"`` 不会误伤 ``"11:x"``）。
-
-    ``keep_flow_keys`` 给了就保留**行键在其中**的该设备上下文——sync 语义（先合并
-    当前状态、再摘残留）靠它做到真幂等：重放同一批时 upsert 与 remove 都是空操作。
-    判据必须是**行键（十元组）**而不是 context 键：同一条策略的 context 会出现在它
-    笛卡尔积的每一行上，策略换了地址后旧行与本批是同一个 (设备, 策略) 键、行却不同，
-    按 context 键保留就漏摘了。``None`` 表示全摘。
+    ``keep_flow_keys`` 给了就保留行键在其中（十元组）的该设备上下文，这是 sync 幂等的
+    关键——判据为什么必须是行键而不是 context 键，见 handbook/analysis.md。``None`` 表示全摘。
     """
+    started = time.perf_counter()
     prefix = f"{device_id}:"
     to_update: list[AccessFlow] = []
     to_delete: list[int] = []
@@ -362,6 +335,13 @@ def remove_device_context(device_id: int, keep_flow_keys: set[ComboKey] | None =
             _touch(to_update)
         if to_delete:
             AccessFlow.objects.filter(pk__in=to_delete).delete()
+    logger.info(
+        "[访问流计时] 摘残留 设备=%d 更新=%d 删除=%d 耗时=%dms",
+        device_id,
+        len(to_update),
+        len(to_delete),
+        round((time.perf_counter() - started) * 1000),
+    )
     return len(to_update) + len(to_delete)
 
 

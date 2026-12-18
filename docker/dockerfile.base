@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1
+# 基础（OS 运行时）镜像：只装 git / libpq5 / libmariadb3，不含 Python 依赖与项目代码。
+# 分层取舍与构建命令见 entrypoint/README.md §2-§3。
+
+FROM python:3.12-slim
+
+ARG APT_MIRROR=mirrors.cloud.tencent.com
+
+# 运行期只需 git（配置仓库）、libpq5 与 libmariadb3；不装编译器/头文件，并清掉系统 pip。
+RUN set -eux; \
+    sed -i "s#://deb.debian.org#s://${APT_MIRROR}#g" /etc/apt/sources.list.d/debian.sources; \
+    apt-get update; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git libpq5 libmariadb3; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -rf "$(python -c 'import site; print(site.getsitepackages()[0])')" /usr/local/bin/pip*
