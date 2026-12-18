@@ -320,7 +320,9 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   ③ **单条命中给 `dict`、多条给 `list`**，消费方两种都要兼容；④ 内置 `IPV6` 不含点号。
 - **F5 池成员端口分隔符有两种**：普通串 / IPv4 用冒号，名字是 IPv6 字面量时用一个点号——
   `f5_ltm.ttp` 两条备选行，端口必须限纯数字，否则冒号那条会贪婪切开 IPv6 成员。
-- **互联网资产分析读快照**（2026-12）：域名清单来自 `DomainAsset`（归一键 FQDN），
+- **互联网资产分析读快照**（2026-12）：域名清单来自 `DomainAsset`（归并键
+  `fqdn#rtype#scope` 三字段联合唯一；内外网按 WideIP 来源设备是否在「外网GTM」分组判定，
+  组名 `NETOPS_EXTERNAL_GTM_GROUP` 可配），
   全量解析由 beat 条目 `internet-soft-rebuild`（投 `analysis.refresh_internet_soft`，
   手动 `manage.py rebuild_internet_soft`）落 `analysis.InternetSoftRow` 快照；
   `GET /api/analysis/internet-analysis-soft/` 与导出只查快照、不现算，

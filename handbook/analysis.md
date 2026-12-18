@@ -209,7 +209,8 @@ GSLB 设备
 整个过程只做 4 次查询（WideIP / GTM VServer / LTM VS / LTM 成员各一次），再在内存里
 索引匹配，避免逐条查库。
 
-**2026-12 起资产驱动**：域名清单与归一键（FQDN）来自 `assets.DomainAsset`
+**2026-12 起资产驱动**：域名清单与归并键（`fqdn#rtype#scope`，内外网按 WideIP 来源设备
+是否在「外网GTM」分组判定）来自 `assets.DomainAsset`
 （`sync_soft_assets` 从 GTM 配置行归并产出），不再按 GSLB 设备触发分析。
 解析与扁平住在 `analysis/internet_soft.py`；2026-12 下旬起读侧不再现算——
 全量解析落快照表 `analysis.InternetSoftRow`（重建入口见下节），
@@ -236,17 +237,19 @@ GSLB 设备
 ### 软资产全字段大表（internet-asset-soft，2026-12）
 
 **重建（写侧）**：`rebuild_internet_soft`（`analysis/internet_soft.py`）对全部
-`DomainAsset` 逐域名解析链路（复用一次 `_AssetIndex` + `_load_owner_records`），
+`DomainAsset` 逐资产解析链路（复用一次 `_AssetIndex` + `_load_owner_records`；
+每行资产按自己的 `fqdn + rtype + scope` 过滤 WideIP，内外网与归并链路同口径），
 `build_soft_rows` 扁平成「一行 = 一条完整链路」的全字段宽表，delete + bulk_create
 单事务落 `analysis.InternetSoftRow`——`payload` 存整行、`seq` 保持展示序、
-`fqdn` 冗余列做过滤索引、`generated_at` 记重建时刻。触发：beat 周期条目
+`fqdn` 与 `asset_key`（资产归并键）冗余列做过滤索引、`generated_at` 记重建时刻。触发：beat 周期条目
 `internet-soft-rebuild`（投 `analysis.refresh_internet_soft`，默认每天，
 `INTERNET_SOFT_REBUILD_SECONDS` 可调）或手动 `manage.py rebuild_internet_soft`；
 重建期间读接口仍查旧快照，事务提交后一次性切换，重复执行幂等。
 
 **读侧**：`GET /api/analysis/internet-analysis-soft/` 对快照表分页——过滤参数经
 `_filter_domains` 在域名资产层完成（search / device / inconsistent 与列表接口同款），
-行按 fqdn `__in` 关联、按 `seq` 排序；`/export/` 出 xlsx。这是唯一的
+行按 `asset_key` `__in` 关联（同 FQDN 的内外网 / 不同 rtype 各成一行，快照互不串行）、
+按 `seq` 排序；`/export/` 出 xlsx。这是唯一的
 链路查询页，原先 7 列链路表的口径已并入。列口径要点：
 
 - **LTM 三级同构列**：`l1_*` / `l2_*` / `l3_*`（LLB / SLB / 三级级联），列组 = 设备名 /
@@ -271,8 +274,8 @@ GSLB 设备
   一份 spec，加列不会漏设宽度；CI / 设备名 / is_active / mask / SNAT 不进导出
   （与展示口径一致，接口响应里仍保留）。
 - **页面过滤器**：页面只挂 search（域名 / CI 标识）与「仅看配置不一致」——
-  域名资产是软资产（归一键 FQDN），资产查询与设备无关，链路按 FQDN 跨设备解析
-  全部部署；部署设备只是资产上的展示属性，不作为过滤维度。
+  域名资产是软资产（归并键 `fqdn#rtype#scope`），资产查询与设备无关，链路按资产维度
+  跨设备解析全部部署；部署设备只是资产上的展示属性，不作为过滤维度。
   接口的 ``device`` 参数保留（``_filter_domains`` 未动），页面不再暴露。
 - GTM 段列：WideIP（域名 / rtype / 算法 / 部署设备 / is_active）+ 池（条目 order/ratio、
   名 / 算法 / 备选 / 回退 / 回退IP / TTL / 监控 / is_active）+ 成员（order / ratio /
