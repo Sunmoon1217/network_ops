@@ -4,7 +4,8 @@
 ``analysis.InternetSoftRow``（beat 周期条目 ``internet-soft-rebuild`` 投
 ``analysis.refresh_internet_soft``，手动入口 ``manage.py rebuild_internet_soft``），
 ``/api/analysis/internet-analysis-soft/`` 只查快照表。过滤参数在域名资产层
-（``_filter_domains``）完成，行按 fqdn 关联，口径与域名资产列表一致。
+（``_filter_domains``）完成，行按资产归并键（fqdn#rtype#scope）关联，口径与
+域名资产列表一致。
 
 链路图、成员三种形态、IPv6 规范化与分隔符的取舍见 handbook/analysis.md
 """
@@ -16,7 +17,7 @@ from django.utils import timezone
 from analysis.models import InternetSoftRow
 from assets.models import DomainAsset
 from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
-from configs.services.softasset.build import normalize_fqdn
+from configs.services.softasset.build import domain_asset_key, domain_scope_for_device, external_gtm_device_ids, normalize_fqdn
 
 # 级联展开层数上限，防止 LTM 之间互相指向造成死循环
 MAX_NESTED_DEPTH = 3
@@ -157,23 +158,31 @@ def _expand_ltm_virtual(virtual: LtmVirtualServer, index: _AssetIndex, depth: in
     return node
 
 
-def _fqdn_wideips(fqdn: str) -> list[GtmWideip]:
-    """该 FQDN 在所有设备上的 WideIP 行（按归一域名匹配，主机名序）。"""
+def _domain_wideips(fqdn: str, rtype: str, scope: str) -> list[GtmWideip]:
+    """该资产（fqdn + 记录类型 + 内外网）在匹配设备上的 WideIP 行（按归一域名匹配，主机名序）。
+
+    内外网按 WideIP 来源设备是否在「外网GTM」分组判定，与归并链路同口径。
+    """
     key = normalize_fqdn(fqdn)
     if not key:
         return []
-    return [wideip for wideip in GtmWideip.objects.select_related("device").order_by("device__hostname", "name", "rtype", "pk") if normalize_fqdn(wideip.name) == key]
+    external_ids = external_gtm_device_ids()
+    return [
+        wideip
+        for wideip in GtmWideip.objects.select_related("device").order_by("device__hostname", "name", "rtype", "pk")
+        if normalize_fqdn(wideip.name) == key and (not rtype or wideip.rtype == rtype) and domain_scope_for_device(wideip.device_id, external_ids) == scope
+    ]
 
 
 def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dict:
-    """解析一个域名资产（FQDN）在所有设备上的互联网资产链路。
+    """解析一个域名资产（fqdn + rtype + scope）在匹配设备上的互联网资产链路。
 
     ``index`` 可注入：导出多个域名时复用一次构建的索引，避免逐域名全表扫。
     结果结构（wideips → pools → members → vserver/ltm）由 ``build_soft_rows``
     扁平成大表行。
     """
     index = index or _AssetIndex()
-    wideips = _fqdn_wideips(domain.fqdn)
+    wideips = _domain_wideips(domain.fqdn, domain.rtype, domain.scope)
     pool_names = {name for wideip in wideips for name in wideip.pool_names}
     device_ids = {wideip.device_id for wideip in wideips}
     # 池按「设备 + 池名」取：域名跨设备时不同设备可以有同名池
@@ -190,7 +199,8 @@ def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dic
     result: dict = {
         "id": domain.pk,
         "fqdn": domain.fqdn,
-        "rtypes": list(domain.rtypes or []),
+        "rtype": domain.rtype,
+        "scope": domain.scope,
         "devices": list(domain.devices or []),
         "wideips": [],
     }
@@ -622,14 +632,19 @@ def build_soft_rows(result: dict, owner_records: dict[str, dict] | None = None) 
 
 
 def build_all_rows() -> list[dict]:
-    """全量解析域名资产，产出大表行（fqdn 已填；顺序 = fqdn 序 × 链路产生序，即展示序）。"""
+    """全量解析域名资产，产出大表行（fqdn 已填；顺序 = 资产序 × 链路产生序，即展示序）。
+
+    每行带上资产维度：``asset_key``（归并键，快照表关联用）与 ``asset_scope``。
+    """
     rows: list[dict] = []
     index = _AssetIndex()
     owner_records = _load_owner_records()
-    for domain in DomainAsset.objects.order_by("fqdn"):
+    for domain in DomainAsset.objects.order_by("fqdn", "rtype", "scope"):
         result = analyze_domain(domain, index)
         for row in build_soft_rows(result, owner_records):
             row["fqdn"] = domain.fqdn
+            row["asset_key"] = domain_asset_key(domain.fqdn, domain.rtype, domain.scope)
+            row["asset_scope"] = domain.scope
             rows.append(row)
     return rows
 
@@ -641,7 +656,7 @@ def rebuild_internet_soft() -> int:
     """
     rows = build_all_rows()
     generated_at = timezone.now()
-    snapshots = [InternetSoftRow(seq=seq, fqdn=row["fqdn"], generated_at=generated_at, payload=row) for seq, row in enumerate(rows)]
+    snapshots = [InternetSoftRow(seq=seq, fqdn=row["fqdn"], asset_key=row["asset_key"], generated_at=generated_at, payload=row) for seq, row in enumerate(rows)]
     with transaction.atomic():
         InternetSoftRow.objects.all().delete()
         InternetSoftRow.objects.bulk_create(snapshots, batch_size=500)
@@ -649,6 +664,6 @@ def rebuild_internet_soft() -> int:
 
 
 def soft_row_queryset(params) -> QuerySet:
-    """快照行查询集：过滤参数与域名资产列表同款（``_filter_domains``），行按 fqdn 关联、按 seq 排序。"""
-    fqdns = _filter_domains(params).values_list("fqdn", flat=True)
-    return InternetSoftRow.objects.filter(fqdn__in=fqdns).order_by("seq")
+    """快照行查询集：过滤参数与域名资产列表同款，行按资产归并键关联、按 seq 排序。"""
+    asset_keys = [domain_asset_key(fqdn, rtype, scope) for fqdn, rtype, scope in _filter_domains(params).values_list("fqdn", "rtype", "scope")]
+    return InternetSoftRow.objects.filter(asset_key__in=asset_keys).order_by("seq")
