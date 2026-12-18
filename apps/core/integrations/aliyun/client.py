@@ -108,15 +108,19 @@ def _client_for(cfg: dict, account: str) -> ASClient:
 #: 「没响应」在传输层分不清原因，排查顺序固定写进错误里，省得现场从头猜
 TRIAGE = "按序排查：网关地址与端口可达、该 action 已在网关注册、进程 *_proxy 未劫持内网地址"
 
+#: ASAPI 实际出站方法：不显式设方法，就是 AsapiRequest 的默认 GET（见 AliyunASAPI.call）
+EFFECTIVE_METHOD = "GET"
+
 
 def _call_error(spec: ApiSpec, endpoint: str, timeout: int, reason: str, triage: bool = False) -> RuntimeError:
     """出站失败统一成一条带上下文的错误：动作 / 方法 / 网关 / 超时都写进去。
 
     Args:
-        reason: 失败原因（SDK 异常文本，或空应答的说明）。
+        reason: 失败原因（SDK 异常文本，或空应答的说明）。方法取 EFFECTIVE_METHOD（真实出站口径），
+            不用 spec.method——那只是产品 SDK 的记录值，写进错误里会把排障带偏。
         triage: 是否追加 TRIAGE 排查方向；空应答分不清网关不可达还是 action 未注册。
     """
-    message = f"阿里云 ASAPI 调用失败：{spec.action}（{spec.method} {endpoint}，超时 {timeout}s）- {reason}"
+    message = f"阿里云 ASAPI 调用失败：{spec.action}（{EFFECTIVE_METHOD} {endpoint}，超时 {timeout}s）- {reason}"
     if triage or "timed out" in reason:
         message += f"。{TRIAGE}"
     return RuntimeError(message)
