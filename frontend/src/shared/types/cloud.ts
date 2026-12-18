@@ -116,6 +116,8 @@ export interface AliyunLbBackendServer {
   weight: number | null
   server_type: string
   is_backup: boolean
+  /** 后端健康状态（运行态探测：normal / abnormal / unavailable，空=未采到） */
+  health_status: string
   created_at: string
   updated_at: string
 }

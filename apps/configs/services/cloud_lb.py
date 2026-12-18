@@ -149,12 +149,19 @@ def _replace_listeners(load_balancer: AliyunLoadBalancer, instance: dict, group_
     AliyunProtocol.objects.bulk_create(protocol_rows, batch_size=500)
 
 
+def _health_of(health: dict[str, str], server_id: str, address: str, port: str) -> str:
+    """后端健康状态按「后端标识:后端端口」匹配；云侧只给 IP 时用地址兜底，匹配不到留空。"""
+    return health.get(f"{server_id}:{port}") or health.get(f"{address}:{port}") or ""
+
+
 def _replace_server_groups(load_balancer: AliyunLoadBalancer, instance: dict) -> dict[str, str]:
     """服务器组与后端重建；返回 ``组 ID → 组名``（监听行要用它填冗余字段）。
 
-    主备组的两个后端靠 ``is_backup`` 标记主 / 备。
+    主备组的两个后端靠 ``is_backup`` 标记主 / 备；``backend_health`` 是采集侧按监听探到的
+    运行态，匹配得上才写，写空表示「没采到」而不是「不健康」。
     """
     groups = [group for group in instance.get("server_groups") or [] if group.get("server_group_id")]
+    health = instance.get("backend_health") or {}
     AliyunLbServerGroup.objects.filter(load_balancer=load_balancer).delete()
 
     group_rows = {
@@ -176,15 +183,18 @@ def _replace_server_groups(load_balancer: AliyunLoadBalancer, instance: dict) ->
             server_id = str(backend.get("server_id") or backend.get("address") or "")
             if not server_id:
                 continue
+            address = str(backend.get("address") or "")
+            port = str(backend.get("port") or "")
             backends.append(
                 AliyunLbBackendServer(
                     server_group=server_group,
                     server_id=server_id,
-                    address=str(backend.get("address") or ""),
-                    port=str(backend.get("port") or ""),
+                    address=address,
+                    port=port,
                     weight=_as_int(backend.get("weight")),
                     server_type=str(backend.get("server_type") or ""),
                     is_backup=bool(backend.get("is_backup")),
+                    health_status=_health_of(health, server_id, address, port),
                 )
             )
     AliyunLbBackendServer.objects.bulk_create(backends, batch_size=500)

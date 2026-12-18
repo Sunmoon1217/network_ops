@@ -205,6 +205,11 @@ def ready(self):
 对比——「action 未注册」「网关不可达」「SDK 入口不对」在传输层都只表现为 read timed out，只能
 这样二分。命令只发读接口、不写库，全部失败退出码 1。
 
+**名称表允许先登记动作、采集侧后接**：`slb.rules` / `slb.acl_attribute` /
+`slb.master_slave_server_group_attribute` 已登记但采集器还没调它们——专有云网关放行哪些动作要现场
+探（`ListTLSCipherPolicies` 就是登记后探出不可用而移除的），先登记能让 `--group slb` 一次把可用性
+与返回字段都摊出来，再决定落库形状。
+
 云资源缓存表（`AliyunVPC` / `AliyunVSwitch` / `AliyunLoadBalancer`）在 assets，见
 [`assets.md`](assets.md)「云资源缓存」：通道与数据分属两个域。
 

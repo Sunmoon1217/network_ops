@@ -658,8 +658,8 @@ class AliyunLbServerGroupAdmin(admin.ModelAdmin):
 
 @admin.register(AliyunLbBackendServer)
 class AliyunLbBackendServerAdmin(admin.ModelAdmin):
-    list_display = ("server_id", "address", "port", "weight", "is_backup", "server_type", "server_group")
-    list_filter = ("is_backup", "server_type", ("server_group", admin.RelatedOnlyFieldListFilter))
+    list_display = ("server_id", "address", "port", "weight", "is_backup", "health_status", "server_type", "server_group")
+    list_filter = ("is_backup", "health_status", "server_type", ("server_group", admin.RelatedOnlyFieldListFilter))
     autocomplete_fields = ("server_group",)
     search_fields = ("server_id", "address", "server_group__name")
     list_select_related = ("server_group",)

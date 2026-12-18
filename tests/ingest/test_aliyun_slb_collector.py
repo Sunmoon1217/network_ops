@@ -63,6 +63,10 @@ def _fake_call(overrides: dict | None = None):
             }
         if name == "DescribeLoadBalancerTCPListenerAttribute":
             return {"Status": "running", "Scheduler": "wrr", "HealthCheck": "off", "VServerGroupId": "rsp-1"}
+        if name == "DescribeHealthStatus":
+            # 同一后端在 80 下异常、在 443 下正常：归一时要取最差的那个
+            status = "abnormal" if params.get("ListenerPort") == 80 else "normal"
+            return {"BackendServers": {"BackendServer": [{"ServerId": "i-1", "Port": 8080, "ServerHealthStatus": status}]}}
         if name == "DescribeVServerGroups":
             return {"VServerGroups": {"VServerGroup": [{"ServerGroupId": "rsp-1", "VServerGroupName": "web-group"}]}}
         if name == "DescribeVServerGroupAttribute":
@@ -126,6 +130,20 @@ def test_collect_slb_normalizes_instance_listeners_and_groups(monkeypatch, db):
     assert groups["rsp-1"]["backends"][0]["server_id"] == "i-1"
     assert groups["rsp-ms-1"]["group_type"] == "master_slave"
     assert [backend["is_backup"] for backend in groups["rsp-ms-1"]["backends"]] == [False, True]
+
+    # 健康状态按监听探测，同一后端多监听冲突时取最差
+    assert instance["backend_health"] == {"i-1:8080": "abnormal"}
+
+
+def test_health_status_failure_leaves_it_empty(monkeypatch, db):
+    """健康探测失败不等于后端不健康：状态留空，实例与后端照常返回。"""
+    _enable_aliyun()
+    monkeypatch.setattr(collector, "slb_call", _fake_call({"DescribeHealthStatus": RuntimeError("denied")}))
+
+    instances = collector.collect_slb()
+
+    assert instances[0]["backend_health"] == {}
+    assert instances[0]["server_groups"]
 
 
 def test_listener_attribute_failure_does_not_break_instance(monkeypatch, db):

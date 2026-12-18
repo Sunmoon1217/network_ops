@@ -74,6 +74,8 @@ def _instance(**overrides) -> dict:
                 ],
             },
         ],
+        # 后端健康状态：按「后端ID:端口」匹配；i-2 那条云侧只给 IP，走地址兜底
+        "backend_health": {"i-1:8080": "abnormal", "10.0.0.2:8080": "normal"},
         "profiles": [
             {
                 "profile_id": "acl-1",
@@ -120,6 +122,14 @@ def test_instance_listeners_groups_and_backends_are_saved():
 
     backends = AliyunLbBackendServer.objects.filter(server_group__server_group_id="rsp-ms-1")
     assert {b.server_id: b.is_backup for b in backends} == {"i-1": False, "i-3": True}
+
+    # 健康状态是运行态快照：匹配得上才写，没探到的留空（空不等于「不健康」）
+    assert {(b.server_group.server_group_id, b.server_id): b.health_status for b in AliyunLbBackendServer.objects.all()} == {
+        ("rsp-1", "i-1"): "abnormal",
+        ("rsp-1", "i-2"): "normal",
+        ("rsp-ms-1", "i-1"): "abnormal",
+        ("rsp-ms-1", "i-3"): "",
+    }
 
 
 @pytest.mark.django_db

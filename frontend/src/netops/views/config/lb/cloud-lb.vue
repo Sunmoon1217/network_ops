@@ -59,6 +59,10 @@ const PROFILE_TAG: Record<AliyunProfileType, 'warning' | 'success'> = {
 /** 监听 → 协议参数按「协议:端口」关联（AliyunProtocol 冗余了这两个字段） */
 const protocolKey = (protocol: string, port: string) => `${(protocol || '').toUpperCase()}:${port}`
 
+/** 后端标签配色：健康探测异常优先标红，其次备机标黄（health_status 是运行态，可能为空） */
+const backendTagType = (backend: AliyunLbBackendServer): 'info' | 'warning' | 'danger' =>
+  backend.health_status === 'abnormal' ? 'danger' : backend.is_backup ? 'warning' : 'info'
+
 const loadDetail = async (row: AliyunLoadBalancer) => {
   if (listenerMap.value[row.id] || detailLoading.value[row.id]) return
   detailLoading.value[row.id] = true
@@ -204,11 +208,12 @@ onMounted(() => {
                         :key="backend.id"
                         size="small"
                         class="backend-tag"
-                        :type="backend.is_backup ? 'warning' : 'info'"
+                        :type="backendTagType(backend)"
                       >
                         {{ backend.address || backend.server_id }}:{{ backend.port }}
                         <template v-if="backend.is_backup">（备）</template>
                         <template v-if="backend.weight !== null"> · 权重 {{ backend.weight }}</template>
+                        <template v-if="backend.health_status && backend.health_status !== 'normal'"> · {{ backend.health_status }}</template>
                       </el-tag>
                     </template>
                   </el-table-column>

@@ -367,7 +367,7 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 | `AliyunProtocol` | `LtmProfile` | 1:1 监听：调度、健康检查、会话保持 / Cookie、各类超时、Gzip / XForwardedFor / HTTP2、TLS 策略 / 证书 / ACL 绑定 |
 | `AliyunProfile` | `LtmProfile`（对象本身） | `profile_type`：`acl` / `server_certificate` + `payload` JSON |
 | `AliyunLbServerGroup` | `LtmPool` | 组 ID（全局唯一）、`group_type`：`vserver` / `master_slave` |
-| `AliyunLbBackendServer` | `LtmPoolMember` | 后端 ID / 地址 / 端口、权重、`is_backup`（主备组的备机） |
+| `AliyunLbBackendServer` | `LtmPoolMember` | 后端 ID / 地址 / 端口、权重、`is_backup`（主备组的备机）、`health_status`（运行态探测） |
 
 几条约定：
 
@@ -385,6 +385,10 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 - **监听冗余 `server_group_name`**：列表页要展示组名，不冗余就变成逐行查组表。
 - **主备服务器组**：阿里云与普通组是两个接口（`DescribeMasterSlaveServerGroups` vs
   `DescribeVServerGroups`），采集侧合并、`group_type` 区分；主 / 备靠 `is_backup`。
+- **健康检查是两份数据，别混**：检查**配置**（方式 / URI / 阈值 / 超时）来自监听属性接口，
+  落 `AliyunProtocol.health_check`；后端**当前通不通**来自 `DescribeHealthStatus`，按监听逐个探，
+  落 `AliyunLbBackendServer.health_status`。后者是运行态，每轮同步覆盖；同一后端挂在多个监听下
+  时取最差（`abnormal` > `unavailable` > `normal`），**空串是「没探到」不是「不健康」**。
 - **同步链路**：`ingest/collectors/aliyun/slb.py` 只调 API 出 dict →
   `configs/services/cloud_lb.apply_aliyun_slb` 落库（写入权归 configs）→ 触发软资产刷新。
   命令 `python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]`。

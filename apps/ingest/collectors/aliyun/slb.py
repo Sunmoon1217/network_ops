@@ -29,6 +29,9 @@ _LISTENER_APIS: dict[str, ApiSpec] = {
 _HTTP_HEALTH_KEYS = ("HealthCheck", "HealthCheckType", "HealthCheckUri", "HealthCheckDomain", "HealthCheckHttpCode")
 _L4_HEALTH_KEYS = ("HealthCheck", "HealthCheckType", "HealthCheckConnectPort", "HealthCheckConnectTimeout", "HealthyThreshold", "UnhealthyThreshold")
 
+#: ``DescribeHealthStatus`` 的 ServerHealthStatus 取值排序；后端挂在多个监听下时取最差的那个
+_HEALTH_RANK = {"normal": 0, "unavailable": 1, "abnormal": 2}
+
 
 def _pages(account: str) -> list[dict]:
     """按 PageNumber 翻页取全部 SLB 实例。"""
@@ -104,6 +107,34 @@ def _collect_listeners(account: str, load_balancer_id: str) -> list[dict]:
             }
         )
     return listeners
+
+
+def _collect_health_status(account: str, load_balancer_id: str, listeners: list[dict]) -> dict[str, str]:
+    """按监听探后端健康状态，归一成 ``后端标识:后端端口 -> 状态``。
+
+    这是运行态不是配置：``DescribeHealthStatus`` 只能按监听查，所以逐监听一次调用。单监听
+    失败只 warning（该监听的后端状态留空），不影响其余监听与实例本身。
+    """
+    health: dict[str, str] = {}
+    for listener in listeners:
+        port = str(listener.get("port") or "")
+        protocol = str(listener.get("protocol") or "").lower()
+        if not port or protocol not in _LISTENER_APIS:
+            continue
+        try:
+            payload = slb_call(account, aliyunapi.slb.health_status, LoadBalancerId=load_balancer_id, ListenerPort=int(port), ListenerProtocol=protocol)
+        except Exception as exc:
+            logger.warning("SLB 后端健康状态采集失败 %s %s:%s - %s", load_balancer_id, protocol, port, exc)
+            continue
+        for backend in (payload.get("BackendServers") or {}).get("BackendServer") or []:
+            server_id = str(backend.get("ServerId") or backend.get("ServerIp") or "")
+            status = str(backend.get("ServerHealthStatus") or "")
+            if not server_id or not status:
+                continue
+            key = f"{server_id}:{backend.get('Port') or ''}"
+            if _HEALTH_RANK.get(status, 0) >= _HEALTH_RANK.get(health.get(key, ""), -1):
+                health[key] = status
+    return health
 
 
 def _collect_profiles(account: str) -> list[dict]:
@@ -283,6 +314,11 @@ def collect_slb(account: str | None = None) -> list[dict]:
         except Exception as exc:
             logger.warning("SLB 服务器组采集失败 %s - %s", load_balancer_id, exc)
             instance["server_groups"] = []
+        try:
+            instance["backend_health"] = _collect_health_status(account, load_balancer_id, instance["listeners"])
+        except Exception as exc:
+            logger.warning("SLB 后端健康状态采集失败 %s - %s", load_balancer_id, exc)
+            instance["backend_health"] = {}
         instance["profiles"] = profiles
         instances.append(instance)
     return instances

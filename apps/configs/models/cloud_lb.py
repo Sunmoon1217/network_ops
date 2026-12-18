@@ -180,7 +180,12 @@ class AliyunLbServerGroup(models.Model):
 
 
 class AliyunLbBackendServer(models.Model):
-    """后端服务器：权重、后端端口与主备标记，对应本地 ``LtmPoolMember``。"""
+    """后端服务器：权重、后端端口与主备标记，对应本地 ``LtmPoolMember``。
+
+    ``health_status`` 是 ``DescribeHealthStatus`` 的**运行态**探测结果（normal / abnormal /
+    unavailable，空=未采到），不是配置：每次同步都会覆盖，同一后端挂在多个监听下时记
+    最差的那个。
+    """
 
     server_group = models.ForeignKey(AliyunLbServerGroup, on_delete=models.CASCADE, related_name="backends", verbose_name="所属服务器组")
     server_id = models.CharField(max_length=128, verbose_name="后端 ID")
@@ -189,6 +194,7 @@ class AliyunLbBackendServer(models.Model):
     weight = models.IntegerField(null=True, blank=True, verbose_name="权重")
     server_type = models.CharField(max_length=16, blank=True, default="", verbose_name="后端类型")
     is_backup = models.BooleanField(default=False, verbose_name="是否备机")
+    health_status = models.CharField(max_length=16, blank=True, default="", verbose_name="健康状态")
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
