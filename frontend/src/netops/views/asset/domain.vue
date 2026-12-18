@@ -2,7 +2,8 @@
 /**
  * 域名资产（/asset/domain）：sync_soft_assets 从 GTM 配置行归并产出的软资产，只读。
  *
- * 展开行 = 证据链（T4 详情展开）：按归一键 FQDN 反查配置行、覆盖 GTM 全部参数——
+ * 一行 = fqdn + 记录类型 + 内外网（同一 FQDN 在不同维度可拆多行）。展开行 = 证据链
+ * （T4 详情展开）：按资产维度反查配置行、覆盖 GTM 全部参数——
  * WideIP（记录类型 / 负载算法 / 池及 order、ratio）→ 池（lb / alternate / fallback
  * 模式、回退 IP、TTL、监控）→ 成员（状态 / order / ratio / 监控）→ 解析到的
  * GTM 虚拟服务器（地址 / 端口 / 监控 / 启用）与 GTM 服务器（数据中心 / 监控 / 产品类型）。
@@ -40,7 +41,7 @@ const loadEvidence = async (row: DomainAsset) => {
     const res = await getDomainAssetEvidence(row.id)
     evidenceMap.value[row.id] = res.data as DomainEvidence
   } catch {
-    evidenceMap.value[row.id] = { fqdn: row.fqdn, sources: [] }
+    evidenceMap.value[row.id] = { fqdn: row.fqdn, rtype: row.rtype, scope: row.scope, sources: [] }
     ElMessage.error('获取证据链失败')
   } finally {
     evidenceLoading.value[row.id] = false
@@ -48,6 +49,9 @@ const loadEvidence = async (row: DomainAsset) => {
 }
 
 const formatTarget = (ip: string, port: string) => (ip ? (port ? `${ip}#${port}` : ip) : '')
+
+/** 内外网取值 → 显示文案 */
+const scopeLabel = (scope: string) => (scope === 'external' ? '外网' : '内网')
 
 onMounted(fetchAll)
 </script>
@@ -160,11 +164,13 @@ onMounted(fetchAll)
           </template>
         </DataColumn>
         <DataColumn prop="fqdn" label="域名" min-width="220" show-overflow-tooltip />
-        <DataColumn prop="rtypes" label="记录类型" width="120">
+        <DataColumn prop="scope" label="内外网" width="90">
           <template #default="{ row }">
-            <el-tag v-for="rtype in row.rtypes" :key="rtype" size="small" class="tag-gap">{{ rtype }}</el-tag>
-            <span v-if="!row.rtypes.length">—</span>
+            <el-tag :type="row.scope === 'external' ? 'warning' : 'info'" size="small">{{ scopeLabel(row.scope) }}</el-tag>
           </template>
+        </DataColumn>
+        <DataColumn prop="rtype" label="记录类型" width="110">
+          <template #default="{ row }">{{ row.rtype || '—' }}</template>
         </DataColumn>
         <DataColumn prop="lb_mode" label="负载算法" width="130" />
         <DataColumn prop="ttl" label="TTL" width="80">
@@ -198,7 +204,6 @@ onMounted(fetchAll)
 .panel { padding: 4px 0 4px 48px; }
 .panel-row { line-height: 24px; color: var(--el-text-color-regular); }
 .cell-k { color: var(--el-text-color-secondary); }
-.tag-gap { margin-right: 4px; }
 
 .evidence { margin-top: 10px; max-width: 480px; }
 .section-title { margin: 12px 0 6px; font-weight: 600; }

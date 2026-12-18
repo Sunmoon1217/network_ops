@@ -1,12 +1,16 @@
 /** 软资产（T4）：由 GTM / LTM 配置行归并产出，接口只读。 */
 
-/** 域名资产：一个 FQDN 一条，记录类型是行内多值。 */
+/** 域名资产内外网取值 */
+export type DomainScope = 'internal' | 'external'
+
+/** 域名资产：一条 = fqdn + 记录类型 + 内外网（同一 FQDN 可拆多行）。 */
 export interface DomainAsset {
   id: number
   ci_id: string
   name: string
   fqdn: string
-  rtypes: string[]
+  rtype: string
+  scope: DomainScope
   ttl: number | null
   lb_mode: string
   pools: string[]
@@ -100,9 +104,11 @@ export interface DomainEvidenceSource {
   }[]
 }
 
-/** 域名资产的 GTM 证据链响应 */
+/** 域名资产的 GTM 证据链响应（按资产维度 fqdn + 记录类型 + 内外网过滤） */
 export interface DomainEvidence {
   fqdn: string
+  rtype: string
+  scope: string
   sources: DomainEvidenceSource[]
 }
 

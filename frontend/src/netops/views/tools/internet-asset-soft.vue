@@ -20,14 +20,17 @@ const { data, loading, search, page, pageSize, total, fetchData, refetch, pagePa
 
 const onlyInconsistent = ref(false)
 
-// 域名资产是软资产（归一键 FQDN），查询与设备无关：链路按 FQDN 跨设备解析
-// 全部部署，页面只挂资产标识（search）与归并质量（仅看配置不一致）两个过滤器
+// 域名资产是软资产（归并键 fqdn#rtype#scope），查询与设备无关：链路按资产维度
+// 跨设备解析全部部署，页面只挂资产标识（search）与归并质量（仅看配置不一致）两个过滤器
 const fetchAll = () =>
   fetchData(() =>
     getInternetAssetSoftRows(pageParams({ inconsistent: onlyInconsistent.value ? 'true' : undefined })),
   )
 
 watch(onlyInconsistent, resetAndFetch)
+
+/** 资产内外网取值 → 显示文案 */
+const scopeText = (scope: string | undefined): string => (scope === 'external' ? '外网' : scope === 'internal' ? '内网' : '')
 
 /**
  * 导出当前过滤条件下的全字段大表为 xlsx（列序与页面展示列一致）。
@@ -152,6 +155,9 @@ onMounted(fetchAll)
           <template #default="{ row }">
             <span class="mono strong">{{ row.wideip || '-' }}</span>
             <el-tag v-if="row.rtype" size="small" type="info" class="tag-gap">{{ row.rtype }}</el-tag>
+            <el-tag v-if="scopeText(row.asset_scope)" size="small" :type="row.asset_scope === 'external' ? 'warning' : 'success'" class="tag-gap">
+              {{ scopeText(row.asset_scope) }}
+            </el-tag>
           </template>
         </DataColumn>
 
