@@ -133,9 +133,11 @@ payload 里多余的键一律忽略：滚动升级期队列中的在途消息仍
   的分类卡片**；**`link_group`（scope）作用于使用率折线图**——折线图的面板与 scope 列表
   **由前端声明**（`Bandwidth.vue` 的 `CHARTS` 常量），总览卡片按 `LINK_TYPES` 常量聚合，
   后端不存这两套展示定义——新增 scope 或类型只需前端加一行。
-- `conf/links.json` 是**种子数据**（只含 targets，**不入库、可以不存在**）：`python manage.py migrate_links_to_db [--file x.json]`
-  按自然键全量同步（upsert + 删多余行，幂等）；`DASHBOARD_LINKS_FILE` 只指这个种子文件，
-  默认种子缺失时命令跳过并提示（显式 `--file` 缺失才报错）；测试用随仓库的 `tests/ingest/fixtures/links_seed.json`。
+- `conf/links.json` 是**种子数据**（只含 targets，**不入库、可以不存在**）：`python manage.py migrate_links_to_db [--file x.csv]`
+  按自然键全量同步（upsert + 删多余行，幂等）；种子文件支持 **JSON / YAML / CSV**（格式按扩展名识别，
+  `--format` 可显式指定，CSV 表头即字段名、空单元格走默认值）；`DASHBOARD_LINKS_FILE` 只指这个种子文件，
+  默认种子缺失时命令跳过并提示（显式 `--file` 缺失才报错）；测试用随仓库的 `tests/ingest/fixtures/links_seed.json`
+  （同内容的 `.csv` / `.yaml` 各一份）。
 - `subject` 是稳定数据键，`label` 可随意改；`host` / `ifname` 只给采集侧。
 - `link_config.load_links_config()` 默认读数据库（空表视为未初始化，返回空配置——读接口
   下发空 meta 画空图框，不报错；导入种子后即有数据），显式传文件

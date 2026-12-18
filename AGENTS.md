@@ -47,7 +47,7 @@ network_ops/
 ├── frontend/        # Vue 3 + TS + Vite 双入口；src/{shared,netops,dashboard} 三层，dist/ 由 Django（whitenoise / SPA 视图）托管
 ├── docker/          # 容器编排与镜像：compose.yml（+ compose.db.yml PG 覆盖）/ dockerfile{,.base,.venv,.code} / entrypoint/（容器入口脚本 + 容器化构建手册）/ .env 插值文件
 ├── envs/            # common.env 唯一维护点（现场值 + 本机部署拓扑 + DJANGO_ENV）+ db.env/gunicorn.env + secrets/（凭据，不入库）
-├── conf/            # 链路种子 links.json 的可选位置（不入库，缺失时 migrate_links_to_db 跳过）；运行时只读挂 /etc/netops/conf
+├── conf/            # 链路 / 巡检目标种子文件（json/yaml/csv）的可选位置（不入库，缺失时 migrate_links_to_db 跳过）；运行时只读挂 /etc/netops/conf
 ├── handbook/        # 设计说明（索引 handbook/README.md）；不入镜像
 ├── scripts/         # deploy-host.sh + switch-branch / setup-git-hooks
 ├── tests/           # 按应用分目录，pytest testpaths 指向此处
@@ -129,7 +129,8 @@ uv run python manage.py queue_status          # 队列积压巡检（--json；�
 uv run python manage.py queue_backlog         # 积压明细（--json / --limit）
 uv run python manage.py reparse | import_server_owners   # 见 handbook/ingest.md
 uv run python manage.py rebuild_internet_soft   # 软资产大表快照重建（beat 周期条目同款）
-uv run python manage.py migrate_links_to_db [--file x.json]   # 链路种子配置同步进数据库（幂等）
+uv run python manage.py migrate_links_to_db [--file x.csv]    # 链路种子同步进数据库（json/yaml/csv，幂等）
+uv run python manage.py import_inspection_targets --file x.csv [--prune] [--dry-run]   # 巡检目标批量导入
 uv run python scripts/purge_configs.py --device <H> [--yes]   # 清理配置解析产物（默认 dry-run）
 uv run python manage.py sync_soft_assets [--type all|domain|lb] [--dry-run]   # GTM/LTM/云 SLB → 软资产
 uv run python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]      # 阿里云 SLB → 配置行
