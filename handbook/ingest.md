@@ -390,6 +390,8 @@ LtmProfile / LtmIRule / LtmPersist 走「Saver 调用序列化器」路径（`Ba
 | 命令 | 用途 |
 |------|------|
 | `manage.py reparse` | 重跑已入库配置的解析与入库（`force_parse` 语义） |
+| `manage.py migrate_links_to_db` | 链路采集目标种子文件（json/yaml/csv）全量同步进库（幂等，删库里多余行） |
+| `manage.py import_inspection_targets` | 巡检目标批量导入（json/yaml/csv；默认增量 upsert，`--prune` 才删多余行） |
 | `manage.py import_server_owners` | xlsx 导入服务器负责人 |
 | `python scripts/purge_configs.py` | 清理配置解析产物（默认 dry-run，含 analysis 的缓存）——**独立脚本，不是管理命令** |
 
@@ -479,8 +481,9 @@ ingest 链路采集目标表（LinkTarget，单表） → collectors/link_config
 python manage.py collect_dashboard                  # 投递 zabbix + autotask
 python manage.py collect_dashboard autotask         # 只投一个源
 python manage.py collect_dashboard zabbix --sync    # 本进程同步采集（采集异常直接打终端）
-python manage.py migrate_links_to_db [--file x.json] # 链路种子配置同步进数据库（幂等，upsert + 删多余行）
+python manage.py migrate_links_to_db [--file x.csv]  # 链路种子同步进数据库（json/yaml/csv，幂等，upsert + 删多余行）
 python manage.py refresh_link_cache [--check]       # 链路缓存（--check 只校验数据库链路配置）
+python manage.py import_inspection_targets --file targets.csv [--prune] [--dry-run]  # 巡检目标批量导入
 ```
 
 ## 大屏供数模型与巡检（2026-12 迁入）
@@ -501,6 +504,19 @@ python manage.py refresh_link_cache [--check]       # 链路缓存（--check 只
 接口在 `apps/ingest/api/inspection.py`（`/api/ingest/inspection-*`）；大屏巡检面板由
 物化行驱动，两条链的完整口径见 [`dashboard.md`](dashboard.md) 与本节任务名（唯一定义处
 `netops/settings/base.py`）。
+
+### 巡检目标批量导入（`inspection_import.py`）
+
+目标一行一条、现场几十上百条，只靠 admin 逐条点不现实，所以给一个文件入口：
+`manage.py import_inspection_targets --file targets.csv [--prune] [--dry-run]`。文件读取与链路种子
+共用 `netops.config.load_config_file`（JSON / YAML / CSV，按扩展名识别，`--format` 可显式指定）。
+
+| 口径 | 约定 |
+|------|------|
+| 列 | `topic` / `host_param` / `item_param` 必填、`enabled` 可空（默认启用）；出现 `hostid` / `itemids` 直接报错——它们是采集侧解析缓存，由写库任务回写，不该由文件覆盖 |
+| 同步语义 | 默认**增量 upsert**：库里多出来的行不动（admin 手工加的目标不会被一份文件抹掉）；`--prune` 才按「文件即权威」删除，删除会级联清掉该目标的历史明细与日统计 |
+| 与链路侧的差异 | 链路种子 `migrate_links_to_db` 保持**全量同步**（它是初始化入口，「文件即权威」是它的原语义，不改） |
+| CSV 细节 | 表头即字段名；`utf-8-sig` 吃 Excel 导出的 BOM；空单元格 = 该列缺省（走字段默认值）；开关列认 `true/1/yes` 与 `false/0/no` |
 
 ## Excel 批量导入（`device_import.py`）
 
