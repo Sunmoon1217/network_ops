@@ -164,6 +164,9 @@ INTEGRATION_PROBE_SECONDS = int(os.environ.get("INTEGRATION_PROBE_SECONDS", "300
 # 探活是高频心跳：成功不建 Task，任务级异常才补失败记录（provider down 只进 IntegrationHealth）。
 INTEGRATION_PROBE_TASK_TYPE = "integration_probe"
 
+# 域名资产内外网判定：该设备分组（组名可配）内的 GTM 产生的域名归外网，其余归内网。
+EXTERNAL_GTM_GROUP = os.environ.get("NETOPS_EXTERNAL_GTM_GROUP", "外网GTM")
+
 # 大屏 payload 投递方案：False = 随消息直投；True = 暂存 Redis、只投 key（TTL 见下一项）。
 DASHBOARD_PAYLOAD_VIA_REDIS = _env_bool("DASHBOARD_PAYLOAD_VIA_REDIS", False)
 DASHBOARD_PAYLOAD_TTL = int(os.environ.get("DASHBOARD_PAYLOAD_TTL", "600"))
