@@ -75,8 +75,8 @@ export interface AliyunProtocol {
   updated_at: string
 }
 
-/** 修饰对象类型：TLS 加密策略 / 访问控制列表 / 服务器证书 */
-export type AliyunProfileType = 'tls_cipher' | 'acl' | 'server_certificate'
+/** 修饰对象类型：访问控制列表 / 服务器证书 */
+export type AliyunProfileType = 'acl' | 'server_certificate'
 
 /** 实例级修饰对象（可被多个实例复用） */
 export interface AliyunProfile {

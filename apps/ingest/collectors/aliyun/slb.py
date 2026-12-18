@@ -107,34 +107,15 @@ def _collect_listeners(account: str, load_balancer_id: str) -> list[dict]:
 
 
 def _collect_profiles(account: str) -> list[dict]:
-    """实例级修饰对象：TLS 加密策略 / 访问控制列表 / 服务器证书。
+    """实例级修饰对象：访问控制列表 / 服务器证书。
 
-    三者在阿里云是三个独立接口，形状差异大，统一成 profile_id + profile_type + payload；
-    单个接口失败只 warning，不影响其余两类与监听本身。
+    两者在阿里云是两个独立接口，形状差异大，统一成 profile_id + profile_type + payload；
+    单个接口失败只 warning，不影响其余一类与监听本身。
+
+    TLS 加密策略（``ListTLSCipherPolicies``）已移出采集：现场环境该动作不可用。监听上绑定的
+    策略 ID 不受影响，它来自监听属性接口的 ``TLSCipherPolicy``。
     """
     profiles: list[dict] = []
-
-    try:
-        payload = slb_call(account, aliyunapi.slb.tls_cipher_policies, MaxItems=100)
-        for policy in (payload.get("TLSCipherPolicies") or {}).get("TLSCipherPolicy") or []:
-            policy_id = str(policy.get("TLSCipherPolicyId") or "")
-            if not policy_id:
-                continue
-            profiles.append(
-                {
-                    "profile_id": policy_id,
-                    "name": str(policy.get("Name") or ""),
-                    "profile_type": "tls_cipher",
-                    "payload": {
-                        "tls_versions": policy.get("TLSVersions") or [],
-                        "ciphers": policy.get("Ciphers") or [],
-                        "instance_ids": policy.get("InstanceIds") or [],
-                    },
-                    "description": str(policy.get("Name") or ""),
-                }
-            )
-    except Exception as exc:
-        logger.warning("SLB TLS 加密策略采集失败 - %s", exc)
 
     try:
         payload = slb_call(account, aliyunapi.slb.acls, PageSize=100)

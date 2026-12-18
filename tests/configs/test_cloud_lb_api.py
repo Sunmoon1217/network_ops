@@ -40,7 +40,7 @@ def _instance(load_balancer_id: str = "lb-xxxx", address: str = "1.2.3.4") -> di
             },
         ],
         "profiles": [
-            {"profile_id": "tls-1", "name": "tls-policy", "profile_type": "tls_cipher", "payload": {"tls_versions": ["TLSv1.2"]}},
+            {"profile_id": "acl-1", "name": "white-list", "profile_type": "acl", "payload": {"address_ip_version": "ipv4"}},
         ],
     }
 
@@ -110,7 +110,7 @@ def test_protocol_and_profile_endpoints(api_client):
     assert row["tls_cipher_policy_id"] == "tls-1"
     assert row["load_balancer_id"] == "lb-xxxx"
 
-    res = api_client.get(f"{BASE}aliyun-profiles/", {"profile_type": "tls_cipher"})
+    res = api_client.get(f"{BASE}aliyun-profiles/", {"profile_type": "acl"})
     assert res.status_code == 200
-    assert [r["profile_id"] for r in res.data["results"]] == ["tls-1"]
-    assert res.data["results"][0]["profile_type"] == "tls_cipher"
+    assert [r["profile_id"] for r in res.data["results"]] == ["acl-1"]
+    assert res.data["results"][0]["profile_type"] == "acl"

@@ -2,7 +2,7 @@
  * 云平台 SLB（/config/cloud-lb）：阿里云负载均衡的只读配置行。
  *
  * 一页四表：实例是主表，展开行里按实例取「监听 + 协议参数」与「服务器组 + 后端」；
- * 页面底部再给一张实例级修饰对象（TLS 策略 / ACL / 证书）清单——它们可跨实例复用，
+ * 页面底部再给一张实例级修饰对象（ACL / 证书）清单——它们可跨实例复用，
  * 挂在某个实例的展开行里会重复展示。
  *
  * 数据全部只读：写入由后端 manage.py sync_aliyun_slb 负责。
@@ -48,12 +48,10 @@ const profiles = ref<AliyunProfile[]>([])
 const profilesLoading = ref(false)
 
 const PROFILE_LABEL: Record<AliyunProfileType, string> = {
-  tls_cipher: 'TLS 加密策略',
   acl: '访问控制列表',
   server_certificate: '服务器证书',
 }
-const PROFILE_TAG: Record<AliyunProfileType, 'primary' | 'warning' | 'success'> = {
-  tls_cipher: 'primary',
+const PROFILE_TAG: Record<AliyunProfileType, 'warning' | 'success'> = {
   acl: 'warning',
   server_certificate: 'success',
 }
@@ -116,12 +114,6 @@ const backendsOf = (group: Record<string, any>) => backendMap.value[group.server
 /** payload 摘要：不同类型取最能区分的那几个字段 */
 const payloadSummary = (profile: Record<string, any>) => {
   const payload = profile.payload || {}
-  if (profile.profile_type === 'tls_cipher') {
-    const versions = (payload.tls_versions as string[] | undefined)?.join('/') || ''
-    const cipherCount = (payload.ciphers as string[] | undefined)?.length ?? 0
-    const ciphers = cipherCount ? cipherCount + ' 个加密套件' : ''
-    return [versions, ciphers].filter(Boolean).join(' · ')
-  }
   if (profile.profile_type === 'acl') {
     const entries = (payload.entries as unknown[] | undefined)?.length ?? 0
     const version = (payload.entry_ip_version as string | undefined) || (payload.address_ip_version as string | undefined) || ''
@@ -253,7 +245,7 @@ onMounted(() => {
     <DataPagination v-model:page="page" v-model:page-size="pageSize" :total="total" @change="refetch" />
 
     <div class="table-wrapper profiles-wrapper">
-      <div class="panel-title">修饰对象（{{ profiles.length }}）：TLS 加密策略 / 访问控制列表 / 服务器证书</div>
+      <div class="panel-title">修饰对象（{{ profiles.length }}）：访问控制列表 / 服务器证书</div>
       <DataTable :table-key="TABLE_KEYS.cloudLbProfiles" :data="profiles" :loading="profilesLoading">
         <DataColumn prop="name" label="名称" min-width="160" show-overflow-tooltip>
           <template #default="{ row }">{{ row.name || row.profile_id }}</template>

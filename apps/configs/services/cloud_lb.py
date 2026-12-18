@@ -192,7 +192,7 @@ def _replace_server_groups(load_balancer: AliyunLoadBalancer, instance: dict) ->
 
 
 def _replace_profiles(load_balancer: AliyunLoadBalancer, instance: dict) -> None:
-    """实例级修饰对象（TLS 策略 / ACL / 证书）：以 profile_id 为自然键逐条 upsert。
+    """实例级修饰对象（ACL / 证书）：以 profile_id 为自然键逐条 upsert。
 
     这些对象可被多个实例复用，所以不只按实例删：先按 profile_id 更新 / 新建，
     实例下已消失的修饰对象由 prune 统一清理。
@@ -207,7 +207,7 @@ def _replace_profiles(load_balancer: AliyunLoadBalancer, instance: dict) -> None
             defaults={
                 "load_balancer": load_balancer,
                 "name": str(profile.get("name") or ""),
-                "profile_type": str(profile.get("profile_type") or AliyunProfile.TLS_CIPHER),
+                "profile_type": str(profile.get("profile_type") or AliyunProfile.ACL),
                 "payload": profile.get("payload") or {},
                 "description": str(profile.get("description") or ""),
             },

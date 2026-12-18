@@ -64,7 +64,6 @@ aliyunapi = Ns(
         master_slave_server_groups=ApiSpec("Slb", "2014-05-15", "DescribeMasterSlaveServerGroups"),
         acls=ApiSpec("Slb", "2014-05-15", "DescribeAccessControlLists"),
         server_certificates=ApiSpec("Slb", "2014-05-15", "DescribeServerCertificates"),
-        tls_cipher_policies=ApiSpec("Slb", "2014-05-15", "ListTLSCipherPolicies"),
     ),
 )
 

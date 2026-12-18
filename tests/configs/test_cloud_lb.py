@@ -76,12 +76,6 @@ def _instance(**overrides) -> dict:
         ],
         "profiles": [
             {
-                "profile_id": "tls-1",
-                "name": "tls-policy",
-                "profile_type": "tls_cipher",
-                "payload": {"tls_versions": ["TLSv1.2"], "ciphers": ["ECDHE-RSA-AES128-GCM-SHA256"]},
-            },
-            {
                 "profile_id": "acl-1",
                 "name": "white-list",
                 "profile_type": "acl",
@@ -251,7 +245,7 @@ def test_local_and_cloud_same_vip_merge_into_one_asset():
 
 @pytest.mark.django_db
 def test_profiles_are_saved_and_reused_across_instances():
-    """修饰对象按 profile_id 复用：两台实例引用同一个 TLS 策略只落一行。"""
+    """修饰对象按 profile_id 复用：两台实例引用同一个 ACL 只落一行。"""
     other = _instance(
         load_balancer_id="lb-yyyy",
         address="5.6.7.8",
@@ -263,9 +257,8 @@ def test_profiles_are_saved_and_reused_across_instances():
 
     apply_aliyun_slb([_instance(), other])
 
-    assert AliyunProfile.objects.count() == 3
+    assert AliyunProfile.objects.count() == 2
     by_type = {profile.profile_type: profile for profile in AliyunProfile.objects.all()}
-    assert by_type["tls_cipher"].name == "tls-policy"
-    assert by_type["tls_cipher"].payload["tls_versions"] == ["TLSv1.2"]
+    assert by_type["acl"].name == "white-list"
     assert by_type["acl"].payload["entries"] == ["1.1.1.1/32"]
     assert by_type["server_certificate"].payload["domain"] == "*.example.com"
