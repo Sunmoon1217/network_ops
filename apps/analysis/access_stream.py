@@ -113,10 +113,24 @@ _WARN_PAYLOAD_BYTES = 5 * 1024 * 1024
 
 def publish(device, flows: list[dict], client=None) -> None:
     client = client or get_redis()
+    # 计时口径：序列化 = wire 构造 + json.dumps + 载荷字节统计，投递 = XADD
+    encode_started = time.perf_counter()
     # redis 8.1 的 xadd 形如 ``fields: Dict[FieldT, EncodableT]``：FieldT 是值约束 TypeVar
     # 且嵌在不变位置，pyright 无法从 dict[str, str] 反推——运行期签名兼容，cast 掉即可。
     fields = cast("Any", encode_message(device, flows))
     size = sum(len(v.encode()) for v in fields.values())
+    encode_ms = (time.perf_counter() - encode_started) * 1000
+    add_started = time.perf_counter()
+    client.xadd(STREAM, fields, maxlen=stream_maxlen(), approximate=True)
+    add_ms = (time.perf_counter() - add_started) * 1000
+    logger.info(
+        "[访问流计时] 设备=%s 流=%d 序列化=%dms 投递=%dms 载荷=%dKB",
+        device.hostname,
+        len(flows),
+        round(encode_ms),
+        round(add_ms),
+        size // 1024,
+    )
     if size >= _WARN_PAYLOAD_BYTES:
         logger.warning(
             "访问流消息载荷 %s 字节（device=%s %s，%s 条组合）——这台设备是消费端内存大户",
@@ -125,7 +139,6 @@ def publish(device, flows: list[dict], client=None) -> None:
             device.hostname,
             len(flows),
         )
-    client.xadd(STREAM, fields, maxlen=stream_maxlen(), approximate=True)
 
 
 def decode_message(fields: dict) -> tuple[int, list[dict]]:
@@ -162,7 +175,10 @@ def handle_message(fields: dict) -> tuple[int, int]:
     """
     from analysis.policy_expand import sync_device
 
+    decode_started = time.perf_counter()
     device_id, flows = decode_message(fields)
+    decode_ms = (time.perf_counter() - decode_started) * 1000
+    logger.info("[访问流计时] 设备=%s 流=%d decode=%dms", device_id, len(flows), round(decode_ms))
     return sync_device(device_id, flows)
 
 

@@ -9,6 +9,7 @@
 """
 
 import signal
+import time
 from logging import getLogger
 from typing import cast
 
@@ -69,8 +70,6 @@ class Command(BaseCommand):
                 logger.exception("XREADGROUP 失败，5 秒后重试")
                 if once:
                     break
-                import time
-
                 time.sleep(5)
                 continue
 
@@ -120,9 +119,11 @@ class Command(BaseCommand):
             return
 
         try:
+            started = time.perf_counter()
             created, updated = handle_message(fields)
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
             client.xack(STREAM, GROUP, message_id)
-            logger.info("已入库 %s: +%s ~%s", as_str(message_id), created, updated)
+            logger.info("已入库 %s: +%s ~%s 耗时=%dms", as_str(message_id), created, updated, elapsed_ms)
         except Exception:
             # 不 ack：消息留在 PEL，等 XAUTOCLAIM 重投；持续失败靠日志暴露
             logger.exception("处理访问流消息失败（不 ack，等待重投）: %s", as_str(message_id))
