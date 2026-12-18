@@ -187,6 +187,9 @@ def test_asclient_is_reused_and_rebuilt_on_credential_change(db, monkeypatch):
 
     assert AliyunASAPI("prod").client is AliyunASAPI("prod").client
     assert len(created) == 1
+    # ASCM 签名模式必须置位：不置位时 body 是 form 编码且不带 x-ascm-sign-version，
+    # 网关不认——现场症状是请求无响应直到 read timed out。
+    assert created[0].sign_with_asapi == 1
 
     # 后台换 AK：旧 client 带着旧凭据，不能继续复用
     IntegrationCredential.objects.filter(config=row).update(access_key_id="ak2")

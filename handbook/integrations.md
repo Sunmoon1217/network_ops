@@ -172,8 +172,13 @@ def ready(self):
 与 SDK 的 Request 类对账（`tests/core/test_aliyun_asapi.py`），不参与任何请求。新增动作只需在
 `aliyunapi` 加一行 `ApiSpec`，采集器不 import 产品 SDK。
 
-三个容易踩的点：
+几个容易踩的点：
 
+- **签名模式**：`ASClient` 默认 `sign_with_asapi = 0`，POST 的 body 走 form 编码、**不带**
+  `x-ascm-sign-version` 头；ASAPI（ASCM）网关要的是 JSON body + 那个头，form 发过去不报错、
+  直接不响应，症状就是 `read timed out`。SDK 只在已废弃的 `do_request()` 里置这个标志，而
+  `do_request` 会把传输异常吞掉，所以 `_client_for` 手动置 `1`、继续用
+  `do_action_with_exception`。
 - **method**：网关按产品 SDK 的口径收 `POST`，`ApiSpec.method` 默认即 `POST`（早期
   `AliyunASAPI.call` 默认 `GET`，与在用的 SDK 请求类不一致）。
 - **HTTP 状态码不可信**：`aliyunsdkasapi` 的 `ASClient` 把服务端异常检测整段注释掉了
@@ -190,6 +195,11 @@ def ready(self):
 `ASClient` 按 `(账号, AK, region, timeout)` 缓存在模块级（`client._clients`）：一次 SLB 同步要
 发几十次请求，不能每次重建；后台换 AK 自然换 key。`endpoints.Asapi` 缺失时在装配阶段就抛
 `ImproperlyConfigured`，不会带着空网关地址把请求发出去。
+
+现场排障用 `manage.py probe_aliyun_api`：绕开采集链路逐个动作直连网关，`--group slb` 一次探完
+一个产品，再用 `--sign ascm|rpc` / `--method` / `--timeout` / `--raw` 逐个摊开变量对比——
+「action 未注册」「网关不可达」「签名模式不对」在传输层都只表现为 read timed out，只能这样二分。
+命令只发读接口、不写库，全部失败退出码 1。
 
 云资源缓存表（`AliyunVPC` / `AliyunVSwitch` / `AliyunLoadBalancer`）在 assets，见
 [`assets.md`](assets.md)「云资源缓存」：通道与数据分属两个域。

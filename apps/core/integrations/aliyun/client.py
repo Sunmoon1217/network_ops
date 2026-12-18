@@ -97,8 +97,25 @@ def _client_for(cfg: dict, account: str) -> ASClient:
             verify=False,
         )
         client.setSdkSource("network_ops")
+        # ASCM 签名模式：body 按 JSON 发并带 x-ascm-sign-version: 1.0（aliyunsdkasapi/client.py
+        # 的 _make_http_response 按这个标志分叉）。SDK 只在已废弃的 do_request() 里置位，而
+        # do_request 会吞掉传输异常，所以这里手动置位、继续用 do_action_with_exception。
+        # 不置位时 body 是 form 编码且没有签名头，网关不认——症状是请求无响应直到 read timed out。
+        # 两种模式可用 manage.py probe_aliyun_api --sign ascm|rpc 现场对比。
+        client.sign_with_asapi = 1
         _clients[key] = client
     return client
+
+
+def _call_error(spec: ApiSpec, endpoint: str, timeout: int, exc: Exception) -> RuntimeError:
+    """出站失败统一成一条带上下文的错误：动作 / 方法 / 网关 / 超时都写进去。
+
+    网关不可达与 action 未注册在传输层都只表现为「没响应」，所以超时额外给排查方向。
+    """
+    message = f"阿里云 ASAPI 调用失败：{spec.action}（{spec.method} {endpoint}，超时 {timeout}s）- {exc}"
+    if "timed out" in str(exc):
+        message += "。网关无响应，按序排查：网关地址与端口可达、该 action 已在网关注册、进程 *_proxy 未劫持内网地址"
+    return RuntimeError(message)
 
 
 class AliyunASAPI:
@@ -108,6 +125,7 @@ class AliyunASAPI:
         cfg = _config(account)
         self.account = account
         self.region = cfg["region"]
+        self.timeout = cfg["timeout"]
         self.endpoint = (cfg["endpoints"].get("Asapi") or "").strip()
         if not self.endpoint:
             raise ImproperlyConfigured(f"阿里云 {account} 账号缺少 ASAPI 网关地址（后台「外部连接配置」system=aliyun 行的 endpoints 里填 Asapi）")
@@ -135,7 +153,7 @@ class AliyunASAPI:
         try:
             response = self.client.do_action_with_exception(request)
         except (ClientException, ServerException) as exc:
-            raise RuntimeError(f"阿里云 ASAPI 调用失败：{spec.action}，错误信息：{exc}") from exc
+            raise _call_error(spec, self.endpoint, self.timeout, exc) from exc
         # ASClient 把服务端异常检测注释掉了（aliyunsdkasapi/client.py 的 _handle_single_request），
         # 网关回 4xx/5xx 不抛异常、只把应答原样返回，所以只能从应答本身判错。
         if not response:
