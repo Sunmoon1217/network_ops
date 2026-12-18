@@ -309,14 +309,16 @@ def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dic
 
 
 def _filter_domains(params) -> QuerySet:
-    """按域名资产列表接口同款参数过滤：search（fqdn/ci_id/name）/ device / inconsistent。
+    """按域名资产列表接口同款参数过滤：search（fqdn/ci_id/name）/ scope / device / inconsistent。
 
-    返回 QuerySet：读接口对它 ``values_list("fqdn", flat=True)`` 做 __in 子查询，
+    返回 QuerySet：读接口取其 (fqdn, rtype, scope) 拼归并键做 __in 关联，
     重建侧 ``list()`` 遍历解析。
     """
     qs = DomainAsset.objects.order_by("fqdn")
     if params.get("inconsistent") in ("true", "false"):
         qs = qs.filter(inconsistent=params["inconsistent"] == "true")
+    if params.get("scope") in ("internal", "external"):
+        qs = qs.filter(scope=params["scope"])
     if params.get("device"):
         qs = qs.filter(devices__contains=[params["device"]])
     term = (params.get("search") or "").strip()

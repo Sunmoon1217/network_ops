@@ -22,13 +22,21 @@ import type { DomainAsset, DomainEvidence } from '@/types'
 const { data, loading, search, page, pageSize, total, fetchData, refetch, pageParams, resetAndFetch } =
   useCrudApi()
 const onlyInconsistent = ref(false)
+/** 内外网维度切换：all 不过滤（接口不传 scope），同一 FQDN 在内外网各成一行 */
+const scopeFilter = ref<'all' | 'internal' | 'external'>('all')
 
 const fetchAll = () =>
   fetchData(() =>
-    getDomainAssets(pageParams({ inconsistent: onlyInconsistent.value ? 'true' : undefined })),
+    getDomainAssets(
+      pageParams({
+        inconsistent: onlyInconsistent.value ? 'true' : undefined,
+        scope: scopeFilter.value === 'all' ? undefined : scopeFilter.value,
+      }),
+    ),
   )
 
 watch(onlyInconsistent, resetAndFetch)
+watch(scopeFilter, resetAndFetch)
 
 /** 证据链按需加载：展开某一行时才反查该域名的配置行（避免整页 N+1） */
 const evidenceMap = ref<Record<number, DomainEvidence>>({})
@@ -59,6 +67,11 @@ onMounted(fetchAll)
 <template>
   <PageLayout title="域名资产">
     <template #actions>
+      <el-radio-group v-model="scopeFilter">
+        <el-radio-button value="all">全部</el-radio-button>
+        <el-radio-button value="internal">内网</el-radio-button>
+        <el-radio-button value="external">外网</el-radio-button>
+      </el-radio-group>
       <el-switch v-model="onlyInconsistent" active-text="仅看配置不一致" />
       <el-input v-model="search" placeholder="搜索域名 / CI 标识" clearable style="width: 220px" />
     </template>

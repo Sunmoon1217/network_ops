@@ -8,7 +8,7 @@
 import pytest
 
 from analysis.internet_soft import analyze_domain, build_soft_rows, rebuild_internet_soft
-from assets.models import CIType, ConfigurationItem, Device, DomainAsset, ServerOwner
+from assets.models import CIType, ConfigurationItem, Device, DeviceGroup, DeviceGroupMember, DomainAsset, ServerOwner
 from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
 
 
@@ -321,6 +321,31 @@ def test_soft_endpoint_returns_paginated_rows(api_client):
 
     miss = api_client.get("/api/analysis/internet-analysis-soft/", {"search": "no-such"}).data
     assert miss["count"] == 0
+
+
+@pytest.mark.django_db
+def test_soft_endpoint_filters_by_scope(api_client):
+    """内外网过滤：同一 FQDN 的内外网资产各解析各的链路，读接口按 scope 精确过滤"""
+    internal = _device("softscope-in")
+    external = _device("softscope-ext")
+    group, _ = DeviceGroup.objects.get_or_create(name="外网GTM", defaults={"group_type": "single"})
+    DeviceGroupMember.objects.get_or_create(group=group, device=external, defaults={"device_role": "member"})
+    for device in (internal, external):
+        server = GtmServer.objects.create(device=device, name="s1")
+        GtmVServer.objects.create(device=device, server=server, name="vs1", ip_address="10.1.1.1", port="80")
+        GtmWideip.objects.create(device=device, name="sc.example.com", rtype="A", pools=["pool_web"])
+        GtmPool.objects.create(device=device, name="pool_web", members=[{"server": "s1", "vserver": "vs1"}])
+    _seed_domain("sc.example.com")
+    _seed_domain("sc.example.com", scope=DomainAsset.SCOPE_EXTERNAL)
+    rebuild_internet_soft()
+
+    assert api_client.get("/api/analysis/internet-analysis-soft/").data["count"] == 2
+    internal_rows = api_client.get("/api/analysis/internet-analysis-soft/", {"scope": "internal"}).data
+    assert internal_rows["count"] == 1
+    assert internal_rows["results"][0]["asset_scope"] == "internal"
+    external_rows = api_client.get("/api/analysis/internet-analysis-soft/", {"scope": "external"}).data
+    assert external_rows["count"] == 1
+    assert external_rows["results"][0]["asset_scope"] == "external"
 
 
 @pytest.mark.django_db
