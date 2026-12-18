@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import ipaddress
+import time
 from itertools import product
 from logging import getLogger
 from typing import Any, Iterable
@@ -160,15 +161,27 @@ def collect_device_flows(device) -> list[dict]:
         .order_by("order")
     )
 
+    # 计时口径：查询 = 主表 + prefetch 取数，展开 = 笛卡尔积 + 聚合（纯 CPU）
+    started = time.perf_counter()
+    policy_list = list(policies)
+    query_ms = (time.perf_counter() - started) * 1000
+
     merged: dict[ComboKey, dict] = {}
-    count = 0
-    for policy in policies:
-        count += 1
+    expand_started = time.perf_counter()
+    for policy in policy_list:
         for flow in expand_policy(policy):
             key: ComboKey = flow["key"]
             bucket = merged.setdefault(key, {"key": key, "contexts": {}})
             bucket["contexts"].update(flow["contexts"])
-    logger.debug("设备 %s 展开 %s 条策略 → %s 个访问流", device.hostname, count, len(merged))
+    expand_ms = (time.perf_counter() - expand_started) * 1000
+    logger.info(
+        "[访问流计时] 设备=%s 策略=%d 组合=%d 查询=%dms 展开=%dms",
+        device.hostname,
+        len(policy_list),
+        len(merged),
+        round(query_ms),
+        round(expand_ms),
+    )
     return list(merged.values())
 
 
@@ -237,9 +250,11 @@ def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
 
     existing: dict[ComboKey, AccessFlow] = {}
     keys = list(merged)
+    fetch_started = time.perf_counter()
     for start in range(0, len(keys), _CHUNK):
         for row in AccessFlow.objects.filter(_key_query(keys[start : start + _CHUNK])):
             existing[_row_key(row)] = row
+    fetch_ms = (time.perf_counter() - fetch_started) * 1000
 
     to_create: list[AccessFlow] = []
     to_update: list[AccessFlow] = []
@@ -273,11 +288,21 @@ def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
         row.policy_ids = _policy_ids(merged_contexts)
         to_update.append(row)
 
+    write_started = time.perf_counter()
     with transaction.atomic():
         if to_create:
             AccessFlow.objects.bulk_create(to_create, batch_size=500)
         if to_update:
             _touch(to_update)
+    write_ms = (time.perf_counter() - write_started) * 1000
+    logger.info(
+        "[访问流计时] upsert 键=%d 查已存在=%dms 写库=%dms 新建=%d 更新=%d",
+        len(keys),
+        round(fetch_ms),
+        round(write_ms),
+        len(to_create),
+        len(to_update),
+    )
     return (len(to_create), len(to_update))
 
 
@@ -288,6 +313,7 @@ def remove_device_context(device_id: int, keep_flow_keys: set[ComboKey] | None =
     ``keep_flow_keys`` 给了就保留行键在其中（十元组）的该设备上下文，这是 sync 幂等的
     关键——判据为什么必须是行键而不是 context 键，见 handbook/analysis.md。``None`` 表示全摘。
     """
+    started = time.perf_counter()
     prefix = f"{device_id}:"
     to_update: list[AccessFlow] = []
     to_delete: list[int] = []
@@ -309,6 +335,13 @@ def remove_device_context(device_id: int, keep_flow_keys: set[ComboKey] | None =
             _touch(to_update)
         if to_delete:
             AccessFlow.objects.filter(pk__in=to_delete).delete()
+    logger.info(
+        "[访问流计时] 摘残留 设备=%d 更新=%d 删除=%d 耗时=%dms",
+        device_id,
+        len(to_update),
+        len(to_delete),
+        round((time.perf_counter() - started) * 1000),
+    )
     return len(to_update) + len(to_delete)
 
 
