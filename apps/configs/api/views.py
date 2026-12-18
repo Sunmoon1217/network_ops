@@ -548,13 +548,13 @@ class AliyunProfileViewSet(viewsets.ReadOnlyModelViewSet):
 def domain_asset_evidence(request, pk: int):
     """域名资产的 GTM 证据链: GET /api/configs/domain-assets/<pk>/evidence/
 
-    按归一键（FQDN）反查所有设备上的 WideIP → 池 → 成员 → GTM 虚拟服务器 /
-    GTM 服务器全部参数，前端资产页展开时懒加载。
+    按资产维度（fqdn + 记录类型 + 内外网）反查对应设备上的 WideIP → 池 → 成员
+    → GTM 虚拟服务器 / GTM 服务器全部参数，前端资产页展开时懒加载。
     """
     asset = DomainAsset.objects.filter(pk=pk).first()
     if asset is None:
         return Response({"error": "域名资产不存在"}, status=http_status.HTTP_404_NOT_FOUND)
-    return Response(domain_evidence(asset.fqdn))
+    return Response(domain_evidence(asset.fqdn, asset.rtype, asset.scope))
 
 
 @api_view(["GET"])

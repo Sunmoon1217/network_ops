@@ -22,6 +22,9 @@ class SoftAssetDraftLike(Protocol):
     def key(self) -> str: ...
 
     @property
+    def identity(self) -> dict: ...
+
+    @property
     def values(self) -> dict: ...
 
 
@@ -54,19 +57,21 @@ class SyncStats:
 def _apply_draft(draft: SoftAssetDraftLike, stats: SyncStats) -> None:
     ci_type, model, key_field = _SPEC[draft.kind]
     values = draft.values
+    # identity 非空时按复合归并键查找（创建时同批写入）；否则按 _SPEC 单键
+    lookup = draft.identity or {key_field: draft.key}
 
-    asset = model.objects.filter(**{key_field: draft.key}).select_related("ci").first()
+    asset = model.objects.filter(**lookup).select_related("ci").first()
     if asset is None:
         ci = ConfigurationItem.objects.create(ci_type=ci_type, name=draft.key)
-        model.objects.create(ci=ci, **{key_field: draft.key}, **values)
+        model.objects.create(ci=ci, **lookup, **values)
         stats.created += 1
         return
 
     changed = any(getattr(asset, name) != value for name, value in values.items())
+    if asset.ci.name != draft.key:
+        asset.ci.name = draft.key
+        asset.ci.save(update_fields=["name", "updated_at"])
     if not changed:
-        if asset.ci.name != draft.key:
-            asset.ci.name = draft.key
-            asset.ci.save(update_fields=["name", "updated_at"])
         stats.unchanged += 1
         return
     for name, value in values.items():
