@@ -14,7 +14,7 @@ from typing import Any
 from django.db import transaction
 from django.utils.dateparse import parse_datetime
 
-from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbServerGroup, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
+from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbRule, AliyunLbServerGroup, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
 
 #: 实例级字段（其余键是子结构或未建模的原始字段，直接忽略）
 _INSTANCE_FIELDS = (
@@ -201,6 +201,29 @@ def _replace_server_groups(load_balancer: AliyunLoadBalancer, instance: dict) ->
     return {group_id: row.name for group_id, row in saved.items() if row.name}
 
 
+def _replace_rules(load_balancer: AliyunLoadBalancer, instance: dict) -> None:
+    """转发规则整体重建：规则只属于一个实例，先删后建最简单。
+
+    目标只存服务器组 ID，组名由前端用组列表关联，省得组改名后规则行跟着脏。
+    """
+    AliyunLbRule.objects.filter(load_balancer=load_balancer).delete()
+    rows = [
+        AliyunLbRule(
+            load_balancer=load_balancer,
+            rule_id=str(rule.get("rule_id") or ""),
+            rule_name=str(rule.get("rule_name") or ""),
+            listener_port=str(rule.get("listener_port") or ""),
+            listener_protocol=str(rule.get("listener_protocol") or ""),
+            domain=str(rule.get("domain") or ""),
+            url=str(rule.get("url") or ""),
+            server_group_id=str(rule.get("server_group_id") or ""),
+        )
+        for rule in instance.get("rules") or []
+        if rule.get("rule_id")
+    ]
+    AliyunLbRule.objects.bulk_create(rows, batch_size=500)
+
+
 def _replace_profiles(load_balancer: AliyunLoadBalancer, instance: dict) -> None:
     """实例级修饰对象（ACL / 证书）：以 profile_id 为自然键逐条 upsert。
 
@@ -235,6 +258,7 @@ def apply_aliyun_slb(instances: list[dict], *, prune: bool = False) -> CloudLbSt
             load_balancer = _write_instance(instance, stats)
             group_names = _replace_server_groups(load_balancer, instance)
             _replace_listeners(load_balancer, instance, group_names)
+            _replace_rules(load_balancer, instance)
             _replace_profiles(load_balancer, instance)
             seen.add(load_balancer.load_balancer_id)
 

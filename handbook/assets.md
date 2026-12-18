@@ -358,7 +358,7 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 
 ## 云平台 SLB（`configs/models/cloud_lb.py`）
 
-云负载均衡按本地 SLB 的结构建模，六张表：
+云负载均衡按本地 SLB 的结构建模，七张表：
 
 | 表 | 对应本地模型 | 关键字段 |
 |---|---|---|
@@ -368,6 +368,7 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 | `AliyunProfile` | `LtmProfile`（对象本身） | `profile_type`：`acl` / `server_certificate` + `payload` JSON |
 | `AliyunLbServerGroup` | `LtmPool` | 组 ID（全局唯一）、`group_type`：`vserver` / `master_slave` |
 | `AliyunLbBackendServer` | `LtmPoolMember` | 后端 ID / 地址 / 端口、权重、`is_backup`（主备组的备机）、`health_status`（运行态探测） |
+| `AliyunLbRule` | —（本地没有独立的转发规则表） | 规则 ID（全局唯一）、监听端口 / 协议、`domain` / `url` 转发条件、目标组 ID |
 
 几条约定：
 
@@ -385,6 +386,10 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 - **监听冗余 `server_group_name`**：列表页要展示组名，不冗余就变成逐行查组表。
 - **主备服务器组**：阿里云与普通组是两个接口（`DescribeMasterSlaveServerGroups` vs
   `DescribeVServerGroups`），采集侧合并、`group_type` 区分；主 / 备靠 `is_backup`。
+- **转发规则单独一张表**：`DescribeRules` 只能按监听查、且只有 HTTP / HTTPS 监听有，所以采集侧
+  逐监听调用、按实例归属一份多条。规则只存**目标组 ID**，组名由前端用组清单关联——组改名不会
+  把规则行带脏。域名 / 路径是转发条件，云侧键名（`Domain` / `Url`）以现场探活为准，不符时只改
+  采集器那一处。
 - **健康检查是两份数据，别混**：检查**配置**（方式 / URI / 阈值 / 超时）来自监听属性接口，
   落 `AliyunProtocol.health_check`；后端**当前通不通**来自 `DescribeHealthStatus`，按监听逐个探，
   落 `AliyunLbBackendServer.health_status`。后者是运行态，每轮同步覆盖；同一后端挂在多个监听下

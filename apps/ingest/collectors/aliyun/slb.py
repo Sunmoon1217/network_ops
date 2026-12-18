@@ -29,6 +29,10 @@ _LISTENER_APIS: dict[str, ApiSpec] = {
 _HTTP_HEALTH_KEYS = ("HealthCheck", "HealthCheckType", "HealthCheckUri", "HealthCheckDomain", "HealthCheckHttpCode")
 _L4_HEALTH_KEYS = ("HealthCheck", "HealthCheckType", "HealthCheckConnectPort", "HealthCheckConnectTimeout", "HealthyThreshold", "UnhealthyThreshold")
 
+#: 只有七层监听有转发规则（按域名 / 路径分流），四层没有
+_LAYER7_PROTOCOLS = ("http", "https")
+
+
 #: ``DescribeHealthStatus`` 的 ServerHealthStatus 取值排序；后端挂在多个监听下时取最差的那个
 _HEALTH_RANK = {"normal": 0, "unavailable": 1, "abnormal": 2}
 
@@ -135,6 +139,43 @@ def _collect_health_status(account: str, load_balancer_id: str, listeners: list[
             if _HEALTH_RANK.get(status, 0) >= _HEALTH_RANK.get(health.get(key, ""), -1):
                 health[key] = status
     return health
+
+
+def _collect_rules(account: str, load_balancer_id: str, listeners: list[dict]) -> list[dict]:
+    """按监听采转发规则：只有七层监听有，域名 / 路径是转发条件、目标是虚拟服务器组。
+
+    ``DescribeRules`` 同样只能按监听查，所以逐监听一次调用；单监听失败只 warning，不影响
+    其余监听与实例本身。域名 / 路径的云侧键名以现场探活为准，不符时改这里。
+    """
+    rules: list[dict] = []
+    seen: set[str] = set()
+    for listener in listeners:
+        port = str(listener.get("port") or "")
+        protocol = str(listener.get("protocol") or "").lower()
+        if not port or protocol not in _LAYER7_PROTOCOLS:
+            continue
+        try:
+            payload = slb_call(account, aliyunapi.slb.rules, LoadBalancerId=load_balancer_id, ListenerPort=int(port), ListenerProtocol=protocol)
+        except Exception as exc:
+            logger.warning("SLB 转发规则采集失败 %s %s:%s - %s", load_balancer_id, protocol, port, exc)
+            continue
+        for rule in (payload.get("Rules") or {}).get("Rule") or []:
+            rule_id = str(rule.get("RuleId") or "")
+            if not rule_id or rule_id in seen:
+                continue
+            seen.add(rule_id)
+            rules.append(
+                {
+                    "rule_id": rule_id,
+                    "rule_name": str(rule.get("RuleName") or ""),
+                    "listener_port": port,
+                    "listener_protocol": protocol,
+                    "domain": str(rule.get("Domain") or ""),
+                    "url": str(rule.get("Url") or ""),
+                    "server_group_id": str(rule.get("VServerGroupId") or ""),
+                }
+            )
+    return rules
 
 
 def _collect_profiles(account: str) -> list[dict]:
@@ -319,6 +360,11 @@ def collect_slb(account: str | None = None) -> list[dict]:
         except Exception as exc:
             logger.warning("SLB 后端健康状态采集失败 %s - %s", load_balancer_id, exc)
             instance["backend_health"] = {}
+        try:
+            instance["rules"] = _collect_rules(account, load_balancer_id, instance["listeners"])
+        except Exception as exc:
+            logger.warning("SLB 转发规则采集失败 %s - %s", load_balancer_id, exc)
+            instance["rules"] = []
         instance["profiles"] = profiles
         instances.append(instance)
     return instances

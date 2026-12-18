@@ -207,3 +207,32 @@ class AliyunLbBackendServer(models.Model):
 
     def __str__(self):
         return f"{self.server_id}:{self.port}"
+
+
+class AliyunLbRule(models.Model):
+    """转发规则（DescribeRules）：七层监听按域名 / 路径把请求转到指定服务器组。
+
+    只有 HTTP / HTTPS 监听有规则，且接口只能按监听查，采集侧逐监听拉一次。域名与路径是
+    转发条件，云侧键名（Domain / Url）以现场探活为准，不符时只改采集器那一处；目标组名
+    由前端用服务器组列表关联，这里不冗余。
+    """
+
+    load_balancer = models.ForeignKey(AliyunLoadBalancer, on_delete=models.CASCADE, related_name="rules", verbose_name="所属实例")
+    rule_id = models.CharField(max_length=128, unique=True, verbose_name="规则 ID")
+    rule_name = models.CharField(max_length=128, blank=True, default="", verbose_name="规则名称")
+    listener_port = models.CharField(max_length=15, blank=True, default="", verbose_name="监听端口")
+    listener_protocol = models.CharField(max_length=16, blank=True, default="", verbose_name="监听协议")
+    domain = models.CharField(max_length=255, blank=True, default="", verbose_name="转发域名")
+    url = models.CharField(max_length=255, blank=True, default="", verbose_name="转发路径")
+    server_group_id = models.CharField(max_length=128, blank=True, default="", verbose_name="目标服务器组 ID")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "阿里云SLB转发规则"
+        verbose_name_plural = verbose_name
+        ordering = ("load_balancer", "listener_port", "domain", "url")
+
+    def __str__(self):
+        return f"{self.rule_id} {self.domain}{self.url}"

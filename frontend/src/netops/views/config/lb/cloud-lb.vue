@@ -18,6 +18,7 @@ import { useCrudApi } from '@/composables/useCrudApi'
 import {
   getAliyunLbBackendServers,
   getAliyunLbListeners,
+  getAliyunLbRules,
   getAliyunLbServerGroups,
   getAliyunLoadBalancers,
   getAliyunProfiles,
@@ -26,6 +27,7 @@ import {
 import type {
   AliyunLbBackendServer,
   AliyunLbListener,
+  AliyunLbRule,
   AliyunLbServerGroup,
   AliyunLoadBalancer,
   AliyunProfile,
@@ -36,11 +38,12 @@ import type {
 const { data: instances, loading, search, page, pageSize, total, fetchData, refetch, pageParams, resetAndFetch } =
   useCrudApi<AliyunLoadBalancer>()
 
-// 实例详情按需加载：展开某一行时才拉它的监听 / 组 / 后端（避免整页 N+1）
+// 实例详情按需加载：展开某一行时才拉它的监听 / 组 / 后端 / 转发规则（避免整页 N+1）
 const listenerMap = ref<Record<number, AliyunLbListener[]>>({})
 const protocolMap = ref<Record<string, AliyunProtocol>>({})
 const groupMap = ref<Record<number, AliyunLbServerGroup[]>>({})
 const backendMap = ref<Record<string, AliyunLbBackendServer[]>>({})
+const ruleMap = ref<Record<number, AliyunLbRule[]>>({})
 const detailLoading = ref<Record<number, boolean>>({})
 
 // 修饰对象是账号级清单，单独一表
@@ -63,20 +66,26 @@ const protocolKey = (protocol: string, port: string) => `${(protocol || '').toUp
 const backendTagType = (backend: AliyunLbBackendServer): 'info' | 'warning' | 'danger' =>
   backend.health_status === 'abnormal' ? 'danger' : backend.is_backup ? 'warning' : 'info'
 
+/** 转发规则的目标组名：从已加载的组清单里查，查不到就退回显示组 ID */
+const groupNameOf = (instanceId: number, groupId: string) =>
+  (groupMap.value[instanceId] || []).find((group) => group.server_group_id === groupId)?.name || groupId
+
 const loadDetail = async (row: AliyunLoadBalancer) => {
   if (listenerMap.value[row.id] || detailLoading.value[row.id]) return
   detailLoading.value[row.id] = true
   try {
-    const [listenerRes, groupRes, protocolRes] = await Promise.all([
+    const [listenerRes, groupRes, protocolRes, ruleRes] = await Promise.all([
       getAliyunLbListeners({ load_balancer: row.load_balancer_id, page_size: 200 }),
       getAliyunLbServerGroups({ load_balancer: row.load_balancer_id, page_size: 200 }),
       getAliyunProtocols({ load_balancer: row.load_balancer_id, page_size: 200 }),
+      getAliyunLbRules({ load_balancer: row.load_balancer_id, page_size: 200 }),
     ])
     const listeners: AliyunLbListener[] = listenerRes.data?.results ?? []
     const groups: AliyunLbServerGroup[] = groupRes.data?.results ?? []
     const protocols: AliyunProtocol[] = protocolRes.data?.results ?? []
     listenerMap.value[row.id] = listeners
     groupMap.value[row.id] = groups
+    ruleMap.value[row.id] = ruleRes.data?.results ?? []
     protocolMap.value = {
       ...protocolMap.value,
       ...Object.fromEntries(protocols.map((item) => [protocolKey(item.protocol, item.port), item])),
@@ -216,6 +225,25 @@ onMounted(() => {
                         <template v-if="backend.health_status && backend.health_status !== 'normal'"> · {{ backend.health_status }}</template>
                       </el-tag>
                     </template>
+                  </el-table-column>
+                </el-table>
+
+                <div class="panel-title">转发规则（{{ (ruleMap[row.id] || []).length }}）</div>
+                <el-table :data="ruleMap[row.id] || []" size="small" class="panel-table">
+                  <el-table-column label="监听" width="110">
+                    <template #default="{ row: rule }">{{ (rule.listener_protocol || '').toUpperCase() }}:{{ rule.listener_port }}</template>
+                  </el-table-column>
+                  <el-table-column prop="domain" label="域名" min-width="180" show-overflow-tooltip>
+                    <template #default="{ row: rule }">{{ rule.domain || '—' }}</template>
+                  </el-table-column>
+                  <el-table-column prop="url" label="路径" min-width="140" show-overflow-tooltip>
+                    <template #default="{ row: rule }">{{ rule.url || '/' }}</template>
+                  </el-table-column>
+                  <el-table-column prop="rule_name" label="规则名" min-width="130" show-overflow-tooltip>
+                    <template #default="{ row: rule }">{{ rule.rule_name || rule.rule_id }}</template>
+                  </el-table-column>
+                  <el-table-column label="目标服务器组" min-width="180" show-overflow-tooltip>
+                    <template #default="{ row: rule }">{{ rule.server_group_id ? groupNameOf(row.id, rule.server_group_id) : '—' }}</template>
                   </el-table-column>
                 </el-table>
               </template>

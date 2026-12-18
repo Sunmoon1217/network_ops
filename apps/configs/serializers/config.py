@@ -219,3 +219,8 @@ class AliyunLbServerGroupSerializer(ParentClass):
 @model(model=cm.AliyunLbBackendServer)
 class AliyunLbBackendServerSerializer(ParentClass):
     server_group_id = serializers.CharField(source="server_group.server_group_id", read_only=True)
+
+
+@model(model=cm.AliyunLbRule)
+class AliyunLbRuleSerializer(ParentClass):
+    load_balancer_id = serializers.CharField(source="load_balancer.load_balancer_id", read_only=True)

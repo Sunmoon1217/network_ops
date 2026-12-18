@@ -122,6 +122,22 @@ export interface AliyunLbBackendServer {
   updated_at: string
 }
 
+/** 转发规则：七层监听按域名 / 路径把请求转到指定服务器组（组名由服务器组列表关联） */
+export interface AliyunLbRule {
+  id: number
+  load_balancer: number
+  load_balancer_id: string
+  rule_id: string
+  rule_name: string
+  listener_port: string
+  listener_protocol: string
+  domain: string
+  url: string
+  server_group_id: string
+  created_at: string
+  updated_at: string
+}
+
 /** 路由条目（内嵌在路由表的 routes JSON 里，不单独立表） */
 export interface AliyunRouteEntry {
   destination_cidr_block: string

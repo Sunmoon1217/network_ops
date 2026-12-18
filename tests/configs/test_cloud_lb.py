@@ -7,7 +7,7 @@ apply_aliyun_slb 的全部形状（普通组 / 主备组 / 监听冗余组名 / 
 import pytest
 
 from assets.models import LoadBalancerService
-from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbServerGroup, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
+from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbRule, AliyunLbServerGroup, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
 from configs.services.cloud_lb import apply_aliyun_slb
 from configs.services.softasset.build import build_lb_drafts
 from configs.services.softasset.sync import sync_soft_assets
@@ -76,6 +76,18 @@ def _instance(**overrides) -> dict:
         ],
         # 后端健康状态：按「后端ID:端口」匹配；i-2 那条云侧只给 IP，走地址兜底
         "backend_health": {"i-1:8080": "abnormal", "10.0.0.2:8080": "normal"},
+        # 转发规则：域名 / 路径分流到虚拟服务器组，端口与协议来自发起查询的那个监听
+        "rules": [
+            {
+                "rule_id": "rule-1",
+                "rule_name": "web-rule",
+                "listener_port": "443",
+                "listener_protocol": "https",
+                "domain": "www.example.com",
+                "url": "/api",
+                "server_group_id": "rsp-1",
+            },
+        ],
         "profiles": [
             {
                 "profile_id": "acl-1",
@@ -131,6 +143,11 @@ def test_instance_listeners_groups_and_backends_are_saved():
         ("rsp-ms-1", "i-3"): "",
     }
 
+    # 转发规则归属实例，目标只存组 ID：组名由前端用组清单关联，组改名不会把规则行带脏
+    rule = AliyunLbRule.objects.get()
+    assert (rule.rule_id, rule.domain, rule.url, rule.server_group_id) == ("rule-1", "www.example.com", "/api", "rsp-1")
+    assert (rule.listener_port, rule.listener_protocol) == ("443", "https")
+
 
 @pytest.mark.django_db
 def test_sync_is_idempotent():
@@ -144,6 +161,7 @@ def test_sync_is_idempotent():
     assert AliyunLbBackendServer.objects.count() == 4
     # 协议参数 1:1，不随重复同步翻倍
     assert AliyunProtocol.objects.count() == 1
+    assert AliyunLbRule.objects.count() == 1
 
 
 @pytest.mark.django_db
@@ -153,6 +171,15 @@ def test_children_are_replaced_when_listener_removed():
     apply_aliyun_slb([_instance(listeners=[])])
 
     assert not AliyunLbListener.objects.exists()
+
+
+@pytest.mark.django_db
+def test_rules_are_cleared_when_instance_loses_them():
+    """规则被删掉时要跟着消失：先删后建，不能留下上一轮的残留行。"""
+    apply_aliyun_slb([_instance()])
+    apply_aliyun_slb([_instance(rules=[])])
+
+    assert not AliyunLbRule.objects.exists()
 
 
 @pytest.mark.django_db
@@ -170,6 +197,7 @@ def test_prune_deletes_instances_absent_from_batch():
             }
         ],
         listeners=[{"port": "80", "protocol": "TCP", "server_group_id": "rsp-new"}],
+        rules=[],
     )
 
     stats = apply_aliyun_slb([other], prune=True)
@@ -179,6 +207,7 @@ def test_prune_deletes_instances_absent_from_batch():
     # 级联删除带走了旧实例的子表
     assert AliyunLbListener.objects.count() == 1
     assert AliyunLbServerGroup.objects.count() == 1
+    assert not AliyunLbRule.objects.exists()
     assert AliyunLbBackendServer.objects.count() == 1
 
 
@@ -263,6 +292,8 @@ def test_profiles_are_saved_and_reused_across_instances():
             {"server_group_id": "rsp-2", "name": "web-2", "group_type": "vserver", "backends": []},
         ],
         listeners=[{"port": "443", "protocol": "HTTPS", "server_group_id": "rsp-2"}],
+        # 规则 ID 与服务器组 ID 一样在阿里云侧全局唯一：另一台实例用另一条规则
+        rules=[{"rule_id": "rule-9", "rule_name": "y-rule", "listener_port": "443", "listener_protocol": "https", "server_group_id": "rsp-2"}],
     )
 
     apply_aliyun_slb([_instance(), other])

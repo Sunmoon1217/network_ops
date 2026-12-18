@@ -1,4 +1,4 @@
-"""阿里云 SLB 采集器的归一形状：分页 / 监听属性 / 普通组 / 主备组 / 单接口降级。
+"""阿里云 SLB 采集器的归一形状：分页 / 监听属性 / 普通组 / 主备组 / 转发规则 / 单接口降级。
 
 用假的 slb_call 驱动，不触网（真实调用需要云凭据，只在部署环境跑）。假响应按名称表的
 API 动作名（``ApiSpec.action``）分发。
@@ -67,6 +67,17 @@ def _fake_call(overrides: dict | None = None):
             # 同一后端在 80 下异常、在 443 下正常：归一时要取最差的那个
             status = "abnormal" if params.get("ListenerPort") == 80 else "normal"
             return {"BackendServers": {"BackendServer": [{"ServerId": "i-1", "Port": 8080, "ServerHealthStatus": status}]}}
+        if name == "DescribeRules":
+            # 转发规则只有七层监听有，四层监听走到这里就是采集器的协议过滤漏了
+            assert params.get("ListenerProtocol") in ("http", "https"), f"四层监听不该查转发规则: {params}"
+            return {
+                "Rules": {
+                    "Rule": [
+                        {"RuleId": "rule-1", "RuleName": "web-rule", "Domain": "www.example.com", "Url": "/api", "VServerGroupId": "rsp-1"},
+                        {"RuleId": "rule-2", "RuleName": "default-rule", "Domain": "www.example.com", "Url": "/old", "VServerGroupId": "rsp-ms-1"},
+                    ]
+                }
+            }
         if name == "DescribeVServerGroups":
             return {"VServerGroups": {"VServerGroup": [{"ServerGroupId": "rsp-1", "VServerGroupName": "web-group"}]}}
         if name == "DescribeVServerGroupAttribute":
@@ -133,6 +144,24 @@ def test_collect_slb_normalizes_instance_listeners_and_groups(monkeypatch, db):
 
     # 健康状态按监听探测，同一后端多监听冲突时取最差
     assert instance["backend_health"] == {"i-1:8080": "abnormal"}
+
+    # 转发规则只从七层监听采到，端口 / 协议按发起查询的监听补齐
+    assert [(rule["rule_id"], rule["domain"], rule["url"], rule["server_group_id"]) for rule in instance["rules"]] == [
+        ("rule-1", "www.example.com", "/api", "rsp-1"),
+        ("rule-2", "www.example.com", "/old", "rsp-ms-1"),
+    ]
+    assert {rule["listener_port"] for rule in instance["rules"]} == {"443"}
+
+
+def test_rules_failure_does_not_break_instance(monkeypatch, db):
+    """转发规则拿不到（比如专有云网关没放行该动作）时，实例与监听照常返回。"""
+    _enable_aliyun()
+    monkeypatch.setattr(collector, "slb_call", _fake_call({"DescribeRules": RuntimeError("denied")}))
+
+    instances = collector.collect_slb()
+
+    assert instances[0]["rules"] == []
+    assert instances[0]["listeners"]
 
 
 def test_health_status_failure_leaves_it_empty(monkeypatch, db):
