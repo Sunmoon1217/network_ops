@@ -148,6 +148,12 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 | `INTEGRATION_PROBE_TASK_TYPE` | `integration_probe` | 探活**失败记录**的 core 类型键（成功心跳不建 Task；provider down 只进 `IntegrationHealth`，`creatable=False`） |
 | `INTEGRATION_PROBE_SECONDS` | `300` | beat 探活周期（秒）；结果 upsert 到 `core.IntegrationHealth`，`GET /api/core/integrations/` 只读 |
 
+### 软资产内外网判定
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `NETOPS_EXTERNAL_GTM_GROUP` | `外网GTM` | 域名资产内外网判定用的设备分组名：组内设备的 WideIP 归外网（`external`），其余归内网（`internal`）；分组未建时全部内网。同名分组在 admin / 资产页维护，改组名只需改此变量。判定口径见 [`assets.md`](assets.md)「软资产归并」 |
+
 ### MCP 工具出口（`/mcp`）
 
 | 变量 | 默认 | 说明 |

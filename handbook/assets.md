@@ -216,8 +216,8 @@ API：`/api/assets/ci-relationships/`（列表支持 `?ci_id=` 命中任一端�
 
 T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」归并成「一条独立资产」。
 `GtmWideip`（`(device, name, rtype)` 唯一）与 `LtmVirtualServer`（`(device, name)` 唯一）
-都是 `ConfigBase` 子类、一设备一行、跨设备重复；归并后的资产一行一个 FQDN / 一个 `VIP#port`，
-设备退居「部署位置」多值。
+都是 `ConfigBase` 子类、一设备一行、跨设备重复；归并后的资产一行一个
+`fqdn#rtype#内外网`（域名）/ 一个 `VIP#port`（服务），设备退居「部署位置」多值。
 
 **现有 43 张模型零改动**：配置行保持权威、不动不删；DCIM 算位置维度不进 CI；
 设备内部功能（Vlan / Vrf / Interface / Route / ArpMac 等）只作资产明细，不进 CI。
@@ -237,9 +237,9 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 
 ### 两张扩展表
 
-| 模型 | `ci_type` | 归一键 | 专属字段（归并产出） |
+| 模型 | `ci_type` | 归并键 | 专属字段（归并产出） |
 |---|---|---|---|
-| `DomainAsset` | `DOMAIN` | FQDN 小写去尾点 | 记录类型、TTL、负载算法、池、回退 IP、关联 VIP、部署设备列表、配置一致性 |
+| `DomainAsset` | `DOMAIN` | `(fqdn, rtype, scope)` 三字段联合唯一；CI 名与归并键同形 `fqdn#rtype#scope` | 记录类型、内外网、TTL、负载算法、池、回退 IP、关联 VIP、部署设备列表、配置一致性 |
 | `LoadBalancerService` | `LOAD_BALANCER_SERVICE` | `VIP#port`（IPv6 用 `#`，与前端 `types/lb.ts` 同约定） | VIP、端口、协议、关联池、成员数、Profile / iRule、部署设备列表、状态、配置一致性 |
 
 主表只放公共属性（`ci_id` / `ci_type` / `name` / `description` / `tags` / `monitor_status`），
@@ -251,9 +251,12 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 ### 归并链路
 
 1. 数据源：`GtmWideip` / `LtmVirtualServer`（本地 F5 / A10）与 `AliyunLbListener`（云 SLB）及其从属的 `GtmPool` / `GtmVServer` / `LtmPoolMember` / `AliyunLbServerGroup` 等。
-2. 按归一键分组、跨设备去重；同一键在各设备上取值不同时，沿用 `groups/common` 的
+2. 按归并键分组、跨设备去重；同一键在各设备上取值不同时，沿用 `groups/common` 的
    `inconsistent` / `conflict_fields` 口径标注，取主机名序第一台的值。域名比较 `lb_mode` / `ttl`，
    服务比较 `protocol` / `status`；池名与 VIP 列表是并集，不判冲突。
+   **域名的内外网判定**：WideIP 来源设备在「外网GTM」设备分组（组名 `NETOPS_EXTERNAL_GTM_GROUP`
+   可配，默认「外网GTM」）内即外网（`external`），其余内网（`internal`）；同一 fqdn+rtype 在
+   内外网设备上各有一份配置时拆成两行。分组未建时全部按内网。
 3. 增量 upsert 到 `ConfigurationItem` + 对应扩展表；配置行不动不删。重复执行幂等：
    取值没变就不写，`ci_id` 始终不变。
 4. 列表读主表 + `select_related` 扩展表，`StandardPagination` SQL 分页 → **换页零全量重算**；
@@ -276,7 +279,8 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 
 **字段映射要点**：
 
-- 域名：`rtypes` 是跨设备记录类型并集；`ttl` / `fallback_ips` 取自关联 `GtmPool`；
+- 域名：`rtype` 是本组 WideIP 的记录类型（同 fqdn 不同 rtype 拆行）；`scope` 按来源设备
+  分组判定（见上）；`ttl` / `fallback_ips` 取自关联 `GtmPool`；
   `vips` 沿 `pool.members` → `GtmVServer` 折算成 `地址#端口`。
 - 服务：`pools` 是各设备 `vs.pool` 与云监听关联服务器组名的并集；`member_count` 是**单个来源**
   （一台设备 / 一个云监听）上关联池成员数之和，再取各来源最大值 —— 主备是同一份配置、
@@ -291,7 +295,7 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 ### API 与契约测试
 
 - `/api/assets/domain-assets/`：只读列表 / 详情。支持 `?search=`（`fqdn` / `ci_id` / `name`）、
-  `?inconsistent=true|false`、`?device=<hostname>`、`?vip=<地址#端口>`、分页与排序。
+  `?inconsistent=true|false`、`?scope=internal|external`、`?device=<hostname>`、`?vip=<地址#端口>`、分页与排序。
 - `/api/assets/load-balancer-services/`：只读列表 / 详情。支持 `?search=`（`asset_key` / `vip` / `port`）、
   `?inconsistent=`、`?device=`、`?status=`、`?port=`、分页与排序。
 - **只读**：`ReadOnlyModelViewSet`，写入只由 `sync_soft_assets` 负责（操作员 POST/PATCH/DELETE 均 405）。

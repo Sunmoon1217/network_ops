@@ -8,7 +8,7 @@
 import pytest
 
 from analysis.internet_soft import analyze_domain, build_soft_rows, rebuild_internet_soft
-from assets.models import CIType, ConfigurationItem, Device, DomainAsset, ServerOwner
+from assets.models import CIType, ConfigurationItem, Device, DeviceGroup, DeviceGroupMember, DomainAsset, ServerOwner
 from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
 
 
@@ -16,10 +16,10 @@ def _device(hostname: str, device_type: str = "gslb") -> Device:
     return Device.objects.create(hostname=hostname, device_type=device_type)
 
 
-def _seed_domain(fqdn: str) -> None:
-    """域名资产（CI + 扩展表）：端点走 DomainAsset 清单，必须有这一行"""
-    ci = ConfigurationItem.objects.create(ci_type=CIType.DOMAIN, name=fqdn)
-    DomainAsset.objects.create(ci=ci, fqdn=fqdn)
+def _seed_domain(fqdn: str, rtype: str = "A", scope: str = DomainAsset.SCOPE_INTERNAL) -> None:
+    """域名资产（CI + 扩展表）：端点走 DomainAsset 清单，必须有这一行；CI 名与归并键同口径"""
+    ci = ConfigurationItem.objects.create(ci_type=CIType.DOMAIN, name=f"{fqdn}#{rtype}#{scope}")
+    DomainAsset.objects.create(ci=ci, fqdn=fqdn, rtype=rtype, scope=scope)
 
 
 def _soft_rows(fqdn: str) -> list[dict]:
@@ -286,7 +286,9 @@ def test_rebuild_snapshot_is_ordered_and_idempotent():
     assert rebuild_internet_soft() == 2
     rows = list(InternetSoftRow.objects.order_by("seq"))
     assert [row.fqdn for row in rows] == ["3lvl.example.com", "www.example.com"]
+    assert rows[0].asset_key == "3lvl.example.com#A#internal"
     assert rows[0].payload["fqdn"] == "3lvl.example.com"
+    assert rows[0].payload["asset_scope"] == "internal"
     assert rows[0].generated_at == rows[1].generated_at
 
     assert rebuild_internet_soft() == 2
@@ -322,6 +324,31 @@ def test_soft_endpoint_returns_paginated_rows(api_client):
 
 
 @pytest.mark.django_db
+def test_soft_endpoint_filters_by_scope(api_client):
+    """内外网过滤：同一 FQDN 的内外网资产各解析各的链路，读接口按 scope 精确过滤"""
+    internal = _device("softscope-in")
+    external = _device("softscope-ext")
+    group, _ = DeviceGroup.objects.get_or_create(name="外网GTM", defaults={"group_type": "single"})
+    DeviceGroupMember.objects.get_or_create(group=group, device=external, defaults={"device_role": "member"})
+    for device in (internal, external):
+        server = GtmServer.objects.create(device=device, name="s1")
+        GtmVServer.objects.create(device=device, server=server, name="vs1", ip_address="10.1.1.1", port="80")
+        GtmWideip.objects.create(device=device, name="sc.example.com", rtype="A", pools=["pool_web"])
+        GtmPool.objects.create(device=device, name="pool_web", members=[{"server": "s1", "vserver": "vs1"}])
+    _seed_domain("sc.example.com")
+    _seed_domain("sc.example.com", scope=DomainAsset.SCOPE_EXTERNAL)
+    rebuild_internet_soft()
+
+    assert api_client.get("/api/analysis/internet-analysis-soft/").data["count"] == 2
+    internal_rows = api_client.get("/api/analysis/internet-analysis-soft/", {"scope": "internal"}).data
+    assert internal_rows["count"] == 1
+    assert internal_rows["results"][0]["asset_scope"] == "internal"
+    external_rows = api_client.get("/api/analysis/internet-analysis-soft/", {"scope": "external"}).data
+    assert external_rows["count"] == 1
+    assert external_rows["results"][0]["asset_scope"] == "external"
+
+
+@pytest.mark.django_db
 def test_soft_export_returns_full_field_xlsx(api_client):
     """导出：表头/行值/列宽同源 spec；列序与前端展示列一致；过滤参数生效"""
     from io import BytesIO
@@ -342,13 +369,15 @@ def test_soft_export_returns_full_field_xlsx(api_client):
     sheet = workbook.active if workbook.active is not None else workbook.create_sheet()
     assert sheet.max_column == len(SOFT_EXPORT_HEADERS)
     header = [sheet.cell(1, col).value for col in range(1, sheet.max_column + 1)]
-    assert header[0] == "域名" and header[1] == "记录类型"
+    assert header[0] == "域名" and header[1] == "记录类型" and header[2] == "内外网"
     assert "一级·VS名" in header and "三级·级联" in header
 
     # openpyxl 写入的空串读回是 None，统一归一成字符串再断言
     values = [sheet.cell(2, col).value or "" for col in range(1, sheet.max_column + 1)]
     by_header = dict(zip(header, values))
     assert by_header["域名"] == "www.example.com"
+    assert by_header["记录类型"] == "A"
+    assert by_header["内外网"] == "内网"
     assert by_header["池Order"] == "2"
     assert by_header["一级·VS名"] == "vs_web"
     assert by_header["一级·级联"] == ""

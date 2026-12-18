@@ -17,19 +17,33 @@ from configs.models import (
     LtmPoolMember,
     LtmVirtualServer,
 )
-from configs.services.softasset.build import lb_asset_key, normalize_fqdn, parse_member_entry, vserver_index
+from configs.services.softasset.build import (
+    DOMAIN_SCOPE_INTERNAL,
+    domain_scope_for_device,
+    lb_asset_key,
+    normalize_fqdn,
+    parse_member_entry,
+    vserver_index,
+)
+from configs.services.softasset.scope import external_gtm_device_ids
 
 
-def domain_evidence(fqdn: str) -> dict:
-    """一个 FQDN 的 GTM 全参数证据链，按设备分组。
+def domain_evidence(fqdn: str, rtype: str = "", scope: str = "") -> dict:
+    """一个域名资产（fqdn + 记录类型 + 内外网）的 GTM 全参数证据链，按设备分组。
 
-    归一域名（小写、去尾点）匹配所有设备上的 ``GtmWideip``；逐池展开
-    ``GtmPool`` 全部参数与成员，成员再挂上 ``GtmVServer`` / ``GtmServer``
-    的全部参数。池 / 虚拟服务器查不到时给 ``found`` / ``vserver: null``，
-    链路断点在页面上可见。
+    归一域名（小写、去尾点）匹配所有设备上的 ``GtmWideip``，记录类型精确匹配，
+    并按来源设备是否在「外网GTM」分组过滤内外网；逐池展开 ``GtmPool`` 全部
+    参数与成员，成员再挂上 ``GtmVServer`` / ``GtmServer`` 的全部参数。池 /
+    虚拟服务器查不到时给 ``found`` / ``vserver: null``，链路断点在页面上可见。
     """
     key = normalize_fqdn(fqdn)
-    wideips = [wideip for wideip in GtmWideip.objects.select_related("device").order_by("device__hostname", "name", "rtype", "pk") if normalize_fqdn(wideip.name) == key]
+    external_ids = external_gtm_device_ids()
+    target_scope = scope or DOMAIN_SCOPE_INTERNAL
+    wideips = [
+        wideip
+        for wideip in GtmWideip.objects.select_related("device").order_by("device__hostname", "name", "rtype", "pk")
+        if normalize_fqdn(wideip.name) == key and (not rtype or wideip.rtype == rtype) and domain_scope_for_device(wideip.device_id, external_ids) == target_scope
+    ]
     device_ids = {wideip.device_id for wideip in wideips}
     pool_names = {name for wideip in wideips for name in wideip.pool_names}
     pools: dict[tuple[int, str], GtmPool] = {}
@@ -97,7 +111,7 @@ def domain_evidence(fqdn: str) -> dict:
                 "pools": pool_nodes,
             }
         )
-    return {"fqdn": key, "sources": sources}
+    return {"fqdn": key, "rtype": rtype, "scope": target_scope, "sources": sources}
 
 
 def _ltm_pool_node(device_id: int, pool_name: str) -> dict | None:

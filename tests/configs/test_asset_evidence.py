@@ -11,7 +11,7 @@ import pytest
 from rest_framework import status as http_status
 from rest_framework.test import APIClient
 
-from assets.models import CIType, ConfigurationItem, Device, DomainAsset, LoadBalancerService
+from assets.models import CIType, ConfigurationItem, Device, DeviceGroup, DeviceGroupMember, DomainAsset, LoadBalancerService
 from configs.models import (
     AliyunLbBackendServer,
     AliyunLbListener,
@@ -31,7 +31,7 @@ from core.models import User
 DOMAIN_EVIDENCE_URL = "/api/configs/domain-assets/{pk}/evidence/"
 LB_EVIDENCE_URL = "/api/configs/load-balancer-services/{pk}/evidence/"
 
-DOMAIN_PAYLOAD_KEYS = {"fqdn", "sources"}
+DOMAIN_PAYLOAD_KEYS = {"fqdn", "rtype", "scope", "sources"}
 WIDEIP_KEYS = {"name", "rtype", "lb_mode", "pools"}
 POOL_KEYS = {"name", "found", "lb_mode", "alternate_mode", "fallback_mode", "fallback_ip", "ttl", "monitor", "members"}
 MEMBER_KEYS = {"server", "vserver", "status", "order", "ratio", "monitor", "target"}
@@ -66,9 +66,15 @@ def _device(hostname: str, device_type: str = "gslb") -> Device:
     return Device.objects.create(hostname=hostname, device_type=device_type)
 
 
-def _domain_asset(fqdn: str) -> DomainAsset:
-    ci = ConfigurationItem.objects.create(ci_type=CIType.DOMAIN, name=fqdn)
-    return DomainAsset.objects.create(ci=ci, fqdn=fqdn)
+def _domain_asset(fqdn: str, rtype: str = "A", scope: str = DomainAsset.SCOPE_INTERNAL) -> DomainAsset:
+    ci = ConfigurationItem.objects.create(ci_type=CIType.DOMAIN, name=f"{fqdn}#{rtype}#{scope}")
+    return DomainAsset.objects.create(ci=ci, fqdn=fqdn, rtype=rtype, scope=scope)
+
+
+def _mark_external(device: Device) -> None:
+    """把设备加进「外网GTM」分组：证据链按内外网过滤时该设备的 WideIP 算外网。"""
+    group, _ = DeviceGroup.objects.get_or_create(name="外网GTM", defaults={"group_type": "single"})
+    DeviceGroupMember.objects.get_or_create(group=group, device=device, defaults={"device_role": "member"})
 
 
 def _lb_asset(vip: str, port: str) -> LoadBalancerService:
@@ -188,7 +194,25 @@ def test_domain_evidence_marks_missing_pool():
 
 @pytest.mark.django_db
 def test_domain_evidence_no_wideips_means_empty_sources():
-    assert domain_evidence("ghost.example.com") == {"fqdn": "ghost.example.com", "sources": []}
+    assert domain_evidence("ghost.example.com") == {"fqdn": "ghost.example.com", "rtype": "", "scope": "internal", "sources": []}
+
+
+@pytest.mark.django_db
+def test_domain_evidence_filters_by_rtype_and_scope():
+    """证据链按资产维度（记录类型 / 内外网）过滤 WideIP：内外网分组决定归属"""
+    internal = _device("ev-gtm-in")
+    external = _device("ev-gtm-ext")
+    _mark_external(external)
+    GtmWideip.objects.create(device=internal, name="a.example.com", rtype="A", pools=[])
+    GtmWideip.objects.create(device=external, name="a.example.com", rtype="A", pools=[])
+
+    internal_payload = domain_evidence("a.example.com", "A", "internal")
+    assert internal_payload["scope"] == "internal"
+    assert [source["device"] for source in internal_payload["sources"]] == ["ev-gtm-in"]
+
+    external_payload = domain_evidence("a.example.com", "A", "external")
+    assert external_payload["scope"] == "external"
+    assert [source["device"] for source in external_payload["sources"]] == ["ev-gtm-ext"]
 
 
 # ---------- 负载均衡服务证据链 ----------

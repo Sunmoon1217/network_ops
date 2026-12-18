@@ -17,10 +17,19 @@ def _ci(ci_type: str, name: str) -> ConfigurationItem:
 
 @pytest.mark.django_db
 def test_domain_asset_key_is_unique():
-    """一个 FQDN 只能有一条资产：归并去重的落点"""
-    DomainAsset.objects.create(ci=_ci(CIType.DOMAIN, "a.example.com"), fqdn="a.example.com")
+    """同一 (fqdn, rtype, scope) 只能有一条资产：归并去重的落点"""
+    DomainAsset.objects.create(ci=_ci(CIType.DOMAIN, "a.example.com#A#internal"), fqdn="a.example.com", rtype="A", scope=DomainAsset.SCOPE_INTERNAL)
     with pytest.raises(IntegrityError), transaction.atomic():
-        DomainAsset.objects.create(ci=_ci(CIType.DOMAIN, "a.example.com"), fqdn="a.example.com")
+        DomainAsset.objects.create(ci=_ci(CIType.DOMAIN, "a.example.com#A#internal"), fqdn="a.example.com", rtype="A", scope=DomainAsset.SCOPE_INTERNAL)
+
+
+@pytest.mark.django_db
+def test_domain_asset_allows_same_fqdn_with_different_dimensions():
+    """同一 FQDN 在不同记录类型 / 内外网下各成一行"""
+    DomainAsset.objects.create(ci=_ci(CIType.DOMAIN, "a.example.com#A#internal"), fqdn="a.example.com", rtype="A", scope=DomainAsset.SCOPE_INTERNAL)
+    DomainAsset.objects.create(ci=_ci(CIType.DOMAIN, "a.example.com#A#external"), fqdn="a.example.com", rtype="A", scope=DomainAsset.SCOPE_EXTERNAL)
+    DomainAsset.objects.create(ci=_ci(CIType.DOMAIN, "a.example.com#CNAME#internal"), fqdn="a.example.com", rtype="CNAME", scope=DomainAsset.SCOPE_INTERNAL)
+    assert DomainAsset.objects.count() == 3
 
 
 @pytest.mark.django_db

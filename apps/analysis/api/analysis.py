@@ -72,6 +72,11 @@ def _fmt_final_type(value) -> str:
     return {"server": "真实服务器", "vs": "中间 VS", "gtm_vip": "GTM VIP"}.get(str(value or ""), "")
 
 
+def _fmt_scope(value) -> str:
+    """资产内外网 → 展示文案"""
+    return {"internal": "内网", "external": "外网"}.get(str(value or ""), "")
+
+
 def _fmt_owner_status(value) -> str:
     """负责人记录状态 → 展示文案"""
     return {"enabled": "启用", "disabled": "停用"}.get(str(value or ""), "")
@@ -92,6 +97,7 @@ def _build_soft_export_columns() -> list[tuple[str, Callable[[dict], str], int]]
     columns: list[tuple[str, Callable[[dict], str], int]] = [
         ("域名", lambda row: str(row.get("wideip") or ""), 26),
         ("记录类型", lambda row: str(row.get("rtype") or ""), 10),
+        ("内外网", lambda row: _fmt_scope(row.get("asset_scope")), 8),
         ("WideIP算法", lambda row: str(row.get("wideip_lb_mode") or ""), 14),
         ("池Order", lambda row: _fmt_int(row.get("pool_order")), 8),
         ("池Ratio", lambda row: _fmt_int(row.get("pool_ratio")), 8),
@@ -144,7 +150,7 @@ def internet_analysis_soft(request):
     """软资产全字段大表: GET /api/analysis/internet-analysis-soft/?search=&device=&inconsistent=
 
     读快照表 ``analysis.InternetSoftRow`` 分页返回；行是重建时刻的全量口径，
-    过滤参数与域名资产列表同款（``_filter_domains``），行按 fqdn 关联。
+    过滤参数与域名资产列表同款（``_filter_domains``），行按资产归并键关联。
     """
     paginator = StandardPagination()
     # paginate_queryset 的类型标注带 None（实际只在非法分页抛 InvalidPage），窄化给推导式

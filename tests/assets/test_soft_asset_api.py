@@ -35,6 +35,8 @@ def test_domain_asset_list(api_client):
     assert res.data["count"] == 1
     row = res.data["results"][0]
     assert row["fqdn"] == "a.example.com"
+    assert row["rtype"] == "A"
+    assert row["scope"] == "internal"
     assert row["ci_id"].startswith("CI-")
     assert row["devices"] == ["gtm-a"]
     assert row["vips"] == ["10.0.0.1#80"]
@@ -52,6 +54,8 @@ def test_domain_asset_search_and_filters(api_client):
     assert api_client.get(DOMAIN_URL, {"search": "nope"}).data["count"] == 0
     assert api_client.get(DOMAIN_URL, {"inconsistent": "true"}).data["count"] == 1
     assert api_client.get(DOMAIN_URL, {"inconsistent": "false"}).data["count"] == 1
+    assert api_client.get(DOMAIN_URL, {"scope": "internal"}).data["count"] == 2
+    assert api_client.get(DOMAIN_URL, {"scope": "external"}).data["count"] == 0
     assert api_client.get(DOMAIN_URL, {"device": "gtm-a"}).data["count"] == 1
     assert api_client.get(DOMAIN_URL, {"vip": "10.0.0.1#80"}).data["count"] == 2
     assert api_client.get(DOMAIN_URL, {"vip": "10.9.9.9#443"}).data["count"] == 0

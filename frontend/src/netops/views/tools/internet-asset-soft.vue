@@ -19,15 +19,26 @@ import api from '@/api/index'
 const { data, loading, search, page, pageSize, total, fetchData, refetch, pageParams, resetAndFetch } = useCrudApi()
 
 const onlyInconsistent = ref(false)
+/** 内外网维度切换：all 不过滤（接口不传 scope），快照行带资产的内外网归属 */
+const scopeFilter = ref<'all' | 'internal' | 'external'>('all')
 
-// 域名资产是软资产（归一键 FQDN），查询与设备无关：链路按 FQDN 跨设备解析
-// 全部部署，页面只挂资产标识（search）与归并质量（仅看配置不一致）两个过滤器
+// 域名资产是软资产（归并键 fqdn#rtype#scope），查询与设备无关：链路按资产维度
+// 跨设备解析全部部署，页面挂资产标识（search）、内外网（scope）与归并质量（仅看配置不一致）
 const fetchAll = () =>
   fetchData(() =>
-    getInternetAssetSoftRows(pageParams({ inconsistent: onlyInconsistent.value ? 'true' : undefined })),
+    getInternetAssetSoftRows(
+      pageParams({
+        inconsistent: onlyInconsistent.value ? 'true' : undefined,
+        scope: scopeFilter.value === 'all' ? undefined : scopeFilter.value,
+      }),
+    ),
   )
 
 watch(onlyInconsistent, resetAndFetch)
+watch(scopeFilter, resetAndFetch)
+
+/** 资产内外网取值 → 显示文案 */
+const scopeText = (scope: string | undefined): string => (scope === 'external' ? '外网' : scope === 'internal' ? '内网' : '')
 
 /**
  * 导出当前过滤条件下的全字段大表为 xlsx（列序与页面展示列一致）。
@@ -43,6 +54,7 @@ const handleExport = async () => {
       params: {
         search: search.value || undefined,
         inconsistent: onlyInconsistent.value ? 'true' : undefined,
+        scope: scopeFilter.value === 'all' ? undefined : scopeFilter.value,
       },
       responseType: 'blob',
       timeout: 300000,
@@ -140,6 +152,11 @@ onMounted(fetchAll)
 <template>
   <PageLayout title="域名资产关联关系查询">
     <template #actions>
+      <el-radio-group v-model="scopeFilter">
+        <el-radio-button value="all">全部</el-radio-button>
+        <el-radio-button value="internal">内网</el-radio-button>
+        <el-radio-button value="external">外网</el-radio-button>
+      </el-radio-group>
       <el-switch v-model="onlyInconsistent" active-text="仅看配置不一致" />
       <el-input v-model="search" placeholder="搜索域名" clearable style="width: 200px" />
       <el-button :loading="exportLoading" @click="handleExport">导出 xlsx</el-button>
@@ -152,6 +169,9 @@ onMounted(fetchAll)
           <template #default="{ row }">
             <span class="mono strong">{{ row.wideip || '-' }}</span>
             <el-tag v-if="row.rtype" size="small" type="info" class="tag-gap">{{ row.rtype }}</el-tag>
+            <el-tag v-if="scopeText(row.asset_scope)" size="small" :type="row.asset_scope === 'external' ? 'warning' : 'success'" class="tag-gap">
+              {{ scopeText(row.asset_scope) }}
+            </el-tag>
           </template>
         </DataColumn>
 

@@ -366,8 +366,8 @@ class CIRelationshipAdmin(admin.ModelAdmin):
 # 软资产（T4）：归并产物，写入走 sync_soft_assets，admin 只用于查看
 @admin.register(DomainAsset)
 class DomainAssetAdmin(admin.ModelAdmin):
-    list_display = ("id", "fqdn", "ttl", "lb_mode", "inconsistent", "ci")
-    list_filter = ("inconsistent",)
+    list_display = ("id", "fqdn", "rtype", "scope", "ttl", "lb_mode", "inconsistent", "ci")
+    list_filter = ("inconsistent", "scope")
     search_fields = ("fqdn", "ci__ci_id")
     list_select_related = ("ci",)
     autocomplete_fields = ("ci",)

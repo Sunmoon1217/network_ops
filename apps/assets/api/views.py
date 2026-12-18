@@ -333,6 +333,8 @@ class DomainAssetViewSet(viewsets.ReadOnlyModelViewSet):
         params = self.request.query_params
         if params.get("inconsistent") in ("true", "false"):
             qs = qs.filter(inconsistent=params["inconsistent"] == "true")
+        if params.get("scope") in ("internal", "external"):
+            qs = qs.filter(scope=params["scope"])
         if params.get("device"):
             qs = qs.filter(devices__contains=[params["device"]])
         if params.get("vip"):

@@ -10,12 +10,22 @@ from .ci import CIType, _CIExtension
 
 
 class DomainAsset(_CIExtension):
-    """域名资产：归一键是 FQDN（小写、去尾点）；``rtypes`` 记录出现过的记录类型。"""
+    """域名资产：归并粒度是 ``fqdn + rtype + scope``（FQDN 小写、去尾点）。
+
+    同一 FQDN 在不同记录类型 / 不同内外网 GTM 上的解析各成一行；``scope`` 按
+    WideIP 来源设备判定（设备分组见 configs 侧归并链路），判定规则见
+    handbook/assets.md「软资产归并」。
+    """
+
+    SCOPE_INTERNAL = "internal"
+    SCOPE_EXTERNAL = "external"
+    SCOPE_CHOICES = ((SCOPE_INTERNAL, "内网域名"), (SCOPE_EXTERNAL, "外网域名"))
 
     EXPECTED_CI_TYPE = CIType.DOMAIN
 
-    fqdn = models.CharField(max_length=255, unique=True, verbose_name="域名")
-    rtypes = models.JSONField(default=list, blank=True, verbose_name="记录类型")
+    fqdn = models.CharField(max_length=255, verbose_name="域名")
+    rtype = models.CharField(max_length=64, blank=True, default="", verbose_name="记录类型")
+    scope = models.CharField(max_length=10, choices=SCOPE_CHOICES, default=SCOPE_INTERNAL, verbose_name="内外网")
     ttl = models.IntegerField(null=True, blank=True, verbose_name="TTL")
     lb_mode = models.CharField(max_length=100, blank=True, default="", verbose_name="负载算法")
     pools = models.JSONField(default=list, blank=True, verbose_name="关联池")
@@ -28,7 +38,8 @@ class DomainAsset(_CIExtension):
     class Meta:
         verbose_name = "域名资产"
         verbose_name_plural = verbose_name
-        ordering = ("fqdn",)
+        ordering = ("fqdn", "rtype", "scope")
+        constraints = (models.UniqueConstraint(fields=("fqdn", "rtype", "scope"), name="uni_domain_fqdn_rtype_scope"),)
 
     def __str__(self):
         return self.fqdn
