@@ -70,15 +70,25 @@ class _RecordingRequest:
 
 
 class _RecordingClient:
+    """替身 ASClient：记下走的是哪个 SDK 入口、请求装成了什么，不发请求。"""
+
     def __init__(self, payload=None, body=None):
         self.payload = payload
         #: 优先用 raw body（真实 SDK 返回 bytes，网关出错时可能不是 JSON）
         self.body = body
         self.requests: list[_RecordingRequest] = []
+        self.calls: list[str] = []
 
-    def do_action_with_exception(self, request):
+    def _send(self, entry: str, request):
+        self.calls.append(entry)
         self.requests.append(request)
         return self.body if self.body is not None else json.dumps(self.payload)
+
+    def do_request(self, request):
+        return self._send("do_request", request)
+
+    def do_action_with_exception(self, request):
+        return self._send("do_action_with_exception", request)
 
 
 @pytest.fixture
@@ -107,6 +117,15 @@ def spy(monkeypatch):
     monkeypatch.setattr(client_module, "AsapiRequest", _RecordingRequest)
     monkeypatch.setattr(client_module, "_client_for", lambda cfg, account: recorder)
     return recorder
+
+
+def test_call_uses_do_request_entry(aliyun_prod, spy):
+    """SDK 入口必须是 do_request：do_action_with_exception 不置 ASCM 签名位，现场症状是全部动作 read timed out。"""
+    from core.integrations.aliyun import AliyunASAPI
+
+    AliyunASAPI("prod").call(aliyunapi.slb.list)
+
+    assert spy.calls == ["do_request"]
 
 
 def test_call_routes_through_asapi_gateway(aliyun_prod, spy):
@@ -155,7 +174,7 @@ def test_call_fails_loudly_on_unparsable_gateway_reply(aliyun_prod, monkeypatch)
         monkeypatch.setattr(client_module, "_client_for", lambda cfg, account: recorder)
         return AliyunASAPI("prod")
 
-    with pytest.raises(RuntimeError, match="空响应"):
+    with pytest.raises(RuntimeError, match="无响应"):
         route(b"").call(aliyunapi.slb.list)
 
     with pytest.raises(RuntimeError, match="不是 JSON"):
@@ -187,9 +206,6 @@ def test_asclient_is_reused_and_rebuilt_on_credential_change(db, monkeypatch):
 
     assert AliyunASAPI("prod").client is AliyunASAPI("prod").client
     assert len(created) == 1
-    # ASCM 签名模式必须置位：不置位时 body 是 form 编码且不带 x-ascm-sign-version，
-    # 网关不认——现场症状是请求无响应直到 read timed out。
-    assert created[0].sign_with_asapi == 1
 
     # 后台换 AK：旧 client 带着旧凭据，不能继续复用
     IntegrationCredential.objects.filter(config=row).update(access_key_id="ak2")

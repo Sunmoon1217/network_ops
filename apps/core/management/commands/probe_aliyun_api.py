@@ -1,12 +1,12 @@
 """阿里云 ASAPI 动作探活：现场排障专用，绕开采集链路逐个动作直连网关。
 
-网关侧「action 未注册」「网关不可达」「签名模式不对」在传输层都只表现为 read timed out，
-只能把变量逐个摊开试：动作、方法、签名模式、超时、原始应答。命令只发读接口、不写库。
+网关侧「action 未注册」「网关不可达」「SDK 调用入口不对」在传输层都只表现为 read timed out，
+只能把变量逐个摊开试：动作、方法、调用入口、超时、原始应答。命令只发读接口、不写库。
 
-    manage.py probe_aliyun_api --list                        # 列名称表全部动作
-    manage.py probe_aliyun_api --group slb --timeout 8       # 探某产品全部动作
-    manage.py probe_aliyun_api --api slb.list --sign rpc     # 换签名模式对比
-    manage.py probe_aliyun_api --api slb.list --method GET   # 换请求方法对比
+    manage.py probe_aliyun_api --list                           # 列名称表全部动作
+    manage.py probe_aliyun_api --group slb --timeout 8          # 探某产品全部动作
+    manage.py probe_aliyun_api --api slb.list --call do_action   # 换 SDK 入口对比（复现超时）
+    manage.py probe_aliyun_api --api slb.list --method GET       # 换请求方法对比
     manage.py probe_aliyun_api --api vpc.route_tables --param VpcId=vpc-1 --raw
 
 退出码：至少一个动作通 = 0，全部失败 = 1。
@@ -41,7 +41,7 @@ class Command(BaseCommand):
         parser.add_argument("--group", help="探某产品的全部动作：ecs / vpc / slb")
         parser.add_argument("--method", choices=("GET", "POST"), help="覆盖名称表的请求方法")
         parser.add_argument("--param", action="append", default=[], help="业务参数 K=V（可重复，RegionId 缺省自动注入）")
-        parser.add_argument("--sign", choices=("ascm", "rpc"), default="ascm", help="签名模式：ascm=JSON body + x-ascm-sign-version（生产口径），rpc=form body")
+        parser.add_argument("--call", choices=("do_request", "do_action"), default="do_request", help="SDK 入口：do_request=ASCM 口径（生产用），do_action=旧口径（网关不认）")
         parser.add_argument("--timeout", type=int, help="覆盖配置的超时秒数（排障建议 8）")
         parser.add_argument("--raw", action="store_true", help="打印应答前 300 字节")
 
@@ -67,21 +67,21 @@ class Command(BaseCommand):
         timeout = options["timeout"] or cfg["timeout"]
         client = ASClient(accessKeyId=acc["access_key_id"], accessKeySecret=acc["access_key_secret"], regionId=cfg["region"], timeout=timeout, verify=False)
         client.setSdkSource("network_ops")
-        client.sign_with_asapi = 1 if options["sign"] == "ascm" else 0
+        # 不手动置 sign_with_asapi：--call do_request 时 SDK 自己置 1，do_action 停在默认 0 复现旧行为
 
         params = self._params(options)
         params.setdefault("RegionId", cfg["region"])
-        self.stdout.write(f"账号 {account}  区域 {cfg['region']}  网关 {endpoint}  超时 {timeout}s  签名 {options['sign']}")
+        self.stdout.write(f"账号 {account}  区域 {cfg['region']}  网关 {endpoint}  超时 {timeout}s  入口 {options['call']}")
 
         passed = 0
         for key in targets:
             spec = specs[key]
-            ok, elapsed, detail = self._probe(client, endpoint, spec, options["method"] or spec.method, params, options["raw"])
+            ok, elapsed, detail = self._probe(client, endpoint, spec, options["method"] or spec.method, params, options)
             passed += ok
             self.stdout.write(f"{'✓' if ok else '✗'} {key:26} {spec.action:<46} {elapsed:>6}ms  {detail}")
 
         if not passed:
-            self.stdout.write("全部失败：先 --sign rpc 对比签名模式，再 --method 换方法，--raw 看网关原始应答")
+            self.stdout.write("全部失败：--raw 看网关原始应答，--method 换方法，--call do_action 对比 SDK 入口，--timeout 8 缩短等待")
             sys.exit(1)
 
     def _pick(self, specs: dict[str, ApiSpec], options) -> list[str]:
@@ -108,22 +108,23 @@ class Command(BaseCommand):
             params[key.strip()] = value.strip()
         return params
 
-    def _probe(self, client: ASClient, endpoint: str, spec: ApiSpec, method: str, params: dict, raw: bool) -> tuple[bool, int, str]:
+    def _probe(self, client: ASClient, endpoint: str, spec: ApiSpec, method: str, params: dict, options) -> tuple[bool, int, str]:
         """发一次请求，结果压成 ``(是否通过, 耗时毫秒, 一行摘要)``；任何异常都不外抛。"""
         request = AsapiRequest(product=spec.product, version=spec.version, action_name=spec.action, asapi_gateway=endpoint)
         request.set_method(method)
         for name, value in params.items():
             request.add_query_param(name, value)
+        send = client.do_request if options["call"] == "do_request" else client.do_action_with_exception
         started = time.perf_counter()
         try:
-            response = client.do_action_with_exception(request)
+            response = send(request)
         except Exception as exc:
             return False, int((time.perf_counter() - started) * 1000), f"{type(exc).__name__}: {exc}"
         elapsed = int((time.perf_counter() - started) * 1000)
-        if raw:
+        if options["raw"]:
             self.stdout.write(f"    应答：{str(response)[:300]}")
         if not response:
-            return False, elapsed, "空应答（网关没返内容）"
+            return False, elapsed, "空应答（do_request 不抛传输异常，超时与连接失败都只表现为空应答）"
         try:
             payload = unwrap_asapi_payload(json.loads(response), action=spec.action)
         except ValueError:

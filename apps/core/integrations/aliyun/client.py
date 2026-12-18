@@ -97,24 +97,26 @@ def _client_for(cfg: dict, account: str) -> ASClient:
             verify=False,
         )
         client.setSdkSource("network_ops")
-        # ASCM 签名模式：body 按 JSON 发并带 x-ascm-sign-version: 1.0（aliyunsdkasapi/client.py
-        # 的 _make_http_response 按这个标志分叉）。SDK 只在已废弃的 do_request() 里置位，而
-        # do_request 会吞掉传输异常，所以这里手动置位、继续用 do_action_with_exception。
-        # 不置位时 body 是 form 编码且没有签名头，网关不认——症状是请求无响应直到 read timed out。
-        # 两种模式可用 manage.py probe_aliyun_api --sign ascm|rpc 现场对比。
-        client.sign_with_asapi = 1
+        # 不手动置 sign_with_asapi：ASCM 签名模式（JSON body + x-ascm-sign-version: 1.0）由
+        # call() 用的 do_request 自己置位，两处都设会让探活命令没法对比两种口径。
         _clients[key] = client
     return client
 
 
-def _call_error(spec: ApiSpec, endpoint: str, timeout: int, exc: Exception) -> RuntimeError:
+#: 「没响应」在传输层分不清原因，排查顺序固定写进错误里，省得现场从头猜
+TRIAGE = "按序排查：网关地址与端口可达、该 action 已在网关注册、进程 *_proxy 未劫持内网地址"
+
+
+def _call_error(spec: ApiSpec, endpoint: str, timeout: int, reason: str, triage: bool = False) -> RuntimeError:
     """出站失败统一成一条带上下文的错误：动作 / 方法 / 网关 / 超时都写进去。
 
-    网关不可达与 action 未注册在传输层都只表现为「没响应」，所以超时额外给排查方向。
+    Args:
+        reason: 失败原因（SDK 异常文本，或空应答的说明）。
+        triage: 是否追加 TRIAGE 排查方向；空应答分不清网关不可达还是 action 未注册。
     """
-    message = f"阿里云 ASAPI 调用失败：{spec.action}（{spec.method} {endpoint}，超时 {timeout}s）- {exc}"
-    if "timed out" in str(exc):
-        message += "。网关无响应，按序排查：网关地址与端口可达、该 action 已在网关注册、进程 *_proxy 未劫持内网地址"
+    message = f"阿里云 ASAPI 调用失败：{spec.action}（{spec.method} {endpoint}，超时 {timeout}s）- {reason}"
+    if triage or "timed out" in reason:
+        message += f"。{TRIAGE}"
     return RuntimeError(message)
 
 
@@ -151,13 +153,17 @@ class AliyunASAPI:
         for key, value in params.items():
             request.add_query_param(key, value)
         try:
-            response = self.client.do_action_with_exception(request)
+            # do_request 是 ASAPI 的既定入口：它把 sign_with_asapi 置 1，网关才按 ASCM 口径收
+            # （JSON body + x-ascm-sign-version: 1.0）。do_action_with_exception 停在 0，body 是
+            # form 编码且没有签名头，网关不报错也不响应，直到 read timed out（现场实测）。
+            response = self.client.do_request(request)
         except (ClientException, ServerException) as exc:
-            raise _call_error(spec, self.endpoint, self.timeout, exc) from exc
-        # ASClient 把服务端异常检测注释掉了（aliyunsdkasapi/client.py 的 _handle_single_request），
-        # 网关回 4xx/5xx 不抛异常、只把应答原样返回，所以只能从应答本身判错。
+            raise _call_error(spec, self.endpoint, self.timeout, str(exc)) from exc
+        # do_request 只取 body、不抛传输异常（超时与连接失败都落到这里）；ASClient 又把服务端异常
+        # 检测注释掉了（_handle_single_request 里 _get_server_exception 那行），网关回 4xx/5xx 也只
+        # 把应答原样返回。所以空应答必须当成错误，且只能从应答本身判错。
         if not response:
-            raise RuntimeError(f"阿里云 ASAPI 调用失败：{spec.action}，网关 {self.endpoint} 返回空响应")
+            raise _call_error(spec, self.endpoint, self.timeout, "网关无响应（do_request 不抛传输异常，超时与连接失败都表现为空应答）", triage=True)
         try:
             payload = json.loads(cast(str, response))
         except ValueError as exc:

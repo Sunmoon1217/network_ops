@@ -174,11 +174,13 @@ def ready(self):
 
 几个容易踩的点：
 
-- **签名模式**：`ASClient` 默认 `sign_with_asapi = 0`，POST 的 body 走 form 编码、**不带**
-  `x-ascm-sign-version` 头；ASAPI（ASCM）网关要的是 JSON body + 那个头，form 发过去不报错、
-  直接不响应，症状就是 `read timed out`。SDK 只在已废弃的 `do_request()` 里置这个标志，而
-  `do_request` 会把传输异常吞掉，所以 `_client_for` 手动置 `1`、继续用
-  `do_action_with_exception`。
+- **必须用 `do_request`**：`ASClient.sign_with_asapi` 默认 0，此时 POST 的 body 是 form 编码、
+  **不带** `x-ascm-sign-version` 头；ASAPI（ASCM）网关要的是 JSON body + 那个头，form 发过去
+  不报错、直接不响应，症状就是每个调用都等满 `read timed out`。只有 `do_request()` 会置这个
+  标志（`aliyunsdkasapi/client.py:575`），`do_action_with_exception()` 停在 0——**别因为它标了
+  deprecated 就换掉**（现场实测：走 `do_action_with_exception` 时全部动作超时）。代价是
+  `do_request` 只返回 body、**不抛传输异常**，超时与连接失败都只表现为空应答，所以
+  `AliyunASAPI.call` 把空应答当错误并带上超时上下文。
 - **method**：网关按产品 SDK 的口径收 `POST`，`ApiSpec.method` 默认即 `POST`（早期
   `AliyunASAPI.call` 默认 `GET`，与在用的 SDK 请求类不一致）。
 - **HTTP 状态码不可信**：`aliyunsdkasapi` 的 `ASClient` 把服务端异常检测整段注释掉了
@@ -197,9 +199,9 @@ def ready(self):
 `ImproperlyConfigured`，不会带着空网关地址把请求发出去。
 
 现场排障用 `manage.py probe_aliyun_api`：绕开采集链路逐个动作直连网关，`--group slb` 一次探完
-一个产品，再用 `--sign ascm|rpc` / `--method` / `--timeout` / `--raw` 逐个摊开变量对比——
-「action 未注册」「网关不可达」「签名模式不对」在传输层都只表现为 read timed out，只能这样二分。
-命令只发读接口、不写库，全部失败退出码 1。
+一个产品，再用 `--call do_request|do_action` / `--method` / `--timeout` / `--raw` 逐个摊开变量
+对比——「action 未注册」「网关不可达」「SDK 入口不对」在传输层都只表现为 read timed out，只能
+这样二分。命令只发读接口、不写库，全部失败退出码 1。
 
 云资源缓存表（`AliyunVPC` / `AliyunVSwitch` / `AliyunLoadBalancer`）在 assets，见
 [`assets.md`](assets.md)「云资源缓存」：通道与数据分属两个域。
