@@ -13,8 +13,8 @@ import type {
  * - 大屏是无人值守的展示页，后端两个视图都显式 AllowAny：**前端不带 Token，也不做
  *   401 跳登录**，主站登录态过期不会影响大屏。
  * - 后端返回 {status, message, result} 包装（全站唯一例外），这里显式取 data.result。
- * - group=linechart 或 name=bandwidth-* 时，后端把最近 3 小时的 link_bandwidth
- *   样本聚合成一行一个时间点的 EAV 数据（list_value[0] = {time, data}）。
+ * - group=linechart 或 name=bandwidth-* 时，后端读 Redis 链路缓存里最近 3 小时的点，
+ *   拼成一行一个时间点的 EAV 数据（list_value[0] = {time, data}）。
  * - 走同源相对路径：开发由 vite 代理 /api → :8000，生产同源直连。
  */
 const client = axios.create({

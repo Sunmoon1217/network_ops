@@ -198,7 +198,7 @@ Dify 推送配置在后台「外部连接配置」（`core.IntegrationConfig`，
 
 | 路径 | 说明 |
 |------|------|
-| `GET /api/dashboard/` | **只读**供数：`?panel=` / `?group=` / `?name=` 过滤当前值；`group=linechart` 或 `name=bandwidth-*` 时把最近 3 小时的 `MetricSample` 聚合回 EAV 行视图 |
+| `GET /api/dashboard/` | **只读**供数：`?panel=` / `?group=` / `?name=` 过滤当前值；`group=linechart` 或 `name=bandwidth-*` 时把 Redis 链路缓存里最近 3 小时的点拼回 EAV 行视图 |
 
 这是全项目**唯一**用 `{status, message, result}` 包装的响应（旧大屏前端的 axios 拦截器只取
 `res.result`），别按 `{count, next, previous, results}` 的口径去改。写入口只有

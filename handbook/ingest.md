@@ -485,7 +485,7 @@ python manage.py refresh_link_cache [--check]       # 链路缓存（--check 只
 
 ## 大屏供数模型与巡检（2026-12 迁入）
 
-大屏供数四张表（`DashboardMetric` / `MetricSample` / `ItsmCase` / `CollectionRun`，代理
+大屏供数三张表（`DashboardMetric` / `ItsmCase` / `CollectionRun`，代理
 `RuntimeMonitor` 只给 admin「运行监控」页挂侧栏）与巡检五张表（`InspectionConfig` /
 `InspectionTarget` / `InspectionSample` / `InspectionMetricDaily` / `InspectionRun`）
 从 `analysis` 迁入 `ingest/models/` 包（`dashboard.py` / `inspection.py` 子模块，原

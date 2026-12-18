@@ -59,7 +59,7 @@ def test_problems_keeps_unresolvable_trigger():
 
 
 def test_collect_group_rounds_pct_to_3_decimals():
-    """CPU/内存按 3 位小数入库；非数值保持 None。"""
+    """CPU / 内存按 3 位小数进 top 列表；非数值保持 None。"""
     cpu_items = [ZAPIItem(itemid="i1", key_="cpu.util", lastvalue="23.456789", hosts=[ZAPIHost(hostid="h1", name="SW-1")])]
     mem_items = [ZAPIItem(itemid="i2", key_="memory.util", lastvalue="N/A", hosts=[ZAPIHost(hostid="h1", name="SW-1")])]
     with (
@@ -67,12 +67,9 @@ def test_collect_group_rounds_pct_to_3_decimals():
         patch.object(queries, "problems", new=AsyncMock(return_value=[])),
         patch.object(queries, "items", new=AsyncMock(side_effect=[cpu_items, mem_items])),
     ):
-        _, metrics, samples = asyncio.run(_collect_group("switch", "Type:交换机", datetime(2026, 12, 13, 10, 0)))
-
-    cpu_sample = next(s for s in samples if s["kind"] == "device_cpu")
-    mem_sample = next(s for s in samples if s["kind"] == "device_mem")
-    assert cpu_sample["value"] == 23.457
-    assert mem_sample["value"] is None
+        _, metrics = asyncio.run(_collect_group("switch", "Type:交换机", datetime(2026, 12, 13, 10, 0)))
 
     cputop = next(m for m in metrics if m["name"] == "cputop")["list_value"]
     assert cputop[0]["value"] == 23.457
+    memtop = next(m for m in metrics if m["name"] == "memtop")["list_value"]
+    assert memtop[0]["value"] is None

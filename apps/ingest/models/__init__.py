@@ -8,7 +8,7 @@
 包优先，单文件会被静默忽略。
 """
 
-from .dashboard import CollectionRun, DashboardMetric, ItsmCase, MetricSample, RuntimeMonitor
+from .dashboard import CollectionRun, DashboardMetric, ItsmCase, RuntimeMonitor
 from .inspection import InspectionConfig, InspectionMetricDaily, InspectionRun, InspectionSample, InspectionTarget
 from .link import LinkTarget, LinkType
 
@@ -16,7 +16,6 @@ __all__ = [
     "LinkTarget",
     "LinkType",
     "DashboardMetric",
-    "MetricSample",
     "ItsmCase",
     "CollectionRun",
     "RuntimeMonitor",

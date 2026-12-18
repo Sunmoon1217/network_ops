@@ -9,7 +9,6 @@ payload 形状（``ingest.tasks.write_dashboard`` 按此消费）::
       "source": "zabbix" | "autotask",
       "batch_at": "<ISO8601>",
       "metrics": [{"panel","group","name","value","list_value","sampled_at"}],
-      "samples": [{"kind","scope","subject","metric_key","value","payload","sampled_at"}],
       "cases":   [{"case_no","title","applicant","raw"}],
       "run":     {"status","item_count","started_at","finished_at","error"},
     }
@@ -48,16 +47,6 @@ class MetricPayload(TypedDict):
     sampled_at: str
 
 
-class SamplePayload(TypedDict):
-    kind: str
-    scope: str
-    subject: str
-    metric_key: str
-    value: float | None
-    payload: dict[str, Any]
-    sampled_at: str
-
-
 class CasePayload(TypedDict):
     case_no: str
     title: str
@@ -75,7 +64,6 @@ class DashboardPayload(TypedDict):
     source: str
     batch_at: str
     metrics: list[MetricPayload]
-    samples: list[SamplePayload]
     cases: list[CasePayload]
     run: RunPayload
 
@@ -115,18 +103,6 @@ def _metric(panel, group, name, *, value=None, list_value=None, sampled_at):
     }
 
 
-def _sample(kind, scope, subject, value, *, metric_key="", payload=None, sampled_at):
-    return {
-        "kind": kind,
-        "scope": scope,
-        "subject": subject,
-        "metric_key": metric_key,
-        "value": value,
-        "payload": payload or {},
-        "sampled_at": _iso(sampled_at),
-    }
-
-
 def _as_float(value):
     try:
         return float(value)
@@ -149,7 +125,7 @@ async def _collect_group(slug, group_name, sampled_at):
         queries.items(group=group_name, key_=MEM_KEYS),
         return_exceptions=True,
     )
-    metrics, samples = [], []
+    metrics = []
     for label, result in (("设备数量", count), ("告警", probs), ("CPU", cpu), ("内存", mem)):
         if isinstance(result, BaseException):
             logger.warning("Zabbix %s 采集失败: group=%s, err=%s", label, group_name, result)
@@ -159,21 +135,19 @@ async def _collect_group(slug, group_name, sampled_at):
     if not isinstance(probs, BaseException):
         metrics.append(_metric("devicestatus", slug, "problems", list_value=[row.model_dump() for row in probs], sampled_at=sampled_at))
 
-    for label, kind, result in (("cpu", "device_cpu", cpu), ("mem", "device_mem", mem)):
+    for label, result in (("cpu", cpu), ("mem", mem)):
         if isinstance(result, BaseException):
             continue
         top = []
         for item in result:
             host = (item.hosts[0].name or item.hosts[0].host) if item.hosts else item.itemid
-            value = _pct(item.lastvalue)
-            samples.append(_sample(kind, slug, host, value, metric_key=item.key_ or item.itemid, sampled_at=sampled_at))
-            top.append({"label": host, "value": value})
+            top.append({"label": host, "value": _pct(item.lastvalue)})
         top.sort(key=lambda row: row["value"] if row["value"] is not None else -1.0, reverse=True)
         top = top[:5]
         metrics.append(_metric("devicestatus", slug, f"{label}max", value=top[0]["value"] if top else None, sampled_at=sampled_at))
         metrics.append(_metric("devicestatus", slug, f"{label}top", list_value=top, sampled_at=sampled_at))
 
-    return (count if not isinstance(count, BaseException) else 0), metrics, samples
+    return (count if not isinstance(count, BaseException) else 0), metrics
 
 
 def _success_rate(case_rows):
@@ -230,7 +204,7 @@ async def collect(source: str) -> DashboardPayload:
 
         await ensure_configured()
 
-    metrics, samples, cases, error = [], [], [], ""
+    metrics, cases, error = [], [], ""
     try:
         if source == "zabbix":
             grouped = await asyncio.gather(
@@ -244,10 +218,9 @@ async def collect(source: str) -> DashboardPayload:
                     logger.warning("设备组采集失败: %s, err=%s", slug, result)
                     continue
                 succeeded += 1
-                count, group_metrics, group_samples = result
+                count, group_metrics = result
                 total += count
                 metrics.extend(group_metrics)
-                samples.extend(group_samples)
             if grouped and succeeded == 0:
                 # 全部设备组失败 = Zabbix 这一侧整体不可用，标记 run.status=failed 让任务报错
                 raise RuntimeError(f"Zabbix 设备组采集全部失败（{len(grouped)} 组）")
@@ -265,11 +238,10 @@ async def collect(source: str) -> DashboardPayload:
         "source": source,
         "batch_at": _iso(sampled_at),
         "metrics": metrics,
-        "samples": samples,
         "cases": cases,
         "run": {
             "status": "failed" if error else "success",
-            "item_count": len(metrics) + len(samples) + len(cases),
+            "item_count": len(metrics) + len(cases),
             "started_at": _iso(started),
             "finished_at": _iso(finished),
             "error": error,

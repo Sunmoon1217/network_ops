@@ -13,7 +13,7 @@ from ingest import tasks as ingest_tasks
 
 pytestmark = pytest.mark.django_db
 
-SUMMARY = {"run": {"status": "success", "error": ""}, "metrics": 1, "samples": 2, "cases": 0}
+SUMMARY = {"run": {"status": "success", "error": ""}, "metrics": 1, "cases": 0}
 
 
 def _disable_entry(name):
@@ -39,15 +39,18 @@ def test_single_source_only_enqueues_that_one():
 
 
 def test_sync_runs_inline():
+    out = StringIO()
     with patch.object(ingest_tasks, "collect_dashboard", return_value=SUMMARY) as collect:
-        call_command("collect_dashboard", "zabbix", "--sync", stdout=StringIO())
+        call_command("collect_dashboard", "zabbix", "--sync", stdout=out)
 
     collect.assert_called_once_with("zabbix")
     collect.delay.assert_not_called()
+    # 汇总行只打返回值里真实存在的键（引用已删的 samples 会直接 KeyError）
+    assert "metrics=1" in out.getvalue()
 
 
 def test_sync_non_success_run_raises():
-    payload = {"run": {"status": "failed", "error": "采集炸了"}, "metrics": 0, "samples": 0, "cases": 0}
+    payload = {"run": {"status": "failed", "error": "采集炸了"}, "metrics": 0, "cases": 0}
     with patch.object(ingest_tasks, "collect_dashboard", return_value=payload):
         with pytest.raises(CommandError, match="采集炸了"):
             call_command("collect_dashboard", "zabbix", "--sync", stdout=StringIO())

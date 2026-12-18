@@ -44,7 +44,7 @@ def test_dashboard_cabinets_allow_anonymous_and_project_minimal_fields():
 
 @pytest.mark.django_db
 def test_link_linechart_reads_cache_and_returns_meta(monkeypatch):
-    """链路 linechart 不再读 MetricSample：从 Redis 缓存拼回旧 EAV 行，并带脱敏 meta。"""
+    """链路 linechart 读 Redis 缓存：拼回旧 EAV 行视图，并带脱敏 meta。"""
     payload = {
         "window_hours": 3,
         "refreshed_at": "2026-11-11T10:00:00+00:00",
