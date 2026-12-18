@@ -7,15 +7,24 @@
 
 import pytest
 
-from assets.models import CIType, ConfigurationItem, Device, DomainAsset, LoadBalancerService
+from assets.models import CIType, ConfigurationItem, Device, DeviceGroup, DeviceGroupMember, DomainAsset, LoadBalancerService
 from assets.services.softasset import apply_soft_assets
 from configs.models import ConfigBase, GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPoolMember, LtmVirtualServer
-from configs.services.softasset.build import build_domain_drafts, build_lb_drafts, lb_asset_key, normalize_fqdn
+from configs.services.softasset.build import build_domain_drafts, build_lb_drafts, domain_asset_key, lb_asset_key, normalize_fqdn
 from configs.services.softasset.sync import sync_domain_assets, sync_load_balancer_services, sync_soft_assets
+
+#: 内外网判定用的设备分组名（settings.EXTERNAL_GTM_GROUP 默认值）
+EXTERNAL_GROUP_NAME = "外网GTM"
 
 
 def _device(hostname: str, device_type: str) -> Device:
     return Device.objects.create(hostname=hostname, device_type=device_type)
+
+
+def _mark_external(device: Device) -> None:
+    """把设备加进「外网GTM」分组：归并时该设备产生的域名判外网。"""
+    group, _ = DeviceGroup.objects.get_or_create(name=EXTERNAL_GROUP_NAME, defaults={"group_type": "single"})
+    DeviceGroupMember.objects.get_or_create(group=group, device=device, defaults={"device_role": "member"})
 
 
 def _gtm_wideip(device: Device, name: str, rtype: str = "A", lb_mode: str = "round-robin", ttl: int = 30) -> GtmWideip:
@@ -67,8 +76,8 @@ def test_build_drafts_is_pure_and_carries_no_assets_knowledge():
     assert ConfigurationItem.objects.count() == ci_count_before
     assert not DomainAsset.objects.exists()
     draft = result.drafts[0]
-    assert (draft.kind, draft.key) == ("domain", "a.example.com")
-    assert draft.values["rtypes"] == ["A"]
+    assert (draft.kind, draft.key) == ("domain", "a.example.com#A#internal")
+    assert draft.identity == {"fqdn": "a.example.com", "rtype": "A", "scope": "internal"}
     assert draft.values["vips"] == ["10.0.0.1#80"]
 
 
@@ -83,7 +92,7 @@ def test_apply_drafts_writes_ci_and_extension_row():
     assert (stats.created, stats.updated, stats.unchanged) == (1, 0, 0)
     asset = DomainAsset.objects.get()
     assert asset.ci.ci_type == CIType.DOMAIN
-    assert asset.ci.name == "a.example.com"
+    assert asset.ci.name == "a.example.com#A#internal"
 
 
 @pytest.mark.django_db
@@ -95,7 +104,8 @@ def test_wideip_maps_to_domain_asset():
     assert (stats.created, stats.updated, stats.skipped) == (1, 0, 0)
     asset = DomainAsset.objects.get()
     assert asset.fqdn == "a.example.com"
-    assert asset.rtypes == ["A"]
+    assert asset.rtype == "A"
+    assert asset.scope == "internal"
     assert asset.ttl == 30
     assert asset.lb_mode == "round-robin"
     assert asset.pools == ["pool_web"]
@@ -107,18 +117,49 @@ def test_wideip_maps_to_domain_asset():
 
 
 @pytest.mark.django_db
-def test_same_fqdn_across_devices_merges_into_one_asset():
-    """跨设备是同一个域名资产：记录类型并集、设备多值"""
+def test_same_fqdn_and_rtype_across_devices_merge_into_one_asset():
+    """跨设备同 (fqdn, rtype) 是同一个域名资产：设备多值"""
+    _gtm_wideip(_device("gtm-a", "gslb"), "a.example.com", rtype="A")
+    _gtm_wideip(_device("gtm-b", "gslb"), "a.example.com", rtype="A")
+
+    sync_domain_assets()
+
+    asset = DomainAsset.objects.get()
+    assert asset.rtype == "A"
+    assert asset.devices == ["gtm-a", "gtm-b"]
+    # 两台设备的成员地址相同 → 去重后仍是一个 VIP#port
+    assert asset.vips == ["10.0.0.1#80"]
+
+
+@pytest.mark.django_db
+def test_different_rtypes_split_into_rows():
+    """同一 FQDN 不同记录类型拆成多行：归并粒度是 fqdn + rtype + scope"""
     _gtm_wideip(_device("gtm-a", "gslb"), "a.example.com", rtype="A")
     _gtm_wideip(_device("gtm-b", "gslb"), "a.example.com", rtype="AAAA")
 
     sync_domain_assets()
 
-    asset = DomainAsset.objects.get()
-    assert asset.rtypes == ["A", "AAAA"]
-    assert asset.devices == ["gtm-a", "gtm-b"]
-    # 两台设备的成员地址相同 → 去重后仍是一个 VIP#port
-    assert asset.vips == ["10.0.0.1#80"]
+    assets = DomainAsset.objects.order_by("rtype")
+    assert [(asset.rtype, asset.devices) for asset in assets] == [("A", ["gtm-a"]), ("AAAA", ["gtm-b"])]
+    assert {asset.ci.name for asset in assets} == {"a.example.com#A#internal", "a.example.com#AAAA#internal"}
+
+
+@pytest.mark.django_db
+def test_external_gtm_group_splits_scope_rows():
+    """外网分组设备的域名判外网；同一 fqdn+rtype 内外网各成一行"""
+    internal_device = _device("gtm-in", "gslb")
+    external_device = _device("gtm-ext", "gslb")
+    _mark_external(external_device)
+    _gtm_wideip(internal_device, "a.example.com", rtype="A")
+    _gtm_wideip(external_device, "a.example.com", rtype="A")
+
+    sync_domain_assets()
+
+    assets = {asset.scope: asset for asset in DomainAsset.objects.all()}
+    assert set(assets) == {"internal", "external"}
+    assert assets["internal"].devices == ["gtm-in"]
+    assert assets["external"].devices == ["gtm-ext"]
+    assert assets["external"].ci.name == domain_asset_key("a.example.com", "A", "external")
 
 
 @pytest.mark.django_db

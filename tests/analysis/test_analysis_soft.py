@@ -16,10 +16,10 @@ def _device(hostname: str, device_type: str = "gslb") -> Device:
     return Device.objects.create(hostname=hostname, device_type=device_type)
 
 
-def _seed_domain(fqdn: str) -> None:
-    """域名资产（CI + 扩展表）：端点走 DomainAsset 清单，必须有这一行"""
-    ci = ConfigurationItem.objects.create(ci_type=CIType.DOMAIN, name=fqdn)
-    DomainAsset.objects.create(ci=ci, fqdn=fqdn)
+def _seed_domain(fqdn: str, rtype: str = "A", scope: str = DomainAsset.SCOPE_INTERNAL) -> None:
+    """域名资产（CI + 扩展表）：端点走 DomainAsset 清单，必须有这一行；CI 名与归并键同口径"""
+    ci = ConfigurationItem.objects.create(ci_type=CIType.DOMAIN, name=f"{fqdn}#{rtype}#{scope}")
+    DomainAsset.objects.create(ci=ci, fqdn=fqdn, rtype=rtype, scope=scope)
 
 
 def _soft_rows(fqdn: str) -> list[dict]:
@@ -286,7 +286,9 @@ def test_rebuild_snapshot_is_ordered_and_idempotent():
     assert rebuild_internet_soft() == 2
     rows = list(InternetSoftRow.objects.order_by("seq"))
     assert [row.fqdn for row in rows] == ["3lvl.example.com", "www.example.com"]
+    assert rows[0].asset_key == "3lvl.example.com#A#internal"
     assert rows[0].payload["fqdn"] == "3lvl.example.com"
+    assert rows[0].payload["asset_scope"] == "internal"
     assert rows[0].generated_at == rows[1].generated_at
 
     assert rebuild_internet_soft() == 2
@@ -342,13 +344,15 @@ def test_soft_export_returns_full_field_xlsx(api_client):
     sheet = workbook.active if workbook.active is not None else workbook.create_sheet()
     assert sheet.max_column == len(SOFT_EXPORT_HEADERS)
     header = [sheet.cell(1, col).value for col in range(1, sheet.max_column + 1)]
-    assert header[0] == "域名" and header[1] == "记录类型"
+    assert header[0] == "域名" and header[1] == "记录类型" and header[2] == "内外网"
     assert "一级·VS名" in header and "三级·级联" in header
 
     # openpyxl 写入的空串读回是 None，统一归一成字符串再断言
     values = [sheet.cell(2, col).value or "" for col in range(1, sheet.max_column + 1)]
     by_header = dict(zip(header, values))
     assert by_header["域名"] == "www.example.com"
+    assert by_header["记录类型"] == "A"
+    assert by_header["内外网"] == "内网"
     assert by_header["池Order"] == "2"
     assert by_header["一级·VS名"] == "vs_web"
     assert by_header["一级·级联"] == ""
