@@ -41,11 +41,11 @@ class AliyunLoadBalancer(models.Model):
 
 
 class AliyunProfile(models.Model):
-    """实例级修饰对象：访问控制列表 / 服务器证书。
+    """账号级修饰对象：访问控制列表 / 服务器证书。
 
     与本地 ``LtmProfile`` 同构：``profile_type`` 是类型，``payload`` 装各自专有内容
     （ACL 条目 / 证书指纹与域名），不为每类再开一张表。
-    ``load_balancer`` 可空：ACL 与证书可跨实例复用（同账号同地域共享）。
+    ``load_balancer`` 可空且同步侧一律留空：ACL 与证书是账号级资源，跨实例复用。
 
     曾有 ``tls_cipher`` 一类（阿里云 ``ListTLSCipherPolicies``），因现场环境该动作不可用而
     移除；监听上的策略 ID 在 ``AliyunProtocol.tls_cipher_policy_id``，来自监听属性接口。

@@ -1,14 +1,15 @@
 """云平台 SLB 配置行：落库、幂等、主备组、软资产归并。
 
-采集器只在有云凭据的环境跑，这里直接喂「采集产出的 dict」驱动落库，覆盖
-apply_aliyun_slb 的全部形状（普通组 / 主备组 / 监听冗余组名 / prune）。
+采集器只在有云凭据的环境跑，这里直接喂「采集产出的 dict」驱动落库，覆盖分步入口
+（``apply_aliyun_lb_inventory`` / ``apply_aliyun_slb_detail`` / ``apply_aliyun_profiles``）
+与兼容入口 ``apply_aliyun_slb`` 的全部形状（普通组 / 主备组 / 监听冗余组名 / prune）。
 """
 
 import pytest
 
 from assets.models import LoadBalancerService
 from configs.models import AliyunLbBackendServer, AliyunLbListener, AliyunLbRule, AliyunLbServerGroup, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
-from configs.services.cloud_lb import apply_aliyun_slb
+from configs.services.cloud_lb import apply_aliyun_lb_inventory, apply_aliyun_profiles, apply_aliyun_slb, apply_aliyun_slb_detail
 from configs.services.softasset.build import build_lb_drafts
 from configs.services.softasset.sync import sync_soft_assets
 
@@ -303,3 +304,160 @@ def test_profiles_are_saved_and_reused_across_instances():
     assert by_type["acl"].name == "white-list"
     assert by_type["acl"].payload["entries"] == ["1.1.1.1/32"]
     assert by_type["server_certificate"].payload["domain"] == "*.example.com"
+
+
+# ── 分步入口：清单层 / 详情层 / 账号级修饰对象 ────────────────────────
+
+
+def _inventory_instance(**overrides) -> dict:
+    """清单层的实例行：``collect_load_balancers`` 的产出，不含监听与子结构。"""
+    instance = {key: value for key, value in _instance().items() if key not in {"listeners", "server_groups", "backend_health", "rules", "profiles"}}
+    instance.update(overrides)
+    return instance
+
+
+def _inventory_listener(load_balancer_id: str = "lb-xxxx", **overrides) -> dict:
+    """清单层的监听行：``collect_listeners`` 的产出（拿不到关联组与协议参数）。"""
+    listener = {key: value for key, value in _instance()["listeners"][0].items() if key in {"port", "protocol", "status", "backend_port", "description"}}
+    listener.update(load_balancer_id=load_balancer_id, **overrides)
+    return listener
+
+
+def _detail(**overrides) -> dict:
+    """详情层的单实例详情：``collect_instance_detail`` 的产出。"""
+    detail = {key: value for key, value in _instance().items() if key in {"listeners", "server_groups", "backend_health", "rules"}}
+    detail.update(overrides)
+    return detail
+
+
+def _profiles() -> list[dict]:
+    return _instance()["profiles"]
+
+
+@pytest.mark.django_db
+def test_inventory_writes_instances_and_listener_identity_only():
+    stats = apply_aliyun_lb_inventory([_inventory_instance()], [_inventory_listener()])
+
+    assert (stats.created, stats.updated, stats.deleted) == (1, 0, 0)
+    lb = AliyunLoadBalancer.objects.get()
+    assert (lb.load_balancer_id, lb.address) == ("lb-xxxx", "1.2.3.4")
+
+    listener = AliyunLbListener.objects.get()
+    assert (listener.port, listener.protocol, listener.status, listener.backend_port) == ("443", "HTTPS", "running", "8080")
+    # 关联组与协议参数属详情层：清单层拿不到 VServerGroupId，留空等详情补
+    assert (listener.server_group_id, listener.server_group_name) == ("", "")
+    assert not AliyunProtocol.objects.exists()
+    assert not AliyunLbServerGroup.objects.exists()
+
+
+@pytest.mark.django_db
+def test_inventory_is_idempotent_and_rebuilds_listener_rows():
+    apply_aliyun_lb_inventory([_inventory_instance()], [_inventory_listener()])
+    stats = apply_aliyun_lb_inventory([_inventory_instance()], [_inventory_listener(status="stopped")])
+
+    assert (stats.created, stats.updated, stats.deleted) == (0, 1, 0)
+    assert AliyunLbListener.objects.count() == 1
+    assert AliyunLbListener.objects.get().status == "stopped"
+
+
+@pytest.mark.django_db
+def test_inventory_drops_listeners_without_a_matching_instance():
+    """监听按实例归组：本轮实例清单里没有的监听无处可挂，直接丢弃。"""
+    apply_aliyun_lb_inventory([_inventory_instance()], [_inventory_listener(load_balancer_id="lb-ghost")])
+
+    assert AliyunLoadBalancer.objects.count() == 1
+    assert not AliyunLbListener.objects.exists()
+
+
+@pytest.mark.django_db
+def test_detail_fills_protocol_group_and_rules():
+    apply_aliyun_lb_inventory([_inventory_instance()], [_inventory_listener()])
+
+    apply_aliyun_slb_detail("lb-xxxx", _detail())
+
+    listener = AliyunLbListener.objects.get()
+    assert (listener.server_group_id, listener.server_group_name) == ("rsp-1", "web-group")
+    assert AliyunProtocol.objects.get().scheduler == "wrr"
+    assert AliyunLbServerGroup.objects.count() == 2
+    assert AliyunLbRule.objects.get().rule_id == "rule-1"
+    assert AliyunLbBackendServer.objects.filter(health_status="abnormal").count() == 2
+
+
+@pytest.mark.django_db
+def test_detail_skips_unknown_instance():
+    """实例行不存在就跳过：详情任务不该把被 prune 掉的实例又写回来。"""
+    apply_aliyun_slb_detail("lb-ghost", _detail())
+
+    assert not AliyunLoadBalancer.objects.exists()
+    assert not AliyunLbServerGroup.objects.exists()
+
+
+@pytest.mark.django_db
+def test_detail_keeps_protocol_rows_when_attributes_block_failed():
+    """监听属性整块没采到（空列表）不该清掉上一轮的协议参数与关联组名。"""
+    apply_aliyun_lb_inventory([_inventory_instance()], [_inventory_listener()])
+    apply_aliyun_slb_detail("lb-xxxx", _detail())
+
+    apply_aliyun_slb_detail("lb-xxxx", _detail(listeners=[], server_groups=[], rules=[]))
+
+    assert AliyunProtocol.objects.count() == 1
+    assert AliyunLbListener.objects.get().server_group_name == "web-group"
+    # 服务器组与规则是「本轮确实拿到了清单」才重建的，空清单就是真的没有了
+    assert not AliyunLbServerGroup.objects.exists()
+    assert not AliyunLbRule.objects.exists()
+
+
+@pytest.mark.django_db
+def test_detail_never_prunes_instances():
+    """只有清单层看得到本账号的完整实例集合：详情落库不动别的实例行。"""
+    apply_aliyun_lb_inventory([_inventory_instance(), _inventory_instance(load_balancer_id="lb-other", address="9.9.9.9")])
+
+    apply_aliyun_slb_detail("lb-xxxx", _detail())
+
+    assert sorted(AliyunLoadBalancer.objects.values_list("load_balancer_id", flat=True)) == ["lb-other", "lb-xxxx"]
+
+
+@pytest.mark.django_db
+def test_profiles_are_account_level_and_idempotent():
+    """ACL / 证书是账号级资源：不挂实例，重复同步只更新不翻倍。"""
+    stats = apply_aliyun_profiles(_profiles())
+
+    assert (stats.created, stats.updated, stats.deleted) == (2, 0, 0)
+    assert {profile.load_balancer_id for profile in AliyunProfile.objects.all()} == {None}
+
+    stats = apply_aliyun_profiles(_profiles())
+    assert (stats.created, stats.updated, stats.deleted) == (0, 2, 0)
+    assert AliyunProfile.objects.count() == 2
+
+
+@pytest.mark.django_db
+def test_profiles_survive_instance_deletion():
+    """实例被 prune 掉不该带走共享的 ACL / 证书：FK 留空正是为了这个。"""
+    apply_aliyun_lb_inventory([_inventory_instance()])
+    apply_aliyun_profiles(_profiles())
+
+    apply_aliyun_lb_inventory([_inventory_instance(load_balancer_id="lb-new", address="9.9.9.9")], prune=True)
+
+    assert list(AliyunLoadBalancer.objects.values_list("load_balancer_id", flat=True)) == ["lb-new"]
+    assert AliyunProfile.objects.count() == 2
+
+
+@pytest.mark.django_db
+def test_profiles_prune_only_covers_types_in_batch():
+    """prune 只清「本轮覆盖到的类型里、本轮没出现的」：只同步 ACL 不该带走证书。"""
+    apply_aliyun_profiles(_profiles())
+
+    stats = apply_aliyun_profiles([{"profile_id": "acl-2", "name": "new-list", "profile_type": "acl", "payload": {}}], prune=True)
+
+    assert (stats.created, stats.updated, stats.deleted) == (1, 0, 1)
+    assert set(AliyunProfile.objects.values_list("profile_id", flat=True)) == {"cert-1", "acl-2"}
+
+
+@pytest.mark.django_db
+def test_profiles_prune_with_empty_batch_keeps_rows():
+    apply_aliyun_profiles(_profiles())
+
+    stats = apply_aliyun_profiles([], prune=True)
+
+    assert stats.deleted == 0
+    assert AliyunProfile.objects.count() == 2
