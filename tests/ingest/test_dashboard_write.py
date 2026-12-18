@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from core.models import Task
 from ingest import tasks as ingest_tasks
-from ingest.models import CollectionRun, DashboardMetric, ItsmCase, MetricSample
+from ingest.models import CollectionRun, DashboardMetric, ItsmCase
 
 
 def test_write_task_name_matches_settings():
@@ -45,7 +45,6 @@ def test_write_dashboard_is_idempotent():
         "source": "autotask",
         "batch_at": now,
         "metrics": [{"panel": "statusbar", "group": "devicecount", "name": "count", "value": None, "list_value": [{"count": 3}], "sampled_at": now}],
-        "samples": [{"kind": "device_cpu", "scope": "switch", "subject": "SW-1", "metric_key": "cpu.util", "value": 12.5, "payload": {}, "sampled_at": now}],
         "cases": [{"case_no": "GD-1", "title": "变更单", "applicant": "张三", "raw": {"case_no": "GD-1", "title": "变更单", "status": "成功"}}],
         "run": {"status": "success", "item_count": 3, "started_at": now, "finished_at": now, "error": ""},
     }
@@ -54,10 +53,27 @@ def test_write_dashboard_is_idempotent():
 
     assert DashboardMetric.objects.filter(panel="statusbar", group="devicecount", name="count").count() == 1
     assert DashboardMetric.objects.filter(panel="itsmtask", group="case", name="GD-1").count() == 1
-    assert MetricSample.objects.filter(kind="device_cpu", subject="SW-1").count() == 1
     assert ItsmCase.objects.filter(case_no="GD-1", is_active=True).count() == 1
     assert CollectionRun.objects.count() == 2  # 每次批次都留痕，不覆盖
     assert not Task.objects.exists(), "正常心跳不入表"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_write_dashboard_ignores_legacy_samples_key():
+    """滚动升级期队列里的旧 payload 仍带 samples 键：忽略即可，不能整批回滚。"""
+    now = timezone.now().isoformat()
+    payload = {
+        "source": "zabbix",
+        "batch_at": now,
+        "metrics": [{"panel": "devicestatus", "group": "switch", "name": "count", "value": 3, "list_value": [], "sampled_at": now}],
+        "samples": [{"kind": "device_cpu", "scope": "switch", "subject": "SW-1", "metric_key": "cpu.util", "value": 12.5, "payload": {}, "sampled_at": now}],
+        "cases": [],
+        "run": {"status": "success", "item_count": 1, "started_at": now, "finished_at": now, "error": ""},
+    }
+    ingest_tasks.write_dashboard(payload)
+
+    assert DashboardMetric.objects.filter(panel="devicestatus", group="switch", name="count").count() == 1
+    assert CollectionRun.objects.count() == 1
 
 
 @pytest.mark.django_db(transaction=True)

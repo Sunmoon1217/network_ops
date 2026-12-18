@@ -1,11 +1,10 @@
-"""大屏供数模型：当前值读模型 / 时序样本 / 工单实体 / 采集批次。
+"""大屏供数模型：当前值读模型 / 工单实体 / 采集批次。
 
 2026-12 从 analysis 迁入（原 ``analysis_dashboard*`` 表经迁移重命名，历史数据不动）：
 采集（``collectors/dashboard.py``）、写库（``tasks.write_dashboard`` 唯一写入口）、
 读接口（``api/dashboard.py``）全部在本域。``DashboardMetric`` 保留 ``value`` /
 ``list_value`` 双列：大屏各卡片按 ``name`` 过滤后分别读，合并成单 JSON 会让读接口
-多一层易错拆分。时序另立 ``MetricSample``（时间独立成列），补历史就是 upsert 同一
-``sampled_at``。
+多一层易错拆分。时序口径（链路带宽走 Redis 缓存、不落库）见 handbook/dashboard.md。
 """
 
 from django.db import models
@@ -45,49 +44,6 @@ class DashboardMetric(models.Model):
 
     def __str__(self):
         return f"{self.panel}/{self.group}/{self.name}"
-
-
-class MetricSample(models.Model):
-    """时序点：链路带宽 / 设备 CPU、内存，一行一个链路（或主机）一个采样点。
-
-    唯一键含 ``sampled_at``：同一时间点重跑不产生重复，也满足将来转 TimescaleDB
-    hypertable 时「唯一索引必须包含分区列」的要求。``value`` 为 NULL 表示采集失败或
-    无可用数值，不用 0 伪装（0 会污染折线与峰值）。
-    """
-
-    KIND_CHOICES = (
-        ("link_bandwidth", "链路带宽"),
-        ("device_cpu", "CPU"),
-        ("device_mem", "内存"),
-        ("inspection", "巡检"),
-    )
-
-    kind = models.CharField(max_length=16, choices=KIND_CHOICES, verbose_name="指标类型")
-    scope = models.CharField(max_length=64, verbose_name="范围")  # ipv4 / fwlink / 设备类型 slug
-    subject = models.CharField(max_length=128, verbose_name="主体")  # 链路名 / 主机名
-    metric_key = models.CharField(max_length=128, blank=True, default="", verbose_name="监控项标识")
-    value = models.FloatField(null=True, verbose_name="数值")
-    payload = models.JSONField(default=dict, verbose_name="溯源信息")
-    sampled_at = models.DateTimeField(verbose_name="采样时间")
-    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
-
-    class Meta:
-        verbose_name = "大屏时序样本"
-        verbose_name_plural = verbose_name
-        constraints = (
-            models.UniqueConstraint(
-                fields=["kind", "scope", "subject", "metric_key", "sampled_at"],
-                name="uni_dashboard_sample_key",
-            ),
-        )
-        indexes = (
-            models.Index(fields=["kind", "sampled_at"], name="idx_dashboard_sample_time"),
-            models.Index(fields=["kind", "scope", "subject", "-sampled_at"], name="idx_dashboard_sample_subject"),
-        )
-        ordering = ("sampled_at", "kind", "scope", "subject")
-
-    def __str__(self):
-        return f"{self.kind}/{self.scope}/{self.subject}@{self.sampled_at:%H:%M}"
 
 
 class ItsmCase(models.Model):

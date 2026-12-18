@@ -295,7 +295,6 @@ def collect_dashboard(source):
             "source": source,
             "batch_at": now,
             "metrics": [],
-            "samples": [],
             "cases": [],
             "run": {"status": "failed", "item_count": 0, "started_at": now, "finished_at": now, "error": str(exc)},
         }
@@ -334,17 +333,15 @@ def collect_dashboard(source):
         raise send_error
 
     logger.info(
-        "Dashboard 采集已投递: source=%s, metrics=%d, samples=%d, run=%s",
+        "Dashboard 采集已投递: source=%s, metrics=%d, run=%s",
         source,
         len(payload["metrics"]),
-        len(payload["samples"]),
         payload["run"]["status"],
     )
     return {
         "source": source,
         "run": payload["run"],
         "metrics": len(payload["metrics"]),
-        "samples": len(payload["samples"]),
         "cases": len(payload["cases"]),
     }
 
@@ -512,7 +509,7 @@ def write_dashboard(delivery):
     from django.utils import timezone
     from django.utils.dateparse import parse_datetime
 
-    from ingest.models import CollectionRun, DashboardMetric, ItsmCase, MetricSample
+    from ingest.models import CollectionRun, DashboardMetric, ItsmCase
 
     try:
         payload = _resolve_payload(delivery)
@@ -532,16 +529,6 @@ def write_dashboard(delivery):
                         "list_value": row.get("list_value") or [],
                         "sampled_at": parse_datetime(row["sampled_at"]) if row.get("sampled_at") else None,
                     },
-                )
-
-            for row in payload["samples"]:
-                MetricSample.objects.update_or_create(
-                    kind=row["kind"],
-                    scope=row["scope"],
-                    subject=row["subject"],
-                    metric_key=row.get("metric_key") or "",
-                    sampled_at=parse_datetime(row["sampled_at"]),
-                    defaults={"value": row.get("value"), "payload": row.get("payload") or {}},
                 )
 
             cases = payload["cases"]

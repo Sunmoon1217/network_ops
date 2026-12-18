@@ -53,8 +53,7 @@ Celery 任务 `collect_dashboard(source)`（name=`ingest.collect_dashboard`）�
   dns，slug 与前端 `DeviceStatusWidget` 的分组对齐）。组内并发查 device_count / problems /
   CPU 与 MEM 监控项（键清单 `CPU_KEYS` / `MEM_KEYS`），失败按四类彼此隔离：单组失败只
   warning 跳过，**全部组失败整批上抛**。每组产出 `devicestatus/{slug}/count`、
-  `/problems`（告警列表）、`/{cpu|mem}max`（标量）与 `/{cpu|mem}top`（Top5 列表）；
-  CPU / MEM 原始点同时进 `samples`（kind=`device_cpu` / `device_mem`）。最后加
+  `/problems`（告警列表）、`/{cpu|mem}max`（标量）与 `/{cpu|mem}top`（Top5 列表）。最后加
   `statusbar/devicecount/count`。
 - **autotask 分支**：`fetch_case()` / `fetch_slb()` 并发，**两个都失败才整批上抛**
   （别把「连不上」当「今天没数据」）。工单每单产出 `cases` 行 + `statusbar/itsmtask/count`
@@ -70,7 +69,6 @@ Celery 任务 `collect_dashboard(source)`（name=`ingest.collect_dashboard`）�
 | `source` | str | `zabbix` / `autotask` |
 | `batch_at` | ISO 串 | 采样时刻（3 分钟对齐） |
 | `metrics` | `MetricPayload[]`：`panel/group/name/value/list_value/sampled_at` | 当前值指标；`value` 标量、`list_value` 列表，双列分开 |
-| `samples` | `SamplePayload[]`：`kind/scope/subject/metric_key/value/payload/sampled_at` | 时序样本；`value=null` 表示未采到 |
 | `cases` | `CasePayload[]`：`case_no/title/applicant/raw` | 工单；`raw` 保留外部原字段 |
 | `run` | `RunPayload`：`status/item_count/started_at/finished_at/error` | 批次自述 |
 
@@ -87,9 +85,11 @@ payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s）
 | 表 | upsert 键 | 说明 |
 |----|-----------|------|
 | `DashboardMetric` | `(panel, group, name)` | 当前值 EAV |
-| `MetricSample` | `(kind, scope, subject, metric_key, sampled_at)` | 唯一键含 `sampled_at`，同点重跑不重复 |
 | `ItsmCase` | `case_no`（unique） | 工单快照 |
 | `CollectionRun` | 每批 insert 新行 | 只追加，新鲜度 / 失败审计 |
+
+payload 里多余的键一律忽略：滚动升级期队列中的在途消息仍带 2026-12 已删的 `samples` 键，
+不能因为多一个键就整批回滚（`tests/ingest/test_dashboard_write.py` 守）。
 
 工单**双重写**：每单除 `ItsmCase.update_or_create(is_active=True)` 外，还物化一行
 `panel=itsmtask, group=case, name=case_no` 的指标行（前端直接取工单号）。批次结束做
@@ -100,11 +100,10 @@ payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s）
 | 模型 | 用途 |
 |------|------|
 | `DashboardMetric` | 当前值 EAV：`panel`（statusbar/devicestatus/link/slb/inspection/itsmtask）/ `group` / `name` / `value` / `list_value` |
-| `MetricSample` | 时序样本；唯一键含 `sampled_at`（为将来转 TimescaleDB hypertable 留路）；`value=NULL` 表示未采到，不用 0 伪装。旧的 `link_bandwidth` 样本已不被读（链路时序走缓存），可忽略 |
 | `ItsmCase` | `raw` 保留外部原字段（前端还要 `zhixing` / `shijian` / `status`） |
 | `CollectionRun` | 每批一行（source / status / item_count / error / 时间）；写库事务失败时**另起事务**补一行 `failed`，这是大屏新鲜度的兜底来源 |
 
-四张表均未注册 admin；admin 侧栏的「运行监控」页是 `RuntimeMonitor` 代理模型，与本链无关。
+三张表均未注册 admin；admin 侧栏的「运行监控」页是 `RuntimeMonitor` 代理模型，与本链无关。
 
 ### 失败记录（只记异常）
 
@@ -201,7 +200,7 @@ payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s）
 - **显式 `AllowAny`**（全局默认 `IsOperatorOrReadOnly` 被覆盖——无人值守页面）。
 - `panel` / `group` / `name` 全部可选，AND 过滤 `DashboardMetric`。
 - **linechart 分支**判定：`(not panel or panel == "link") and (group == "linechart" or
-  name.startswith("bandwidth-"))` → **不查 `MetricSample`**，读 Redis 缓存拼回旧 EAV 行
+  name.startswith("bandwidth-"))` → **不查库**，读 Redis 缓存拼回旧 EAV 行
   （`id`=数组下标、`panel=link`、`group=linechart`、`name=bandwidth-HH:MM`、
   `list_value=[原始点]`）；`meta`（panels / scopes / targets / window_hours / refreshed_at）
   **只在这个分支返回**。
@@ -304,8 +303,9 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 
 ## 七、容易误判的点
 
-- **linechart 不查 `MetricSample`**：时序已走 Redis 缓存，表里的 `link_bandwidth` 旧样本
-  不再被读，可忽略。
+- **linechart 不查库**：链路时序只走 Redis 缓存。2026-12 删掉了零读路径的 `MetricSample`
+  供数表（迁移 `operator/0011` 直接 `DROP TABLE`，唯一键含 `sampled_at` 导致每轮只增不减），
+  别再往库里找时序。
 - **缓存 miss ≠ 无数据**：读接口降级空壳带 `refreshed_at=null`，前端据此区分「还没采到过」
   与「真的没有」。
 - **beat 日志里的「生效调度」**：启动钩子把 DB 调度条目打进日志；条目缺失说明播种没跑

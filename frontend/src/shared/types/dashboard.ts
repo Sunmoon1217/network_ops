@@ -25,7 +25,7 @@ export interface DashboardQuery {
   name?: string
 }
 
-/** 后端把 MetricSample 聚合出的一个时间点：scope → subject → 峰值使用率。 */
+/** 后端从 Redis 链路缓存拼出的一个时间点：scope → subject → 峰值使用率。 */
 export interface LinkPoint {
   time: string
   data: Record<string, Record<string, number | null>>

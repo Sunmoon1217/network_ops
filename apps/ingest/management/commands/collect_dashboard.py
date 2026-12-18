@@ -53,9 +53,7 @@ class Command(BaseCommand):
                 if options["sync"]:
                     result = collect_dashboard(source)
                     run = result["run"]
-                    self.stdout.write(
-                        self.style.SUCCESS(f"{source}: 同步采集完成 run={run['status']} metrics={result['metrics']} samples={result['samples']} cases={result['cases']}")
-                    )
+                    self.stdout.write(self.style.SUCCESS(f"{source}: 同步采集完成 run={run['status']} metrics={result['metrics']} cases={result['cases']}"))
                     if run["status"] != "success":
                         raise CommandError(f"{source} 采集失败: {run['error']}")
                 else:
