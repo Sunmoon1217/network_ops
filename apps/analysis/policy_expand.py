@@ -36,8 +36,10 @@ _CHUNK = 500
 
 #: 归一化后的地址三段：(ip, 前缀长度, 范围结束地址)
 AddrPart = tuple[str, int, str]
-#: 唯一键十元组：(源ip, 源前缀, 源范围尾, 目的ip, 目的前缀, 目的范围尾, 协议, 起始端口, 结束端口, 动作)
-ComboKey = tuple[str, int, str, str, int, str, str, str, str, str]
+#: 唯一键十一元组：(源ip, 源前缀, 源范围尾, 目的ip, 目的前缀, 目的范围尾,
+#: 协议, 起始端口, 结束端口, 占位服务名, 动作)——占位服务名是「解析依据为服务名」
+#: 的内置/无定义段服务的键位（protocol 固定 any、端口两段空），非占位流恒为空串
+ComboKey = tuple[str, int, str, str, int, str, str, str, str, str, str]
 
 
 def _canon_ip(value: Any) -> str | None:
@@ -96,22 +98,29 @@ def _dim_parts(books: Iterable) -> list[AddrPart]:
     return parts or [ANY_ADDR]
 
 
-def service_parts(service) -> tuple[str, str, str]:
-    """一条 Service → ``(protocol, port, port2)``。
+def service_parts(service) -> tuple[str, str, str, str]:
+    """一条 Service → ``(protocol, port, port2, service_name)``。
 
     protocol 取值与 ``Service.protocol`` 同一套（空值归 any）；port2 表示范围结束，
     与 port 相同或为空时归一成空串（``80-80`` 就是单端口）；icmp 等无端口的服务
     两段皆空。端口归一委托 ``netops.utils.ports.normalize_port``。
+
+    占位记录（内置服务 / 服务组等没有定义段的引用）以**服务名**作为解析依据：
+    返回 ``(any, "", "", 名字)``——名字进键，不与真正的 any 流混键、审计口径
+    不被放大；协议字段恒 any 是「解析不出协议端口」的忠实表达。
     """
     from netops.utils.ports import normalize_port
+
+    if service.placeholder:
+        return (ANY, "", "", str(service.name).strip().lower())
 
     protocol = str(service.protocol or "").strip().lower() or ANY
     if protocol == "icmp":
         # ICMP 无端口语义：存量行可能带着模板误抓的 type 值（icmp/8），出口处统一归空，
         # 保证这条流与其它设备真正的 icmp 行同键聚合
-        return (protocol, "", "")
+        return (protocol, "", "", "")
     port, port2 = normalize_port(service.port, service.port2)
-    return (protocol, port, port2)
+    return (protocol, port, port2, "")
 
 
 def _context_of(policy) -> dict[str, Any]:
@@ -137,7 +146,7 @@ def expand_policy(policy) -> list[dict]:
     """
     sources = _dim_parts(policy.source_addresses.all())
     destinations = _dim_parts(policy.destination_addresses.all())
-    services = list(dict.fromkeys(service_parts(s) for s in policy.services.all())) or [(ANY, "", "")]
+    services = list(dict.fromkeys(service_parts(s) for s in policy.services.all())) or [(ANY, "", "", "")]
 
     context_key = f"{policy.device_id}:{policy.pk}"
     context = _context_of(policy)
@@ -200,6 +209,7 @@ def _row_key(row: AccessFlow) -> ComboKey:
         row.protocol,
         row.port,
         row.port2,
+        row.service_name,
         row.action,
     )
 
@@ -217,7 +227,8 @@ def _key_query(keys: list[ComboKey]) -> Q:
             protocol=key[6],
             port=key[7],
             port2=key[8],
-            action=key[9],
+            service_name=key[9],
+            action=key[10],
         )
     return query
 
@@ -277,7 +288,8 @@ def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
                     protocol=key[6],
                     port=key[7],
                     port2=key[8],
-                    action=key[9],
+                    service_name=key[9],
+                    action=key[10],
                     contexts=contexts,
                     device_ids=_device_ids(contexts),
                     policy_ids=_policy_ids(contexts),

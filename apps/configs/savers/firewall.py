@@ -20,15 +20,6 @@ _ACTION_ALIASES = {
     "discard": "deny",
 }
 
-# 预定义（内置）服务名 → 协议：内置服务在配置里没有定义段、ServiceSaver 补不出，
-# 服务名本身就是判据（山石预定义 ICMP/PING 即 ICMP）；名字判不了协议的保持 any
-_NAMED_SERVICE_PROTOCOLS = {"icmp": "icmp", "ping": "icmp", "any": "any"}
-
-
-def _placeholder_protocol(name: str) -> str:
-    """占位 Service 行的协议：按服务名小写匹配内置名，未命中一律 any。"""
-    return _NAMED_SERVICE_PROTOCOLS.get(str(name).strip().lower(), "any")
-
 
 class AddressBookSaver(BaseSaver):
     """地址簿保存器。
@@ -262,8 +253,10 @@ class ServiceSaver(BaseSaver):
                             description=description,
                         )
                     )
-                elif hit.description != description:
+                elif hit.description != description or hit.placeholder:
+                    # 定义行接管占位行：真 any 定义恰好撞上占位键时顺带清掉标记
                     hit.description = description
+                    hit.placeholder = False
                     to_update.append(hit)
             to_delete = [item for key, item in existing.items() if key not in want]
 
@@ -271,7 +264,7 @@ class ServiceSaver(BaseSaver):
                 Service.objects.bulk_create(to_create, batch_size=500)
                 created += len(to_create)
             if to_update:
-                Service.objects.bulk_update(to_update, ["description"], batch_size=500)
+                Service.objects.bulk_update(to_update, ["description", "placeholder"], batch_size=500)
                 updated += len(to_update)
             if to_delete:
                 Service.objects.filter(pk__in=[item.pk for item in to_delete]).delete()
@@ -389,10 +382,10 @@ class PolicySaver(BaseSaver):
             ids_by_name.setdefault(name, []).append(pk)
         missing = [name for name in service_specs if name not in ids_by_name]
         if missing:
-            # 占位协议按服务名归一：内置服务名可判协议（icmp/ping→icmp、any→any），
-            # 判断不了的名字维持 any，不臆测真实端口；配置里出现定义段时由
-            # ServiceSaver 按自然键差量替换占位行
-            placeholders = [Service(device=device, name=name, protocol=_placeholder_protocol(name)) for name in missing]
+            # 占位行：协议端口未知（固定 any + 端口空），placeholder=True 标记「解析
+            # 依据是服务名」——访问流展开以名字为键，不与真正的 any 流混键；配置里
+            # 出现定义段时由 ServiceSaver 按自然键差量替换
+            placeholders = [Service(device=device, name=name, protocol="any", placeholder=True) for name in missing]
             Service.objects.bulk_create(placeholders, batch_size=500)
             ids_by_name = {}
             for pk, name in Service.objects.filter(device=device).values_list("pk", "name"):

@@ -59,9 +59,9 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 ## 二、策略展开（`policy_expand.py`）
 
 一条策略的三个维度是笛卡尔积（7×7×7 ≈ 343 行/策略），但**同一条访问流可能出现在多台
-设备、多条策略上**——所以唯一键是归一化后的**十元组**（源 ip/prefix/range_end + 目的
-三段 + protocol/port/port2 + **action**），`(device_id, policy_pk)` 作为上下文聚进同一行
-的 `contexts`。同五元组被 allow 与 deny 命中时是**两行**（键里含 action，天然分开）。
+设备、多条策略上**——所以唯一键是归一化后的**十一元组**（源 ip/prefix/range_end + 目的
+三段 + protocol/port/port2 + **service_name** + **action**），`(device_id, policy_pk)` 作为上下文
+聚进同一行的 `contexts`。同五元组被 allow 与 deny 命中时是**两行**（键里含 action，天然分开）。
 
 `contexts` 的键语义（别改坏）：
 
@@ -84,8 +84,11 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
   `port2 == port` 时归一成空串（`80-80` 就是单端口）；
 - `protocol == "icmp"` 的服务行出口处强制无端口（`("icmp", "", "")`）：ICMP 没有端口语义，
   存量行可能带着模板误抓的 type 值（`icmp type 8` → port=8），不清会让这条流与其它设备
-  真正的 icmp 行分裂成两个键。占位服务的协议按服务名归一（icmp/ping → icmp、其余 any，
-  见 handbook/ingest.md），内置服务名本身就是判据。
+  真正的 icmp 行分裂成两个键；
+- **占位服务以服务名作为解析依据**（`service_name` 键位）：内置（预定义）服务、服务组等
+  在配置里没有定义段、解析不出协议端口的引用，展开成 `(any, "", "", 名字)` 单独成键，
+  **不与真正的 any 流混键**——把「只放行 http」算成「任意服务放行」会放大审计口径；
+  同名内置服务跨设备同键聚合。占位标记来自 `Service.placeholder`（见 handbook/ingest.md）。
 
 ### 同步语义（`sync_device`）
 
