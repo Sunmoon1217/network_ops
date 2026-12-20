@@ -9,7 +9,7 @@ from typing import Any
 
 from aliyun.log import GetLogsRequest, LogClient
 
-from .client import _config
+from .client import _account_config
 
 #: SLS GetLogs 单次返回上限（SDK 的 line 参数上限）
 MAX_LIMIT = 100
@@ -30,7 +30,7 @@ def query_logs(
     """查询一段时间的日志。
 
     Args:
-        account: 阿里云账号名（``prod`` / ``test``）
+        account: 阿里云账号，复合键 ``云/账号``（如 ``prod/主账号``）或旧云名（取该云默认凭证）
         endpoint: 日志服务 endpoint；为空时按账号的 region 推导
         project: SLS Project 名称
         logstore: SLS Logstore 名称
@@ -48,10 +48,9 @@ def query_logs(
         django.core.exceptions.ImproperlyConfigured: 阿里云账号未配置
         aliyun.log.LogException: SLS 接口报错
     """
-    cfg = _config(account)
-    acc = cfg["accounts"][account]
+    cfg = _account_config(account)
     endpoint = endpoint or cfg["endpoints"].get("Sls") or f"{cfg['region']}.log.aliyuncs.com"
-    client = LogClient(endpoint, acc["access_key_id"], acc["access_key_secret"])
+    client = LogClient(endpoint, cfg["access_key_id"], cfg["access_key_secret"])
     request = GetLogsRequest(
         project=project,
         logstore=logstore,
