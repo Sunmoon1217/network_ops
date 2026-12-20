@@ -13,7 +13,7 @@ from ingest import tasks as ingest_tasks
 
 pytestmark = pytest.mark.django_db
 
-SUMMARY = {"instances": 3, "created": 1, "updated": 1, "deleted": 0}
+SUMMARY = {"accounts": 2, "instances": 3, "listeners": 5, "created": 1, "updated": 1, "deleted": 0}
 
 
 def _disable_entry():
@@ -41,7 +41,11 @@ def test_sync_runs_inline():
 
 
 def test_dry_run_runs_inline_without_write():
-    with patch.object(ingest_tasks, "run_aliyun_slb_sync", return_value={"instances": 3, "dry_run": True}) as run:
+    with patch.object(
+        ingest_tasks,
+        "run_aliyun_slb_sync",
+        return_value={"accounts": 2, "instances": 3, "listeners": 5, "dry_run": True},
+    ) as run:
         out = StringIO()
         call_command("sync_aliyun_slb", "--dry-run", stdout=out)
 

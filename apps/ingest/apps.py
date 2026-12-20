@@ -43,6 +43,14 @@ class OperatorConfig(AppConfig):
 
         from core.tasktypes import register_stage, register_task_type
         from ingest.tasks import (
+            collect_aliyun_slb_acls,
+            collect_aliyun_slb_certificates,
+            collect_aliyun_slb_group_detail,
+            collect_aliyun_slb_instance_backends,
+            collect_aliyun_slb_instances,
+            collect_aliyun_slb_listener_detail,
+            collect_aliyun_slb_listeners,
+            collect_aliyun_slb_server_groups,
             collect_dashboard,
             refresh_link_cache_task,
             run_collection_stage,
@@ -53,6 +61,7 @@ class OperatorConfig(AppConfig):
             run_inspection_write_stage,
             run_parsing_stage,
             run_storage_stage,
+            sync_aliyun_slb,
             write_dashboard,
         )
 
@@ -95,6 +104,22 @@ class OperatorConfig(AppConfig):
         for task_type, label, handler in (
             (settings.DASHBOARD_COLLECT_TASK_TYPE, "大屏采集", collect_dashboard),
             (settings.DASHBOARD_LINK_CACHE_TASK_TYPE, "大屏链路缓存", refresh_link_cache_task),
+        ):
+            register_task_type(task_type, label, first_stage=task_type, creatable=False)
+            register_stage(task_type, label, handler)
+
+        # 阿里云 SLB 拆分链（入口拆发 → 账号级无参数列表 → 逐实例 / 逐组 / 逐监听详情）：
+        # 心跳口径，成功不建 Task，失败由 record_failed_task 补记录；这里只登记词汇让任务页能按类型显示。
+        for task_type, label, handler in (
+            (settings.ALIYUN_SLB_SYNC_TASK_TYPE, "阿里云SLB同步", sync_aliyun_slb),
+            (settings.ALIYUN_SLB_INSTANCES_TASK_TYPE, "阿里云SLB实例列表", collect_aliyun_slb_instances),
+            (settings.ALIYUN_SLB_LISTENERS_TASK_TYPE, "阿里云SLB监听清单", collect_aliyun_slb_listeners),
+            (settings.ALIYUN_SLB_CERTIFICATES_TASK_TYPE, "阿里云SLB证书清单", collect_aliyun_slb_certificates),
+            (settings.ALIYUN_SLB_ACLS_TASK_TYPE, "阿里云SLB ACL清单", collect_aliyun_slb_acls),
+            (settings.ALIYUN_SLB_SERVER_GROUPS_TASK_TYPE, "阿里云SLB服务器组清单", collect_aliyun_slb_server_groups),
+            (settings.ALIYUN_SLB_INSTANCE_BACKENDS_TASK_TYPE, "阿里云SLB实例默认后端", collect_aliyun_slb_instance_backends),
+            (settings.ALIYUN_SLB_GROUP_DETAIL_TASK_TYPE, "阿里云SLB组后端", collect_aliyun_slb_group_detail),
+            (settings.ALIYUN_SLB_LISTENER_DETAIL_TASK_TYPE, "阿里云SLB监听详情", collect_aliyun_slb_listener_detail),
         ):
             register_task_type(task_type, label, first_stage=task_type, creatable=False)
             register_stage(task_type, label, handler)

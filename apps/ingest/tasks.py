@@ -863,59 +863,330 @@ def run_inspection_prune_stage(self, stage_id):
     return summary
 
 
-# 阿里云 SLB 同步：采集（collectors.aliyun.slb）→ 落库（configs.services.cloud_lb）→ 软资产刷新
+# 阿里云 SLB 同步链：按「要不要参数」拆任务。账号级无参数列表任务（实例 / 监听清单 / 证书 /
+# ACL）一次拉全存库；需要参数的再逐个采集——服务器组清单逐实例（LoadBalancerId）、组后端逐组
+# （GroupId）、实例默认后端逐实例（LoadBalancerId）、监听协议参数逐监听（实例 + 端口）。监听清单
+# 虽无参数，但身份行挂在实例行上，由实例列表任务落库后续投。心跳口径：链内任务成功不建 Task，
+# 失败才补失败记录（record_failed_task）。
+
+#: 修饰对象清单任务共用骨架：task_type / 显示名 / 采集函数 / profile_type
+_PROFILE_TASK_SPECS = {
+    "certificates": ("aliyun_slb_certificates", "服务器证书清单", "collect_certificates", "server_certificate"),
+    "acls": ("aliyun_slb_acls", "访问控制列表清单", "collect_acls", "acl"),
+}
+
+
+def _record_aliyun_failure(task_type: str, error: Exception, params: dict, target_label: str) -> None:
+    """链内任务失败补一条失败 Task（异常路径上不再投递）；记录失败本身只记日志。"""
+    from core.tasks import record_failed_task
+
+    try:
+        record_failed_task(task_type, task_type, str(error), params=params, target_label=target_label)
+    except Exception:
+        logger.exception("阿里云 SLB 失败任务记录失败")
+
+
+def _aliyun_accounts(account: str | None) -> list[dict]:
+    """要采集的账号集合：``account`` 给复合键（云/账号）或云名则解析单个，缺省取全部可用账号。"""
+    from core.integrations.config import load_aliyun_accounts, resolve_aliyun_account
+
+    if account:
+        return [resolve_aliyun_account(account)]
+    accounts = load_aliyun_accounts()
+    if not accounts:
+        raise RuntimeError("阿里云没有可用账号：一朵云（system=aliyun 实例行）下至少要有一条启用且 AK/SK 齐全的凭证")
+    return accounts
+
+
+@shared_task(name=settings.ALIYUN_SLB_SYNC_TASK)
+def sync_aliyun_slb(account=None, prune=False):
+    """beat 周期 / manage.py 投递的阿里云 SLB 同步入口：只拆发，不在本任务里采集。
+
+    逐账号投三个账号级无参数列表任务（实例 / 证书 / ACL）；监听清单与逐实例 / 逐组 / 逐监听
+    详情在链内自行衔接。心跳口径：成功不建 core.Task，拆发失败（未配置 / broker 不可达）才补
+    失败记录。
+    """
+    try:
+        accounts = _aliyun_accounts(account)
+        for acc in accounts:
+            collect_aliyun_slb_instances.delay(acc["key"], prune)  # type: ignore[attr-defined]
+            collect_aliyun_slb_certificates.delay(acc["key"], prune)  # type: ignore[attr-defined]
+            collect_aliyun_slb_acls.delay(acc["key"], prune)  # type: ignore[attr-defined]
+    except Exception as exc:
+        logger.exception("阿里云 SLB 拆发失败: account=%s", account)
+        _record_aliyun_failure(settings.ALIYUN_SLB_SYNC_TASK_TYPE, exc, {"account": account or "", "prune": prune}, f"阿里云SLB {account or '全部账号'}")
+        raise
+
+    logger.info("阿里云 SLB 拆发完成: %s 个账号（每账号 3 个列表任务）", len(accounts))
+    return {"accounts": [acc["key"] for acc in accounts], "tasks": len(accounts) * 3}
+
+
+@shared_task(name=settings.ALIYUN_SLB_INSTANCES_TASK)
+def collect_aliyun_slb_instances(account: str, prune=False):
+    """实例列表任务（账号级）：DescribeLoadBalancers 翻页 → 落库（prune 限本账号）→
+    投监听清单任务 + 逐实例投服务器组清单与默认后端任务。
+    """
+    from configs.services.cloud_lb import apply_aliyun_instances
+    from ingest.collectors.aliyun.slb import collect_instances
+
+    try:
+        items = collect_instances(account)
+        stats = apply_aliyun_instances(items, account=account, prune=prune)
+    except Exception as exc:
+        logger.exception("阿里云 SLB 实例列表采集失败: account=%s", account)
+        _record_aliyun_failure(settings.ALIYUN_SLB_INSTANCES_TASK_TYPE, exc, {"account": account, "prune": prune}, f"阿里云SLB 实例列表 {account}")
+        raise
+
+    _trigger_soft_asset_sync()
+    collect_aliyun_slb_listeners.delay(account, prune)  # type: ignore[attr-defined]
+    for item in items:
+        collect_aliyun_slb_server_groups.delay(account, item["load_balancer_id"])  # type: ignore[attr-defined]
+        collect_aliyun_slb_instance_backends.delay(account, item["load_balancer_id"])  # type: ignore[attr-defined]
+    logger.info("阿里云 SLB 实例列表完成: account=%s 实例=%s %s", account, len(items), stats.as_dict())
+    return {"account": account, "instances": len(items), **stats.as_dict()}
+
+
+@shared_task(name=settings.ALIYUN_SLB_LISTENERS_TASK)
+def collect_aliyun_slb_listeners(account: str, prune=False):
+    """监听清单任务（账号级、无参数）：DescribeLoadBalancerListeners 一次拉全 →
+    按 LoadBalancerId 归到实例名下落库 → 逐监听投协议参数任务。
+    """
+    from configs.models import AliyunLoadBalancer
+    from configs.services.cloud_lb import apply_aliyun_listeners
+    from ingest.collectors.aliyun.slb import collect_listeners
+
+    try:
+        items = collect_listeners(account)
+        written = apply_aliyun_listeners(items, account=account)
+    except Exception as exc:
+        logger.exception("阿里云 SLB 监听清单采集失败: account=%s", account)
+        _record_aliyun_failure(settings.ALIYUN_SLB_LISTENERS_TASK_TYPE, exc, {"account": account, "prune": prune}, f"阿里云SLB 监听清单 {account}")
+        raise
+
+    if written["skipped"]:
+        logger.warning("阿里云 SLB 监听清单有 %s 条因实例行未落库被跳过（下轮同步补齐）: account=%s", written["skipped"], account)
+
+    # 监听身份行变化会影响软资产（VIP#port 汇流），刷新挂事务提交后
+    _trigger_soft_asset_sync()
+    # 只给已落库实例的监听投详情任务（实例缺失的等下轮清单补齐后再采）
+    existing_ids = set(
+        AliyunLoadBalancer.objects.filter(account=account, load_balancer_id__in={item["load_balancer_id"] for item in items}).values_list("load_balancer_id", flat=True)
+    )
+    for item in items:
+        if item["load_balancer_id"] in existing_ids:
+            collect_aliyun_slb_listener_detail.delay(account, item["load_balancer_id"], item["port"], item["protocol"])  # type: ignore[attr-defined]
+    logger.info("阿里云 SLB 监听清单完成: account=%s %s", account, written)
+    return {"account": account, **written}
+
+
+@shared_task(name=settings.ALIYUN_SLB_SERVER_GROUPS_TASK)
+def collect_aliyun_slb_server_groups(account: str, load_balancer_id: str):
+    """服务器组清单任务（逐实例，需要 LoadBalancerId）：普通组 + 主备组两个列表接口 →
+    组身份行落库 → 逐组投后端任务。
+    """
+    from configs.services.cloud_lb import apply_aliyun_server_groups
+    from ingest.collectors.aliyun.slb import collect_server_groups
+
+    try:
+        groups = collect_server_groups(account, load_balancer_id)
+        written = apply_aliyun_server_groups(load_balancer_id, groups)
+    except Exception as exc:
+        logger.exception("阿里云 SLB 服务器组清单采集失败: account=%s 实例=%s", account, load_balancer_id)
+        _record_aliyun_failure(
+            settings.ALIYUN_SLB_SERVER_GROUPS_TASK_TYPE, exc, {"account": account, "load_balancer_id": load_balancer_id}, f"阿里云SLB 服务器组清单 {load_balancer_id}"
+        )
+        raise
+
+    for group in groups:
+        collect_aliyun_slb_group_detail.delay(account, load_balancer_id, group["server_group_id"], group["group_type"])  # type: ignore[attr-defined]
+    logger.info("阿里云 SLB 服务器组清单完成: %s 组=%s", load_balancer_id, written)
+    return {"account": account, "load_balancer_id": load_balancer_id, "server_groups": written}
+
+
+@shared_task(name=settings.ALIYUN_SLB_GROUP_DETAIL_TASK)
+def collect_aliyun_slb_group_detail(account: str, load_balancer_id: str, server_group_id: str, group_type: str):
+    """组后端任务（逐服务器组，需要组 ID）：组属性接口 → 后端成员先删后建。"""
+    from configs.services.cloud_lb import apply_aliyun_group_backends
+    from ingest.collectors.aliyun.slb import collect_group_backends
+
+    try:
+        backends = collect_group_backends(account, group_type, server_group_id)
+        written = apply_aliyun_group_backends(server_group_id, backends)
+    except Exception as exc:
+        logger.exception("阿里云 SLB 组后端采集失败: 组=%s (%s)", server_group_id, group_type)
+        _record_aliyun_failure(
+            settings.ALIYUN_SLB_GROUP_DETAIL_TASK_TYPE,
+            exc,
+            {"account": account, "load_balancer_id": load_balancer_id, "server_group_id": server_group_id, "group_type": group_type},
+            f"阿里云SLB 组后端 {server_group_id}",
+        )
+        raise
+
+    logger.info("阿里云 SLB 组后端完成: %s 后端=%s", server_group_id, written)
+    return {"account": account, "server_group_id": server_group_id, "backends": written}
+
+
+@shared_task(name=settings.ALIYUN_SLB_INSTANCE_BACKENDS_TASK)
+def collect_aliyun_slb_instance_backends(account: str, load_balancer_id: str):
+    """实例默认后端任务（逐实例，需要 LoadBalancerId）：DescribeLoadBalancerAttribute 的
+    ``BackendServers``（没挂组的监听直接打这组成员）→ 先删后建。
+    """
+    from configs.services.cloud_lb import apply_aliyun_instance_backends
+    from ingest.collectors.aliyun.slb import collect_instance_backends
+
+    try:
+        backends = collect_instance_backends(account, load_balancer_id)
+        written = apply_aliyun_instance_backends(load_balancer_id, backends)
+    except Exception as exc:
+        logger.exception("阿里云 SLB 实例默认后端采集失败: account=%s 实例=%s", account, load_balancer_id)
+        _record_aliyun_failure(
+            settings.ALIYUN_SLB_INSTANCE_BACKENDS_TASK_TYPE,
+            exc,
+            {"account": account, "load_balancer_id": load_balancer_id},
+            f"阿里云SLB 实例默认后端 {load_balancer_id}",
+        )
+        raise
+
+    logger.info("阿里云 SLB 实例默认后端完成: %s 后端=%s", load_balancer_id, written)
+    return {"account": account, "load_balancer_id": load_balancer_id, "default_backends": written}
+
+
+@shared_task(name=settings.ALIYUN_SLB_LISTENER_DETAIL_TASK)
+def collect_aliyun_slb_listener_detail(account: str, load_balancer_id: str, port: str, protocol: str):
+    """监听详情任务（逐监听，需要实例 + 端口）：属性接口 → 更新监听行与协议参数。
+
+    监听行不存在（实例被并发重建 / 清单任务未跑）只记日志跳过；协议参数不影响软资产，不触发刷新。
+    """
+    from configs.services.cloud_lb import apply_aliyun_listener_detail
+    from ingest.collectors.aliyun.slb import collect_listener_detail
+
+    try:
+        detail = collect_listener_detail(account, load_balancer_id, port, protocol)
+        if not detail:
+            logger.warning("阿里云 SLB 监听详情为空（未知协议或采集失败）: %s %s:%s", load_balancer_id, protocol, port)
+            return {"account": account, "load_balancer_id": load_balancer_id, "listener": f"{protocol}:{port}", "applied": False}
+        applied = apply_aliyun_listener_detail(load_balancer_id, port, protocol, detail)
+        if not applied:
+            logger.info("阿里云 SLB 监听行不存在，跳过详情落库: %s %s:%s", load_balancer_id, protocol, port)
+    except Exception as exc:
+        logger.exception("阿里云 SLB 监听详情采集失败: %s %s:%s", load_balancer_id, protocol, port)
+        _record_aliyun_failure(
+            settings.ALIYUN_SLB_LISTENER_DETAIL_TASK_TYPE,
+            exc,
+            {"account": account, "load_balancer_id": load_balancer_id, "port": port, "protocol": protocol},
+            f"阿里云SLB 监听详情 {load_balancer_id} {protocol}:{port}",
+        )
+        raise
+
+    return {"account": account, "load_balancer_id": load_balancer_id, "listener": f"{protocol}:{port}", "applied": applied}
+
+
+@shared_task(name=settings.ALIYUN_SLB_CERTIFICATES_TASK)
+def collect_aliyun_slb_certificates(account: str, prune=False):
+    """服务器证书清单任务（账号级修饰对象）。"""
+    return _collect_aliyun_profiles("certificates", account, prune)
+
+
+@shared_task(name=settings.ALIYUN_SLB_ACLS_TASK)
+def collect_aliyun_slb_acls(account: str, prune=False):
+    """访问控制列表清单任务（账号级修饰对象）。"""
+    return _collect_aliyun_profiles("acls", account, prune)
+
+
+def _collect_aliyun_profiles(kind: str, account: str, prune=False) -> dict:
+    """证书 / ACL 两类清单任务的共同骨架：采集 → 按 (账号, 类型) 落库 → 失败补记录。"""
+    from configs.services.cloud_lb import apply_aliyun_profiles
+    from ingest.collectors.aliyun.slb import collect_acls, collect_certificates
+
+    task_type, label, collector_name, profile_type = _PROFILE_TASK_SPECS[kind]
+    collector = {"collect_certificates": collect_certificates, "collect_acls": collect_acls}[collector_name]
+
+    try:
+        items = collector(account)
+        stats = apply_aliyun_profiles(items, account=account, profile_type=profile_type, prune=prune)
+    except Exception as exc:
+        logger.exception("阿里云 SLB %s 采集失败: account=%s", label, account)
+        _record_aliyun_failure(task_type, exc, {"account": account, "prune": prune}, f"阿里云SLB {label} {account}")
+        raise
+
+    logger.info("阿里云 SLB %s 完成: account=%s 对象=%s %s", label, account, len(items), stats.as_dict())
+    return {"account": account, kind: len(items), **stats.as_dict()}
 
 
 def run_aliyun_slb_sync(account=None, prune=False, dry_run=False) -> dict:
-    """阿里云 SLB 同步实现：celery 任务与 ``manage.py sync_aliyun_slb`` 共用。
+    """全链同步实现（``manage.py sync_aliyun_slb --sync`` / ``--dry-run`` 用）：逐账号顺序执行
+    无参数列表落库 → 逐实例组清单 → 逐组后端 → 逐监听详情，与拆分链共用同一批采集与落库函数。
 
-    ``account`` 为空取第一个凭据齐全的账号；``dry_run`` 只采集与试算（事务回滚，
-    挂在提交后的软资产刷新不会触发）。返回统计 dict。
+    ``dry_run`` 只跑列表层试算（整体事务回滚，软资产刷新不触发）；``account`` 语义同入口任务。
     """
     from django.db import transaction
 
     from configs.refresh import request_soft_asset_sync
-    from configs.services.cloud_lb import apply_aliyun_slb
-    from ingest.collectors.aliyun.slb import collect_slb
+    from configs.services.cloud_lb import (
+        apply_aliyun_group_backends,
+        apply_aliyun_instance_backends,
+        apply_aliyun_instances,
+        apply_aliyun_listener_detail,
+        apply_aliyun_listeners,
+        apply_aliyun_profiles,
+        apply_aliyun_server_groups,
+    )
+    from ingest.collectors.aliyun.slb import (
+        collect_acls,
+        collect_certificates,
+        collect_group_backends,
+        collect_instance_backends,
+        collect_instances,
+        collect_listener_detail,
+        collect_listeners,
+        collect_server_groups,
+    )
 
-    instances = collect_slb(account)
+    accounts = _aliyun_accounts(account)
+    totals = {"accounts": len(accounts), "instances": 0, "created": 0, "updated": 0, "deleted": 0, "listeners": 0, "server_groups": 0, "backends": 0, "default_backends": 0}
     with transaction.atomic():
-        stats = apply_aliyun_slb(instances, prune=prune)
+        for acc in accounts:
+            key = acc["key"]
+            items = collect_instances(key)
+            stats = apply_aliyun_instances(items, account=key, prune=prune)
+            totals["instances"] += len(items)
+            totals["created"] += stats.created
+            totals["updated"] += stats.updated
+            totals["deleted"] += stats.deleted
+
+            for collector, profile_type in ((collect_certificates, "server_certificate"), (collect_acls, "acl")):
+                apply_aliyun_profiles(collector(key), account=key, profile_type=profile_type, prune=prune)
+
+            # 监听清单：账号级一次拉全（身份行挂在实例行上，实例行已先落）
+            listeners = collect_listeners(key)
+            totals["listeners"] += apply_aliyun_listeners(listeners, account=key)["stored"]
+
+            for item in items:
+                load_balancer_id = item["load_balancer_id"]
+                groups = collect_server_groups(key, load_balancer_id)
+                apply_aliyun_server_groups(load_balancer_id, groups)
+                totals["server_groups"] += len(groups)
+                for group in groups:
+                    totals["backends"] += apply_aliyun_group_backends(group["server_group_id"], collect_group_backends(key, group["group_type"], group["server_group_id"]))
+                totals["default_backends"] += apply_aliyun_instance_backends(load_balancer_id, collect_instance_backends(key, load_balancer_id))
+
+            for listener in listeners:
+                detail = collect_listener_detail(key, listener["load_balancer_id"], listener["port"], listener["protocol"])
+                if detail:
+                    apply_aliyun_listener_detail(listener["load_balancer_id"], listener["port"], listener["protocol"], detail)
+
         if dry_run:
             transaction.set_rollback(True)
         else:
             request_soft_asset_sync("sync_aliyun_slb")
 
     if dry_run:
-        return {"instances": len(instances), "dry_run": True}
-    return {"instances": len(instances), "created": stats.created, "updated": stats.updated, "deleted": stats.deleted}
+        return {"accounts": totals["accounts"], "instances": totals["instances"], "listeners": totals["listeners"], "dry_run": True}
+    return totals
 
 
-@shared_task(name=settings.ALIYUN_SLB_SYNC_TASK)
-def sync_aliyun_slb(account=None, prune=False):
-    """beat 周期 / manage.py 投递的阿里云 SLB 同步；失败补一条失败 Task 后上抛。
+def _trigger_soft_asset_sync() -> None:
+    """配置行变化后的软资产刷新（事务提交后全量归并）；dry-run 的回滚事务里不会触发。"""
+    from configs.refresh import request_soft_asset_sync
 
-    心跳口径：成功不建 core.Task，结果只在日志与返回值里；异常才落失败记录，
-    让任务页看到最近一次故障。
-    """
-    try:
-        result = run_aliyun_slb_sync(account=account, prune=prune)
-    except Exception as exc:
-        logger.exception("阿里云 SLB 同步失败: account=%s", account)
-
-        from core.tasks import record_failed_task
-
-        try:
-            record_failed_task(
-                settings.ALIYUN_SLB_SYNC_TASK_TYPE,
-                settings.ALIYUN_SLB_SYNC_TASK_TYPE,
-                str(exc),
-                params={"account": account or "", "prune": prune},
-                target_label=f"阿里云SLB {account or '默认账号'}",
-            )
-        except Exception:
-            logger.exception("阿里云 SLB 同步失败任务记录失败")
-        raise
-
-    logger.info("阿里云 SLB 同步完成: %s", result)
-    return result
+    request_soft_asset_sync("sync_aliyun_slb")

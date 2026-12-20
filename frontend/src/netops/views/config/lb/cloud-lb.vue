@@ -239,6 +239,9 @@ onMounted(() => {
         <DataColumn prop="address_type" label="地址类型" width="110">
           <template #default="{ row }">{{ row.address_type || '—' }}</template>
         </DataColumn>
+        <DataColumn prop="account" label="账号" min-width="140" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.account || '—' }}</template>
+        </DataColumn>
         <DataColumn prop="vpc_id" label="VPC" min-width="150" show-overflow-tooltip>
           <template #default="{ row }">{{ row.vpc_id || '—' }}</template>
         </DataColumn>
@@ -253,7 +256,7 @@ onMounted(() => {
     <DataPagination v-model:page="page" v-model:page-size="pageSize" :total="total" @change="refetch" />
 
     <div class="table-wrapper profiles-wrapper">
-      <div class="panel-title">修饰对象（{{ profiles.length }}）：TLS 加密策略 / 访问控制列表 / 服务器证书</div>
+      <div class="panel-title">修饰对象（{{ profiles.length }}）：访问控制列表 / 服务器证书（账号级清单，可跨实例复用）</div>
       <DataTable :table-key="TABLE_KEYS.cloudLbProfiles" :data="profiles" :loading="profilesLoading">
         <DataColumn prop="name" label="名称" min-width="160" show-overflow-tooltip>
           <template #default="{ row }">{{ row.name || row.profile_id }}</template>
@@ -269,8 +272,8 @@ onMounted(() => {
         <DataColumn prop="payload" label="内容" min-width="240" show-overflow-tooltip>
           <template #default="{ row }">{{ payloadSummary(row) || '—' }}</template>
         </DataColumn>
-        <DataColumn prop="load_balancer_id" label="所属实例" width="180" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.load_balancer_id || '（账号级共享）' }}</template>
+        <DataColumn prop="account" label="来源账号" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.account || '—' }}</template>
         </DataColumn>
       </DataTable>
     </div>

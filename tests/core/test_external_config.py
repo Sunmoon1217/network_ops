@@ -138,23 +138,23 @@ def test_aliyun_config_builds_accounts_and_shared_items(aliyun_rows):
 
 
 def test_aliyun_refuses_when_disabled(db):
-    from core.integrations.aliyun.client import get_client
+    from core.integrations.aliyun.client import AliyunASAPI
 
     with pytest.raises(ImproperlyConfigured, match="阿里云未配置"):
-        get_client("prod")
+        AliyunASAPI("prod")
 
 
 def test_aliyun_refuses_incomplete_account(aliyun_rows):
     """全局 enabled 只表示「至少一套可用」，具体账号缺钥匙仍要单独拒掉。"""
-    from core.integrations.aliyun.client import get_client
+    from core.integrations.aliyun.client import AliyunASAPI
 
     cred = aliyun_rows.credentials.get()
     cred.access_key_id = ""
     cred.access_key_secret = ""
     cred.save(update_fields=["access_key_id", "access_key_secret"])
 
-    with pytest.raises(ImproperlyConfigured, match="test 账号"):
-        get_client("test")
+    with pytest.raises(ImproperlyConfigured, match="test"):
+        AliyunASAPI("test")
 
 
 def test_autotask_refuses_without_config_row(db):

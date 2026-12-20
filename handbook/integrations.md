@@ -28,7 +28,7 @@ apps/core/integrations/
 ├── __init__.py          对外出口：acquire / acquire_sync / release_all / register_provider
 ├── provider.py          Provider 协议（system / instance / acquire / release / describe）
 ├── registry.py          注册表（纯 dict，不 import models、不 import 业务域）
-├── aliyun/              阿里云通道：client.py + products.py + response.py（无状态，不注册 provider）
+├── aliyun/              阿里云通道：apis.py（API 注册表）+ client.py + response.py + sls.py（无状态，不注册 provider）
 └── providers/
     └── zabbix/          具体系统：client.py（单例）+ schemas.py（DTO）+ provider.py
 ```
@@ -39,10 +39,16 @@ apps/core/integrations/
 后台「外部连接配置」（`core.IntegrationConfig`）按 `(system, instance)` 维护，解析在
 `core/integrations/config.py`。**凭证在子表** `core.IntegrationCredential`（一实例可挂多条
 不同权限的 token / 账号，admin 用 inline 编辑），自动任务统一取「默认且启用」的那条
-（未标默认则取第一条启用的）；阿里云的「多账号」仍由多实例行（prod/test）表达，AK/SK
-挂在各自实例行的凭证上。四套配置字典共用 `base_url` / `credential_ref` / `timeout` /
+（未标默认则取第一条启用的）。四套配置字典共用 `base_url` / `credential_ref` / `timeout` /
 `enabled` 四个字段；消费方一律看 `enabled`，未配置时抛 `ImproperlyConfigured`
 （Dify 推送接口据此返回 503）。变量与配置项清单见 [`settings.md`](settings.md)。
+
+**阿里云的账号口径（2026-12 起）**：一朵云 = 一个实例行（`system=aliyun, instance=<云名>`，
+region / endpoints 挂行上），云内**凭证子表的每条启用 AK/SK 是一个资源集账号**（主账号 /
+子账号 / 子公司各覆盖一套资源）。SLB / VPC 采集按「云 × 账号」循环：账号清单用
+`load_aliyun_accounts()`（返回项带复合键 `key = "云/账号"`），单账号解析用
+`resolve_aliyun_account(key)`（只传云名回落到该云默认凭证，兼容旧口径）。
+`load_aliyun_config()` 仍返回「每实例行一套默认凭证」的旧形状，供 Zabbix 式单账号消费方。
 
 另有 `alarm_push`（告警推送，2026-12 新增）：告警转发下游的接收地址（`base_url`）与可选
 Token（默认凭证），读取层 `load_alarm_push_config` / `aload_alarm_push_config` 已就绪，
@@ -154,23 +160,29 @@ def ready(self):
 ## 阿里云通道（`core/integrations/aliyun/`）
 
 **无状态，不注册 provider**（2026-11-25 自 `apps/cloud` 迁入）：调用方直接
-`from core.integrations.aliyun import AliyunASAPI, ecs_call`，不经 `acquire()`。
+`from core.integrations.aliyun import AliyunASAPI, APIS`，不经 `acquire()`。
 
-一朵云、两个资源集（生产 / 测试），两套账号，**共用 region**；各产品 endpoint 不同，
-分别由环境变量传入（清单见 [`settings.md`](settings.md)），凭据链路同为
-`*_FILE > 环境变量 > 空`。
+一朵云一个实例行，云内凭证子表的多条 AK/SK 各覆盖一个资源集（见上「连接配置」的账号口径）；
+出站统一走 ASAPI 网关（现场没有产品 openapi 直连），**不引用产品 SDK 的请求类**。
 
 | 模块 | 职责 |
 |------|------|
-| `client.py` | `get_client`（`AcsClient` 封装）+ `aliyunapi` 动作表（各产品 `list` / `info` 的 version 与 action 名）+ `AliyunASAPI`（走 ASAPI 网关，`timeout=30`、`verify=False`，异常统一转 `RuntimeError`） |
-| `products.py` | 各产品调用封装：`ecs_call` / `vpc_call` / `slb_call` / `sls_call`，统一走 `_call`（注入 `RegionId`、按 `set_<Param>` 设参数、空响应直接报错） |
+| `apis.py` | **API 注册表**：`AliyunApi(name, product, version, action)` 数据类 + `APIS` dict（键 = 短名称）。新增采集面在这里登记一条，调用方只传业务参数 |
+| `client.py` | `AliyunASAPI(account)`：账号装配（复合键 ``云/账号`` 或旧云名）+ `call(api, **params)`（RegionId 注入账号 region、信封校验、异常统一转 RuntimeError）；SLS 日志查询（`sls.py`）同源取凭据 |
 | `sls.py` | SLS 日志查询：`query_logs` 走 `aliyun-log-python-sdk` 的 `LogClient`（endpoint 为 `<region>.log.aliyuncs.com`），凭据与账号取自 `core.IntegrationConfig` |
-| `response.py` | ASAPI 响应解包（`asapiSuccess` 信封），`LoadBalancesResponse` 是 SLB 列表的范本 |
+| `response.py` | ASAPI 响应解包：`AsapiResponse` / `asapi_payload` 校验 `asapiSuccess` 信封（信封与产品字段同层，不剥键） |
 
-**现场只有 ASAPI 网关、没有产品 openapi 直连**，所以 `get_client` / `products._call` 这条
-直连产品 endpoint 的路径在现场不可用；出站请求一律走
-`AliyunASAPI.call(product, version, action, params)`。响应不是产品 SDK 的 DTO——
-`asapiSuccess` 为假时要读 `message` 报错，别按产品响应结构解析。
+调用形态：
+
+```python
+from core.integrations.aliyun import APIS, AliyunASAPI
+
+api = AliyunASAPI("prod/主账号")
+payload = api.call(APIS["slb_lb_list"], PageNumber=1, PageSize=100)
+```
+
+响应不是产品 SDK 的 DTO——`asapiSuccess` 为假时抛 `ValueError`（带回 message），别按产品
+响应结构解析。采集侧的分页（PageNumber 上限、NextToken）见 handbook/assets.md「云平台 SLB」。
 
 云资源缓存表（`AliyunVPC` / `AliyunVSwitch` / `AliyunLoadBalancer`）在 assets，见
 [`assets.md`](assets.md)「云资源缓存」：通道与数据分属两个域。

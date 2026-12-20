@@ -68,47 +68,54 @@ def test_prune_deletes_absent_tables_but_empty_batch_keeps_rows():
     assert list(AliyunVRouterTable.objects.values_list("route_table_id", flat=True)) == ["vtb-2"]
 
 
-def _fake_vpc_call(overrides: dict | None = None):
+def _fake_api(overrides: dict | None = None):
+    """假 AliyunASAPI：按 API 短名称分发，应答按信封同层约定构造。"""
     overrides = overrides or {}
 
-    def call(account, request_cls, **params):
-        name = request_cls.__name__.rsplit(".", 1)[-1]
-        if name in overrides:
-            value = overrides[name]
-            if isinstance(value, Exception):
-                raise value
-            return value
-        if name == "DescribeRouteTablesRequest":
-            return {
-                "RouteTables": {
-                    "RouteTable": [
-                        {
-                            "RouteTableId": "vtb-1",
-                            "RouteTableName": "main",
-                            "VRouterId": "vrt-1",
-                            "VpcId": "vpc-1",
-                            "RouteTableType": "Custom",
-                            "Description": "自定义",
-                            "CreationTime": "2026-01-02T03:04:05Z",
-                            "VSwitchIds": {"VSwitchId": ["vsw-1"]},
-                            "RouteEntrys": {
-                                "RouteEntry": [
-                                    {
-                                        "DestinationCidrBlock": "10.0.0.0/8",
-                                        "Type": "Custom",
-                                        "NextHopType": "Instance",
-                                        "NextHopId": "i-1",
-                                        "Status": "Available",
-                                    }
-                                ]
-                            },
-                        }
-                    ]
-                }
-            }
-        raise AssertionError(f"未预期的请求类: {name}")
+    class FakeASAPI:
+        region = "cn-hangzhou"
 
-    return call
+        def __init__(self, account: str):
+            self.account = account
+
+        def call(self, api_def, **params):
+            if api_def.name in overrides:
+                value = overrides[api_def.name]
+                if isinstance(value, Exception):
+                    raise value
+                return {"asapiSuccess": True, **value}
+            if api_def.name == "vpc_route_table_list":
+                return {
+                    "asapiSuccess": True,
+                    "RouteTables": {
+                        "RouteTable": [
+                            {
+                                "RouteTableId": "vtb-1",
+                                "RouteTableName": "main",
+                                "VRouterId": "vrt-1",
+                                "VpcId": "vpc-1",
+                                "RouteTableType": "Custom",
+                                "Description": "自定义",
+                                "CreationTime": "2026-01-02T03:04:05Z",
+                                "VSwitchIds": {"VSwitchId": ["vsw-1"]},
+                                "RouteEntrys": {
+                                    "RouteEntry": [
+                                        {
+                                            "DestinationCidrBlock": "10.0.0.0/8",
+                                            "Type": "Custom",
+                                            "NextHopType": "Instance",
+                                            "NextHopId": "i-1",
+                                            "Status": "Available",
+                                        }
+                                    ]
+                                },
+                            }
+                        ]
+                    },
+                }
+            raise AssertionError(f"未预期的 API: {api_def.name}")
+
+    return FakeASAPI
 
 
 def _enable_aliyun():
@@ -120,7 +127,7 @@ def _enable_aliyun():
 
 def test_collect_route_tables_normalizes_entries(monkeypatch, db):
     _enable_aliyun()
-    monkeypatch.setattr(vpc_collector, "vpc_call", _fake_vpc_call())
+    monkeypatch.setattr(vpc_collector, "AliyunASAPI", _fake_api())
 
     tables = vpc_collector.collect_route_tables()
 
