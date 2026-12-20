@@ -14,6 +14,7 @@ from configs.config_owner import resolve_config_owner
 from configs.models import (
     AddressBook,
     AliyunLbBackendServer,
+    AliyunLbDefaultBackend,
     AliyunLbListener,
     AliyunLbServerGroup,
     AliyunLoadBalancer,
@@ -48,6 +49,7 @@ from configs.models import (
 from configs.serializers.config import (
     AddressBookSerializer,
     AliyunLbBackendServerSerializer,
+    AliyunLbDefaultBackendSerializer,
     AliyunLbListenerSerializer,
     AliyunLbServerGroupSerializer,
     AliyunLoadBalancerSerializer,
@@ -509,6 +511,20 @@ class AliyunLbBackendServerViewSet(viewsets.ReadOnlyModelViewSet):
         return qs
 
 
+class AliyunLbDefaultBackendViewSet(viewsets.ReadOnlyModelViewSet):
+    # 实例默认后端服务器组（没挂组的监听直接打这组成员）
+    queryset = AliyunLbDefaultBackend.objects.select_related("load_balancer").all()
+    serializer_class = AliyunLbDefaultBackendSerializer
+    search_fields = ("server_id", "address", "load_balancer__load_balancer_id")
+    ordering_fields = ("address", "weight", "created_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.request.query_params.get("load_balancer"):
+            qs = qs.filter(load_balancer__load_balancer_id=self.request.query_params["load_balancer"])
+        return qs
+
+
 class AliyunProtocolViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = AliyunProtocol.objects.select_related("listener__load_balancer").all()
     serializer_class = AliyunProtocolSerializer
@@ -526,9 +542,9 @@ class AliyunProtocolViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class AliyunProfileViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = AliyunProfile.objects.select_related("load_balancer").all()
+    queryset = AliyunProfile.objects.all()
     serializer_class = AliyunProfileSerializer
-    search_fields = ("profile_id", "name", "load_balancer__load_balancer_id")
+    search_fields = ("profile_id", "name", "account")
     ordering_fields = ("name", "profile_type", "created_at")
 
     def get_queryset(self):
@@ -536,8 +552,8 @@ class AliyunProfileViewSet(viewsets.ReadOnlyModelViewSet):
         params = self.request.query_params
         if params.get("profile_type"):
             qs = qs.filter(profile_type=params["profile_type"])
-        if params.get("load_balancer"):
-            qs = qs.filter(load_balancer__load_balancer_id=params["load_balancer"])
+        if params.get("account"):
+            qs = qs.filter(account=params["account"])
         return qs
 
 

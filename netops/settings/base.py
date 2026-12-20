@@ -204,13 +204,32 @@ INSPECTION_PRUNE_STAGE_TASK = "ingest.run_inspection_prune_stage"
 INSPECTION_PRUNE_HOUR = os.environ.get("INSPECTION_PRUNE_HOUR", "6")
 INSPECTION_PRUNE_MINUTE = os.environ.get("INSPECTION_PRUNE_MINUTE", "40")
 
-# 阿里云 SLB 同步：beat 周期条目 aliyun-slb-sync 投递 ingest.sync_aliyun_slb。任务名与
+# 阿里云 SLB 同步链：beat 周期条目 aliyun-slb-sync 投 ingest.sync_aliyun_slb（入口只拆发）。
+# 按「要不要参数」拆任务：账号级无参数列表（实例 / 监听清单 / 证书 / ACL）一次拉全存库；
+# 需要参数的再逐个采集——服务器组清单逐实例（LoadBalancerId）、组后端逐组（GroupId）、
+# 实例默认后端逐实例（LoadBalancerId）、监听协议参数逐监听（实例 + 端口）。任务名与
 # ingest/tasks.py、core/taskcatalog.py 对账；手动入口 manage.py sync_aliyun_slb 与调度条目
-# 共用同一开关。走默认 celery 队列（逐实例多次外部 API 调用，是慢任务，不进 fast 心跳队列）。
+# 共用同一开关。全链走默认 celery 队列（外部 API 逐个调用，是慢任务，不进 fast 心跳队列）。
 ALIYUN_SLB_SYNC_TASK = "ingest.sync_aliyun_slb"
 ALIYUN_SLB_SYNC_SECONDS = int(os.environ.get("ALIYUN_SLB_SYNC_SECONDS", "86400"))
-# 高频心跳口径：成功不建 Task，失败才补一条失败记录（record_failed_task）。
+# 高频心跳口径：链内任务成功不建 Task，失败才补一条失败记录（record_failed_task）。
 ALIYUN_SLB_SYNC_TASK_TYPE = "aliyun_slb_sync"
+ALIYUN_SLB_INSTANCES_TASK = "ingest.collect_aliyun_slb_instances"
+ALIYUN_SLB_LISTENERS_TASK = "ingest.collect_aliyun_slb_listeners"
+ALIYUN_SLB_CERTIFICATES_TASK = "ingest.collect_aliyun_slb_certificates"
+ALIYUN_SLB_ACLS_TASK = "ingest.collect_aliyun_slb_acls"
+ALIYUN_SLB_SERVER_GROUPS_TASK = "ingest.collect_aliyun_slb_server_groups"
+ALIYUN_SLB_INSTANCE_BACKENDS_TASK = "ingest.collect_aliyun_slb_instance_backends"
+ALIYUN_SLB_GROUP_DETAIL_TASK = "ingest.collect_aliyun_slb_group_detail"
+ALIYUN_SLB_LISTENER_DETAIL_TASK = "ingest.collect_aliyun_slb_listener_detail"
+ALIYUN_SLB_INSTANCES_TASK_TYPE = "aliyun_slb_instances"
+ALIYUN_SLB_LISTENERS_TASK_TYPE = "aliyun_slb_listeners"
+ALIYUN_SLB_CERTIFICATES_TASK_TYPE = "aliyun_slb_certificates"
+ALIYUN_SLB_ACLS_TASK_TYPE = "aliyun_slb_acls"
+ALIYUN_SLB_SERVER_GROUPS_TASK_TYPE = "aliyun_slb_server_groups"
+ALIYUN_SLB_INSTANCE_BACKENDS_TASK_TYPE = "aliyun_slb_instance_backends"
+ALIYUN_SLB_GROUP_DETAIL_TASK_TYPE = "aliyun_slb_group_detail"
+ALIYUN_SLB_LISTENER_DETAIL_TASK_TYPE = "aliyun_slb_listener_detail"
 
 # 软资产大表（域名资产关联关系）重建：beat 周期条目 internet-soft-rebuild 投
 # analysis.refresh_internet_soft，全量解析落 analysis.InternetSoftRow，读接口只查库。

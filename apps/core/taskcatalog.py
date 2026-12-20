@@ -119,7 +119,8 @@ def entries() -> list[CatalogEntry]:
             task=settings.ALIYUN_SLB_SYNC_TASK,
             display_name="阿里云 SLB 同步",
             group="cloud",
-            description="采集阿里云 SLB 实例 / 监听 / 服务器组写配置行，并刷新负载均衡软资产",
+            description="入口拆发：逐云逐账号投实例 / 监听 / 证书 / ACL 清单任务（无参数一次拉全），"
+            "需要参数的再逐实例（组清单与默认后端）、逐组（后端）、逐监听（协议参数）采集，并刷新软资产",
             interval_seconds=settings.ALIYUN_SLB_SYNC_SECONDS,
         ),
         CatalogEntry(
