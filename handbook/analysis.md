@@ -81,7 +81,11 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
   「任意」也不静默丢掉整条策略；
 - `action` 在键里再兜一次底（`allow/deny` 小写）：模型 choices 管不到没走序列化器的手工数据；
 - `port` 空即空串（非 NULL，参与唯一约束），纯数字去前导零（`080 == 80`），
-  `port2 == port` 时归一成空串（`80-80` 就是单端口）。
+  `port2 == port` 时归一成空串（`80-80` 就是单端口）；
+- `protocol == "icmp"` 的服务行出口处强制无端口（`("icmp", "", "")`）：ICMP 没有端口语义，
+  存量行可能带着模板误抓的 type 值（`icmp type 8` → port=8），不清会让这条流与其它设备
+  真正的 icmp 行分裂成两个键。占位服务的协议按服务名归一（icmp/ping → icmp、其余 any，
+  见 handbook/ingest.md），内置服务名本身就是判据。
 
 ### 同步语义（`sync_device`）
 

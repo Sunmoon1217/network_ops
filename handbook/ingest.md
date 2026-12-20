@@ -303,6 +303,9 @@ hillstone 的地址按来源分列：
 - **服务只按名字定位、协议未知时先记 `any`**，且不能用 `bulk_upsert`：它会用 payload
   覆盖已有记录，把 ServiceSaver 填好的 protocol 冲成 `any`。同名允许多行端口定义，
   所以 `name → [pk...]`（引用一个服务名 = 挂它的全部端口行），不能用 `name → 单 pk`。
+  占位协议按服务名归一（`_placeholder_protocol`）：内置（预定义）服务在配置里没有定义段、
+  ServiceSaver 补不出，服务名本身就是判据——`icmp`/`ping` 记 `icmp`，其余维持 `any`，
+  不臆测真实端口；配置里出现定义段时由 ServiceSaver 按自然键差量替换占位行。
 - **计数只上报策略本身**：地址簿与服务的账由各自的 Saver 报，这里再计一遍会让
   流水线汇总重复。
 

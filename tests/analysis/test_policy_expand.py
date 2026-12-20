@@ -187,6 +187,10 @@ def test_service_parts_normalization():
     icmp = Service(device=None, protocol="icmp", port="", port2="")
     assert service_parts(icmp) == ("icmp", "", "")
 
+    # 存量行可能带着模板误抓的 type 值（icmp type 8 → port=8）：出口处归一成无端口
+    icmp_typed = Service(device=None, protocol="icmp", port="8", port2="")
+    assert service_parts(icmp_typed) == ("icmp", "", "")
+
 
 def test_protocol_choices_match_service_model():
     """AccessFlow 的 protocol 取值必须与 assets.Service 同一套（两边各自声明，防漂移）"""

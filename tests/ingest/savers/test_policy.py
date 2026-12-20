@@ -165,6 +165,32 @@ def test_existing_service_protocol_is_not_clobbered():
 
 
 @pytest.mark.django_db
+def test_placeholder_service_protocol_follows_name():
+    """占位服务的协议按服务名归一：内置名 icmp/ping 判成 icmp，其余维持 any。
+
+    内置（预定义）服务在配置里没有定义段、ServiceSaver 补不出，服务名本身就是判据；
+    名字判不了协议的保持 any，不臆测真实端口。
+    """
+    device = Device.objects.create(hostname="_t_pol_svc_name", device_type="firewall")
+    parsed = {
+        "rules": [
+            {
+                "rule_id": "1",
+                "action": "permit",
+                "src-ip": ["10.0.0.1"],
+                "dst-ip": ["10.0.0.2"],
+                "service": ["ICMP", "PING", "DNS"],
+            }
+        ]
+    }
+
+    PolicySaver().save(device, parsed)
+
+    protocols = dict(Service.objects.filter(device=device).values_list("name", "protocol"))
+    assert protocols == {"ICMP": "icmp", "PING": "icmp", "DNS": "any"}
+
+
+@pytest.mark.django_db
 def test_m2m_links_are_replaced_not_accumulated():
     """重新保存时旧关联要被替换：换一套源地址后不能还留着上一次的链接"""
     device = Device.objects.create(hostname="_t_pol_m2m", device_type="firewall")

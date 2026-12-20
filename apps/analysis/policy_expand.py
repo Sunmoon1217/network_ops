@@ -106,6 +106,10 @@ def service_parts(service) -> tuple[str, str, str]:
     from netops.utils.ports import normalize_port
 
     protocol = str(service.protocol or "").strip().lower() or ANY
+    if protocol == "icmp":
+        # ICMP 无端口语义：存量行可能带着模板误抓的 type 值（icmp/8），出口处统一归空，
+        # 保证这条流与其它设备真正的 icmp 行同键聚合
+        return (protocol, "", "")
     port, port2 = normalize_port(service.port, service.port2)
     return (protocol, port, port2)
 

@@ -20,6 +20,15 @@ _ACTION_ALIASES = {
     "discard": "deny",
 }
 
+# 预定义（内置）服务名 → 协议：内置服务在配置里没有定义段、ServiceSaver 补不出，
+# 服务名本身就是判据（山石预定义 ICMP/PING 即 ICMP）；名字判不了协议的保持 any
+_NAMED_SERVICE_PROTOCOLS = {"icmp": "icmp", "ping": "icmp", "any": "any"}
+
+
+def _placeholder_protocol(name: str) -> str:
+    """占位 Service 行的协议：按服务名小写匹配内置名，未命中一律 any。"""
+    return _NAMED_SERVICE_PROTOCOLS.get(str(name).strip().lower(), "any")
+
 
 class AddressBookSaver(BaseSaver):
     """地址簿保存器。
@@ -229,7 +238,13 @@ class ServiceSaver(BaseSaver):
         for name, rows in by_name.items():
             want: dict[tuple[str, str, str], str] = {}
             for row in rows:
-                key = (str(row.get("protocol") or "tcp"), str(row.get("port", "")), str(row.get("port2", "")))
+                protocol = str(row.get("protocol") or "tcp")
+                port, port2 = str(row.get("port", "")), str(row.get("port2", ""))
+                if protocol.lower() == "icmp":
+                    # ICMP 无端口语义：模板会把 ``icmp type N`` 的 type 值抓进 port，
+                    # 落库前清掉，与展开侧（service_parts）口径一致
+                    port = port2 = ""
+                key = (protocol, port, port2)
                 want[key] = str(row.get("description") or "")  # 同自然键后行覆盖前行
 
             existing = {(item.protocol, item.port, item.port2): item for item in Service.objects.filter(device=device, name=name)}
@@ -374,7 +389,11 @@ class PolicySaver(BaseSaver):
             ids_by_name.setdefault(name, []).append(pk)
         missing = [name for name in service_specs if name not in ids_by_name]
         if missing:
-            Service.objects.bulk_create([Service(device=device, name=name, protocol="any") for name in missing], batch_size=500)
+            # 占位协议按服务名归一：内置服务名可判协议（icmp/ping→icmp、any→any），
+            # 判断不了的名字维持 any，不臆测真实端口；配置里出现定义段时由
+            # ServiceSaver 按自然键差量替换占位行
+            placeholders = [Service(device=device, name=name, protocol=_placeholder_protocol(name)) for name in missing]
+            Service.objects.bulk_create(placeholders, batch_size=500)
             ids_by_name = {}
             for pk, name in Service.objects.filter(device=device).values_list("pk", "name"):
                 ids_by_name.setdefault(name, []).append(pk)
