@@ -137,6 +137,20 @@ def test_aliyun_config_builds_accounts_and_shared_items(aliyun_rows):
     assert cfg["accounts"]["test"] == {"access_key_id": "ak-test", "access_key_secret": "sk-test"}
 
 
+def test_aliyun_accounts_use_composite_key_and_cloud_fallback(db):
+    """账号清单给复合键；resolve 认复合键，只传云名时回落该云默认凭证。"""
+    from core.integrations.config import load_aliyun_accounts, resolve_aliyun_account
+
+    row = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou", endpoints={"Asapi": "asapi.example.com"})
+    add_credential(row, name="主账号", access_key_id="ak-main", access_key_secret="sk-main")
+    IntegrationCredential.objects.create(config=row, name="子公司", access_key_id="ak-sub", access_key_secret="sk-sub")
+
+    accounts = load_aliyun_accounts()
+    assert {acc["key"] for acc in accounts} == {"prod/主账号", "prod/子公司"}
+    assert resolve_aliyun_account("prod/子公司")["access_key_id"] == "ak-sub"
+    assert resolve_aliyun_account("prod")["access_key_id"] == "ak-main"
+
+
 def test_aliyun_refuses_when_disabled(db):
     from core.integrations.aliyun.client import AliyunASAPI
 
