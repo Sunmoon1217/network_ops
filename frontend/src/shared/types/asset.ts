@@ -33,7 +33,7 @@ export interface LoadBalancerServiceAsset {
   port: string
   protocol: string
   pools: string[]
-  member_count: number
+  members: string[]
   profiles: string[]
   rules: string[]
   devices: string[]

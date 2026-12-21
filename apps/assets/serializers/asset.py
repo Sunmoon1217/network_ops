@@ -289,7 +289,7 @@ class LoadBalancerServiceSerializer(ParentClass):
             "port",
             "protocol",
             "pools",
-            "member_count",
+            "members",
             "profiles",
             "rules",
             "devices",

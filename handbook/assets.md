@@ -282,9 +282,10 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 - 域名：`rtype` 是本组 WideIP 的记录类型（同 fqdn 不同 rtype 拆行）；`scope` 按来源设备
   分组判定（见上）；`ttl` / `fallback_ips` 取自关联 `GtmPool`；
   `vips` 沿 `pool.members` → `GtmVServer` 折算成 `地址#端口`。
-- 服务：`pools` 是各设备 `vs.pool` 与云监听关联服务器组名的并集；`member_count` 是**单个来源**
-  （一台设备 / 一个云监听）上关联池成员数之和，再取各来源最大值 —— 主备是同一份配置、
-  云实例与本地设备也可能是同一个服务，都不能相加；`profiles` / `rules` 取并集。
+- 服务：`pools` 是各设备 `vs.pool` 与云监听关联服务器组名的并集；`members` 是各来源
+  （本地关联池 `LtmPoolMember` / 云监听服务器组 `AliyunLbBackendServer`）成员地址的并集，
+  元素为 `地址#端口`（与域名 `vips` 同口径），主备 / 云与本地同服务的重复成员按地址去重；
+  `profiles` / `rules` 取并集。
 - 云监听：VIP 取所属实例的服务地址，`cloud_instances` 记实例 ID；实例地址为空（未绑定
   公网）时跳过，与透明 VS 同口径。
 - 无地址的透明 VS（`vs_address` 为空）跳过，不构成对外服务资产。
