@@ -4,12 +4,18 @@
 巡检写库与滚存在 ``ingest/services/``，采集器在 ``ingest/collectors/``。任务体只做
 「取上下文 → 调业务函数 → 回写阶段状态 / 补失败记录」。"""
 
+import asyncio
 import logging
 from functools import lru_cache
 
 from celery import shared_task
 from django.conf import settings
 from django.utils import timezone
+
+from core.integrations.health import ensure_healthy
+from core.models import Stage
+from core.tasks import create_task, record_failed_task, update_stage_status
+from ingest.models import InspectionConfig
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +30,6 @@ _NEXT_STAGE = {
 
 def _update_stage_status(stage_id, status, output_data=None, error_message=""):
     """更新阶段状态并把本链的阶段映射交给 core 推进。"""
-    from core.tasks import update_stage_status
-
     update_stage_status(stage_id, status, output_data=output_data, error_message=error_message, next_stages=_NEXT_STAGE)
 
 
@@ -43,7 +47,6 @@ def run_collection_stage(self, stage_id):
     """采集阶段 - 通过连接设备获取配置（业务在 ``pipeline.collect_device_config``）"""
     logger.info("Starting collection stage %s", stage_id)
     try:
-        from core.models import Stage
         from ingest.pipeline import collect_device_config
 
         stage = Stage.objects.get(id=stage_id)
@@ -67,7 +70,6 @@ def run_parsing_stage(self, stage_id):
     """解析阶段 - 解析配置文本为结构化数据（业务在 ``pipeline.parse_collected_config``）"""
     logger.info("Starting parsing stage %s", stage_id)
     try:
-        from core.models import Stage
         from ingest.pipeline import parse_collected_config
 
         stage = Stage.objects.get(id=stage_id)
@@ -100,7 +102,6 @@ def run_storage_stage(self, stage_id):
     """存储阶段 - 将解析结果保存到数据库（业务在 ``pipeline.persist_parsed_config``）"""
     logger.info("Starting storage stage %s", stage_id)
     try:
-        from core.models import Stage
         from ingest.pipeline import persist_parsed_config
 
         stage = Stage.objects.get(id=stage_id)
@@ -148,8 +149,6 @@ def run_config_parse_stage(self, stage_id):
     """
     logger.info("Starting config parse stage %s", stage_id)
     try:
-        from core.models import Stage
-
         stage = Stage.objects.get(id=stage_id)
         _update_stage_status(stage_id, "running")
         config, config_id = _config_from_stage(stage)
@@ -175,8 +174,6 @@ def run_config_storage_stage(self, stage_id):
     """导入配置·入库阶段：读已落库的 ``config_json`` → 分发 Saver 写库。"""
     logger.info("Starting config storage stage %s", stage_id)
     try:
-        from core.models import Stage
-
         stage = Stage.objects.get(id=stage_id)
         _update_stage_status(stage_id, "running")
         config, config_id = _config_from_stage(stage)
@@ -247,8 +244,6 @@ def collect_dashboard(source):
     随后向上抛让 Celery 记 FAILURE；异常时只额外落一条失败 Task
     （``core.tasks.record_failed_task``），成功心跳不入表。
     """
-    import asyncio
-
     from celery import current_app
 
     from ingest.collectors.dashboard import DashboardPayload, build_failed_payload, collect
@@ -256,8 +251,6 @@ def collect_dashboard(source):
     failed: Exception | None = None
     payload: DashboardPayload
     try:
-        from core.integrations.health import ensure_healthy
-
         # 连接实例状态异常直接失败：不要等采集器逐个超时，也不要把空结果当成功
         ensure_healthy("autotask" if source == "autotask" else "zabbix")
         payload = asyncio.run(collect(source))
@@ -281,8 +274,6 @@ def collect_dashboard(source):
     if send_error is not None:
         reason = f"{reason}；投递写库任务失败: {send_error}".strip("；")
     if reason:
-        from core.tasks import record_failed_task
-
         try:
             record_failed_task(
                 settings.DASHBOARD_COLLECT_TASK_TYPE,
@@ -315,8 +306,6 @@ def collect_dashboard(source):
 
 def _record_link_cache_failure(error: str) -> None:
     """只记异常：链路缓存是高频心跳，成功不入表，失败补一条失败 Task。"""
-    from core.tasks import record_failed_task
-
     try:
         record_failed_task(
             settings.DASHBOARD_LINK_CACHE_TASK_TYPE,
@@ -363,9 +352,6 @@ def run_inspection_collect_stage(self, stage_id):
     ingest 只认阶段类型字符串，不 import analysis。采集失败也交给写库阶段落 failed 批次，
     任务最终由写库阶段判失败（巡检页仍能看到当天的新鲜度）。
     """
-    import asyncio
-
-    from core.models import Stage
     from ingest.collectors.inspection import InspectionPayload, build_failed_payload, collect
 
     stage = Stage.objects.select_related("task").filter(pk=stage_id).first()
@@ -379,8 +365,6 @@ def run_inspection_collect_stage(self, stage_id):
     # 两个分支都要对齐 TypedDict：字面量分支若被 join 成宽 dict，run/devices 索引会报错
     payload: InspectionPayload
     try:
-        from core.integrations.health import ensure_healthy
-
         # Zabbix 连接实例状态异常直接失败，不进入采集（异常走下方 except 落 failed 批次）
         ensure_healthy("zabbix")
         payload = asyncio.run(
@@ -435,8 +419,6 @@ def _resolve_payload(delivery):
 
 def _record_dashboard_write_failure(source: str, error: str, batch_at: str = "") -> None:
     """只记异常：大屏写库是高频心跳，成功不入表，失败补一条失败 Task。"""
-    from core.tasks import record_failed_task
-
     try:
         record_failed_task(
             settings.DASHBOARD_WRITE_TASK_TYPE,
@@ -483,8 +465,6 @@ def inspection_tick():
     ``last_dispatch_date`` 记录最近投递日，避免同一分钟重复 tick 或手工重试造成重复采集。
     """
 
-    from ingest.models import InspectionConfig
-
     now = timezone.localtime()
     config = InspectionConfig.load()
     # 用 >= 而不是精确相等：worker 在时间点短暂不可用时，恢复后当天仍能补跑一次
@@ -508,7 +488,6 @@ def dispatch_inspection(date_start=None, date_end=None):
     定时触发由 ``inspection_tick`` 传入当天日期与配置的采集时段。
     任务页因此能看到每次巡检的采集 / 写库进度与失败原因。
     """
-    from core.tasks import create_task
     from ingest.models import InspectionConfig, InspectionTarget
 
     config = InspectionConfig.load()
@@ -542,8 +521,6 @@ def run_inspection_write_stage(self, stage_id):
     采集失败的 payload（``run.status == "failed"``）也会先落一条 failed 批次，
     再把阶段 / 任务收尾为失败——巡检页因此仍能看到当天的新鲜度。
     """
-    from core.models import Stage
-    from core.tasks import update_stage_status
     from ingest.services.inspection_writer import write_inspection_payload
 
     stage = Stage.objects.select_related("task").filter(pk=stage_id).first()
@@ -579,8 +556,6 @@ def run_inspection_write_stage(self, stage_id):
 @shared_task(name=settings.INSPECTION_PRUNE_TASK)
 def prune_inspection():
     """beat 每日调度：建一条巡检滚存 ``core.Task``（真正的清理在单阶段 handler 里）。"""
-    from core.tasks import create_task
-
     task = create_task(settings.INSPECTION_PRUNE_TASK_TYPE, target_label="巡检滚存")
     logger.info("巡检滚存任务已创建: task=%s", task.pk)
     return {"task_id": task.pk}
@@ -595,9 +570,6 @@ def run_inspection_prune_stage(self, stage_id):
     页面可改，改完下一轮滚存即生效），``<= 0`` 走 ``skipped`` 收尾（任务成功但标注
     跳过），不产生误导性的「清理了 0 行」。
     """
-    from core.models import Stage
-    from core.tasks import update_stage_status
-    from ingest.models import InspectionConfig
     from ingest.services.inspection_writer import prune_inspection_data
 
     stage = Stage.objects.select_related("task").filter(pk=stage_id).first()
@@ -637,8 +609,6 @@ _PROFILE_TASK_SPECS = {
 
 def _record_aliyun_failure(task_type: str, error: Exception, params: dict, target_label: str) -> None:
     """链内任务失败补一条失败 Task（异常路径上不再投递）；记录失败本身只记日志。"""
-    from core.tasks import record_failed_task
-
     try:
         record_failed_task(task_type, task_type, str(error), params=params, target_label=target_label)
     except Exception:
