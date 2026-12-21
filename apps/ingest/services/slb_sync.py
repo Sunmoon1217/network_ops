@@ -17,6 +17,7 @@ from django.db import transaction
 from configs.models import AliyunLbListener, AliyunLoadBalancer
 from configs.refresh import request_soft_asset_sync
 from configs.services import cloud_lb
+from core.integrations.errors import IntegrationConnectionError
 from ingest.collectors.aliyun import slb
 
 logger = getLogger(__name__)
@@ -33,7 +34,7 @@ def resolve_accounts(account: str | None) -> list[dict]:
         return [resolve_aliyun_account(account)]
     accounts = load_aliyun_accounts()
     if not accounts:
-        raise RuntimeError("阿里云没有可用账号：一朵云（system=aliyun 实例行）下至少要有一条启用且 AK/SK 齐全的凭证")
+        raise IntegrationConnectionError("阿里云没有可用账号：一朵云（system=aliyun 实例行）下至少要有一条启用且 AK/SK 齐全的凭证")
     return accounts
 
 

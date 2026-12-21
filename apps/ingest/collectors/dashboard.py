@@ -24,6 +24,8 @@ from typing import Any, TypedDict
 
 from django.utils import timezone
 
+from core.integrations.errors import IntegrationConnectionError, is_integration_error
+
 from .autotask.client import fetch_case, fetch_slb
 from .zabbix import queries
 
@@ -167,7 +169,7 @@ async def _collect_autotask(sampled_at):
     cases, slb = await asyncio.gather(fetch_case(), fetch_slb(), return_exceptions=True)
     if isinstance(cases, BaseException) and isinstance(slb, BaseException):
         # 两个接口都失败通常意味着 autotask 不可达：整批上抛，别把「连不上」当「今天没数据」
-        raise RuntimeError(f"autotask 采集失败：工单={cases}；SLB={slb}")
+        raise IntegrationConnectionError(f"autotask 采集失败：工单={cases}；SLB={slb}")
 
     metrics, case_rows = [], []
 
@@ -223,7 +225,7 @@ async def collect(source: str) -> DashboardPayload:
                 metrics.extend(group_metrics)
             if grouped and succeeded == 0:
                 # 全部设备组失败 = Zabbix 这一侧整体不可用，标记 run.status=failed 让任务报错
-                raise RuntimeError(f"Zabbix 设备组采集全部失败（{len(grouped)} 组）")
+                raise IntegrationConnectionError(f"Zabbix 设备组采集全部失败（{len(grouped)} 组）")
             metrics.append(_metric("statusbar", "devicecount", "count", list_value=[{"count": total}], sampled_at=sampled_at))
         elif source == "autotask":
             metrics, cases = await _collect_autotask(sampled_at)
@@ -231,7 +233,10 @@ async def collect(source: str) -> DashboardPayload:
             raise ValueError(f"未知采集来源: {source}")
     except Exception as exc:
         error = str(exc)
-        logger.exception("Dashboard 采集失败: source=%s", source)
+        if is_integration_error(exc):
+            logger.error("Dashboard 采集失败: source=%s: %s", source, exc)
+        else:
+            logger.exception("Dashboard 采集失败: source=%s", source)
 
     finished = timezone.now()
     return {

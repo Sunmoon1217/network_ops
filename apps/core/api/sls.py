@@ -124,7 +124,7 @@ class SlsQueryView(APIView):
         except ImproperlyConfigured as exc:
             return Response({"error": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except Exception as exc:
-            logger.exception("SLS 查询失败：%s/%s", project.name, logstore.name)
+            logger.warning("SLS 查询失败：%s/%s：%s", project.name, logstore.name, exc)
             return Response({"error": f"SLS 查询失败：{exc}"}, status=status.HTTP_502_BAD_GATEWAY)
 
         return Response(

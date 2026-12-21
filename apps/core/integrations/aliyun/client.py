@@ -20,6 +20,7 @@ from aliyunsdkcore.acs_exception.exceptions import ClientException, ServerExcept
 from django.core.exceptions import ImproperlyConfigured
 
 from core.integrations.config import load_aliyun_config
+from core.integrations.errors import IntegrationConnectionError
 
 from .response import unwrap_asapi_payload
 
@@ -115,7 +116,7 @@ TRIAGE = "按序排查：网关地址与端口可达、该 action 已在网关�
 EFFECTIVE_METHOD = "GET"
 
 
-def _call_error(spec: ApiSpec, endpoint: str, timeout: int, reason: str, triage: bool = False) -> RuntimeError:
+def _call_error(spec: ApiSpec, endpoint: str, timeout: int, reason: str, triage: bool = False) -> IntegrationConnectionError:
     """出站失败统一成一条带上下文的错误：动作 / 方法 / 网关 / 超时都写进去。
 
     Args:
@@ -126,7 +127,7 @@ def _call_error(spec: ApiSpec, endpoint: str, timeout: int, reason: str, triage:
     message = f"阿里云 ASAPI 调用失败：{spec.action}（{EFFECTIVE_METHOD} {endpoint}，超时 {timeout}s）- {reason}"
     if triage or "timed out" in reason:
         message += f"。{TRIAGE}"
-    return RuntimeError(message)
+    return IntegrationConnectionError(message)
 
 
 class AliyunASAPI:
@@ -177,6 +178,6 @@ class AliyunASAPI:
             raise _call_error(spec, self.endpoint, self.timeout, "网关无响应（do_request 不抛传输异常，超时与连接失败都表现为空应答）", triage=True)
         try:
             payload = json.loads(cast(str, response))
-        except ValueError as exc:
-            raise RuntimeError(f"阿里云 ASAPI 调用失败：{spec.action}，网关 {self.endpoint} 的应答不是 JSON：{str(response)[:200]}") from exc
+        except ValueError:
+            raise IntegrationConnectionError(f"阿里云 ASAPI 调用失败：{spec.action}，网关 {self.endpoint} 的应答不是 JSON：{str(response)[:200]}") from None
         return unwrap_asapi_payload(payload, action=spec.action)

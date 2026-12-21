@@ -16,6 +16,7 @@ from django.utils import timezone
 
 from core.models import IntegrationHealth
 
+from .errors import IntegrationUnavailableError
 from .registry import DEFAULT_INSTANCE
 
 logger = logging.getLogger(__name__)
@@ -27,10 +28,6 @@ STATUS_UNKNOWN = "unknown"
 
 #: 视为「连接实例状态异常」、需要阻断采集 / 巡检任务的状态。
 ABNORMAL_STATUSES = frozenset({STATUS_DOWN})
-
-
-class IntegrationUnavailableError(RuntimeError):
-    """外部连接健康状态异常时抛出，让采集 / 巡检任务快速失败。"""
 
 
 def ensure_healthy(system: str, instance: str = DEFAULT_INSTANCE) -> None:
@@ -54,8 +51,8 @@ async def _probe(provider: Any) -> tuple[str, str]:
         return STATUS_DOWN, f"{type(exc).__name__}: {exc}"
     try:
         await provider.release()
-    except Exception:  # noqa: BLE001 —— 释放失败不影响「连得上」这个判定
-        logger.exception("释放集成实例失败（探活后）")
+    except Exception as exc:  # noqa: BLE001 —— 释放失败不影响「连得上」这个判定
+        logger.warning("释放集成实例失败（探活后）: %s", exc)
     return STATUS_OK, ""
 
 
