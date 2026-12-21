@@ -9,6 +9,7 @@ import pytest
 
 from configs.models import AliyunLbDefaultBackend, AliyunLbListener, AliyunLbServerGroup, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
 from core.models import Task
+from ingest import slb_sync
 from ingest import tasks as ingest_tasks
 
 pytestmark = pytest.mark.django_db
@@ -297,7 +298,7 @@ def test_full_chain_sync_writes_all_layers(monkeypatch):
     _cloud_with_accounts()
     _patch_collectors(monkeypatch)
 
-    result = ingest_tasks.run_aliyun_slb_sync(account="prod/主账号", prune=False)
+    result = slb_sync.run_sync(account="prod/主账号", prune=False)
 
     assert result["instances"] == 1 and result["listeners"] == 1
     assert result["server_groups"] == 1 and result["backends"] == 1 and result["default_backends"] == 1
@@ -312,7 +313,7 @@ def test_full_chain_dry_run_rolls_back(monkeypatch):
     _cloud_with_accounts()
     _patch_collectors(monkeypatch)
 
-    result = ingest_tasks.run_aliyun_slb_sync(account="prod/主账号", dry_run=True)
+    result = slb_sync.run_sync(account="prod/主账号", dry_run=True)
 
     assert result["dry_run"] is True and result["instances"] == 1
     assert not AliyunLoadBalancer.objects.exists()

@@ -9,6 +9,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django_celery_beat.models import PeriodicTask
 
+from ingest import slb_sync
 from ingest import tasks as ingest_tasks
 
 pytestmark = pytest.mark.django_db
@@ -32,7 +33,7 @@ def test_default_enqueues_task():
 
 
 def test_sync_runs_inline():
-    with patch.object(ingest_tasks, "run_aliyun_slb_sync", return_value=SUMMARY) as run:
+    with patch.object(slb_sync, "run_sync", return_value=SUMMARY) as run:
         out = StringIO()
         call_command("sync_aliyun_slb", "--sync", stdout=out)
 
@@ -42,8 +43,8 @@ def test_sync_runs_inline():
 
 def test_dry_run_runs_inline_without_write():
     with patch.object(
-        ingest_tasks,
-        "run_aliyun_slb_sync",
+        slb_sync,
+        "run_sync",
         return_value={"accounts": 2, "instances": 3, "listeners": 5, "dry_run": True},
     ) as run:
         out = StringIO()
@@ -62,7 +63,7 @@ def test_account_and_prune_forwarded():
 
 
 def test_sync_failure_raises():
-    with patch.object(ingest_tasks, "run_aliyun_slb_sync", side_effect=RuntimeError("云不可达")):
+    with patch.object(slb_sync, "run_sync", side_effect=RuntimeError("云不可达")):
         with pytest.raises(CommandError, match="云不可达"):
             call_command("sync_aliyun_slb", "--sync", stdout=StringIO())
 

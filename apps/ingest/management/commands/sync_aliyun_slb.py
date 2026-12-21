@@ -43,9 +43,9 @@ class Command(BaseCommand):
 
         try:
             if options["sync"]:
-                from ingest.tasks import run_aliyun_slb_sync
+                from ingest.slb_sync import run_sync
 
-                result = run_aliyun_slb_sync(account=account, prune=prune, dry_run=options["dry_run"])
+                result = run_sync(account=account, prune=prune, dry_run=options["dry_run"])
                 if options["dry_run"]:
                     self.stdout.write(f"[dry-run] 账号 {result['accounts']} 个，采集到 {result['instances']} 个实例 / {result['listeners']} 个监听，未写库")
                     return
