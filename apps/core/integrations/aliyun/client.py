@@ -1,8 +1,9 @@
 """阿里云出站通道：产品 API 名称表 + ASAPI 网关调用。
 
-配置来源：``core.IntegrationConfig`` 里 ``system=aliyun`` 的行——每个 ``instance``
-（prod/test）一套 AK/SK，region 与 ASAPI 网关 endpoint 由这些行共同提供（见
-``core/integrations/config.py``）。
+配置来源：``core.IntegrationConfig`` 里 ``system=aliyun`` 的行——一朵云一个 ``instance``
+（prod/test），云内每条 ``IntegrationCredential`` 是一条 AK/SK 凭证（见
+``core/integrations/config.py``）。``AliyunASAPI`` 的 ``account`` 是复合键 ``云/凭证名``，
+只传云名时回落该云的默认凭证。
 
 现场只有 ASAPI 网关、没有产品 openapi 直连，所以这里**不提供产品 endpoint 的 client**：
 ``aliyunapi`` 只是各产品 API 的名称清单（product / version / action / method），出站一律
@@ -19,7 +20,7 @@ from aliyunsdkasapi.ASClient import ASClient
 from aliyunsdkcore.acs_exception.exceptions import ClientException, ServerException
 from django.core.exceptions import ImproperlyConfigured
 
-from core.integrations.config import load_aliyun_config
+from core.integrations.config import load_aliyun_config, resolve_aliyun_account
 from core.integrations.errors import IntegrationConnectionError
 
 from .response import unwrap_asapi_payload
@@ -74,14 +75,22 @@ aliyunapi = Ns(
 
 
 def _config(account: str) -> dict:
-    """统一「是否已配置」：配置层算好全局 enabled，账号级再校验一次。"""
+    """解析出站配置：全局「已配置」门禁 + 账号级 AK/SK（``account`` 认复合键与云名回落）。"""
     cfg = load_aliyun_config()
     if not cfg["enabled"]:
         raise ImproperlyConfigured("阿里云未配置：请在后台「外部连接配置」中添加 system=aliyun 的账号行，并填写 region 与 AK/SK")
-    acc = cfg["accounts"].get(account)
-    if not acc or not acc["access_key_id"] or not acc["access_key_secret"]:
-        raise ImproperlyConfigured(f"阿里云 {account} 账号未配置访问密钥（后台「外部连接配置」中 system=aliyun, instance={account}）")
-    return cfg
+    try:
+        acc = resolve_aliyun_account(account)
+    except ImproperlyConfigured as exc:
+        raise ImproperlyConfigured(f"阿里云 {account} 账号未配置访问密钥（后台「外部连接配置」中 system=aliyun 的实例行及凭证）") from exc
+    return {
+        "account": acc["key"],
+        "access_key_id": acc["access_key_id"],
+        "access_key_secret": acc["access_key_secret"],
+        "region": acc["region"] or cfg["region"],
+        "endpoints": {**cfg["endpoints"], **acc["endpoints"]},
+        "timeout": acc["timeout"] or cfg["timeout"],
+    }
 
 
 #: ASClient 复用缓存：一次同步要发几十次请求，不能每次重建。key 带上 AK 与 region，
@@ -89,15 +98,14 @@ def _config(account: str) -> dict:
 _clients: dict[tuple, ASClient] = {}
 
 
-def _client_for(cfg: dict, account: str) -> ASClient:
+def _client_for(cfg: dict) -> ASClient:
     """取（或首建）该账号的 ASClient；``verify=False`` 沿用网关自签证书的现状。"""
-    acc = cfg["accounts"][account]
-    key = (account, acc["access_key_id"], cfg["region"], cfg["timeout"])
+    key = (cfg["account"], cfg["access_key_id"], cfg["region"], cfg["timeout"])
     client = _clients.get(key)
     if client is None:
         client = ASClient(
-            accessKeyId=acc["access_key_id"],
-            accessKeySecret=acc["access_key_secret"],
+            accessKeyId=cfg["access_key_id"],
+            accessKeySecret=cfg["access_key_secret"],
             regionId=cfg["region"],
             timeout=cfg["timeout"],
             verify=False,
@@ -141,7 +149,7 @@ class AliyunASAPI:
         self.endpoint = (cfg["endpoints"].get("Asapi") or "").strip()
         if not self.endpoint:
             raise ImproperlyConfigured(f"阿里云 {account} 账号缺少 ASAPI 网关地址（后台「外部连接配置」system=aliyun 行的 endpoints 里填 Asapi）")
-        self.client = _client_for(cfg, account)
+        self.client = _client_for(cfg)
 
     def call(self, spec: ApiSpec, **params: Any) -> dict[str, Any]:
         """调一个产品 API，返回解包后的业务 dict。

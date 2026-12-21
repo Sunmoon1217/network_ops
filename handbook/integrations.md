@@ -49,7 +49,7 @@ region / endpoints 挂行上），云内**凭证子表的每条启用 AK/SK 是�
 子账号 / 子公司各覆盖一套资源）。SLB / VPC 采集按「云 × 账号」循环：账号清单用
 `load_aliyun_accounts()`（返回项带复合键 `key = "云/账号"`），单账号解析用
 `resolve_aliyun_account(key)`（只传云名回落到该云默认凭证，兼容旧口径）。
-`load_aliyun_config()` 仍返回「每实例行一套默认凭证」的旧形状，供 Zabbix 式单账号消费方。
+`load_aliyun_config()` 仍返回「每实例行一套默认凭证」的旧形状，供 Zabbix 式单账号消费方；`AliyunASAPI` 的出站账号解析走 `resolve_aliyun_account`，复合键与云名都认。
 
 另有 `alarm_push`（告警推送，2026-12 新增）：告警转发下游的接收地址（`base_url`）与可选
 Token（默认凭证），读取层 `load_alarm_push_config` / `aload_alarm_push_config` 已就绪，

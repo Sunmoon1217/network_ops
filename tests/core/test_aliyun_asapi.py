@@ -115,7 +115,7 @@ def spy(monkeypatch):
 
     recorder = _RecordingClient({"asapiSuccess": True, "LoadBalancers": {"LoadBalancer": [{"LoadBalancerId": "lb-1"}]}})
     monkeypatch.setattr(client_module, "AsapiRequest", _RecordingRequest)
-    monkeypatch.setattr(client_module, "_client_for", lambda cfg, account: recorder)
+    monkeypatch.setattr(client_module, "_client_for", lambda cfg: recorder)
     return recorder
 
 
@@ -157,7 +157,7 @@ def test_call_fails_loudly_on_envelope_error(aliyun_prod, monkeypatch):
 
     recorder = _RecordingClient({"asapiSuccess": False, "code": "Forbidden", "message": "no permission"})
     monkeypatch.setattr(client_module, "AsapiRequest", _RecordingRequest)
-    monkeypatch.setattr(client_module, "_client_for", lambda cfg, account: recorder)
+    monkeypatch.setattr(client_module, "_client_for", lambda cfg: recorder)
 
     with pytest.raises(RuntimeError, match="no permission"):
         AliyunASAPI("prod").call(aliyunapi.slb.list)
@@ -172,7 +172,7 @@ def test_call_fails_loudly_on_unparsable_gateway_reply(aliyun_prod, monkeypatch)
 
     def route(body):
         recorder = _RecordingClient(body=body)
-        monkeypatch.setattr(client_module, "_client_for", lambda cfg, account: recorder)
+        monkeypatch.setattr(client_module, "_client_for", lambda cfg: recorder)
         return AliyunASAPI("prod")
 
     with pytest.raises(RuntimeError, match="无响应"):
@@ -223,3 +223,25 @@ def test_unwrap_passes_through_plain_payload():
 def test_unwrap_rejects_non_dict_payload():
     with pytest.raises(RuntimeError, match="不是字典"):
         unwrap_asapi_payload(["unexpected"], action="DescribeVpcs")
+
+
+def test_composite_account_key_uses_matching_credential(db, monkeypatch):
+    """复合键 ``云/凭证名`` 取对应凭证的 AK/SK（SLB 同步链传的就是这个键）。"""
+    from core.integrations.aliyun import AliyunASAPI
+    from core.integrations.aliyun import client as client_module
+
+    created: list = []
+
+    def _fake_as_client(**kwargs):
+        client = SimpleNamespace(**kwargs, setSdkSource=lambda source: None)
+        created.append(client)
+        return client
+
+    monkeypatch.setattr(client_module, "ASClient", _fake_as_client)
+    row = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou", endpoints={"Asapi": "asapi.example.com"})
+    IntegrationCredential.objects.create(config=row, name="主账号", access_key_id="ak-main", access_key_secret="sk-main", is_default=True)
+    IntegrationCredential.objects.create(config=row, name="子公司", access_key_id="ak-sub", access_key_secret="sk-sub")
+
+    api = AliyunASAPI("prod/子公司")
+
+    assert vars(api.client)["accessKeyId"] == "ak-sub" and vars(api.client)["accessKeySecret"] == "sk-sub"
