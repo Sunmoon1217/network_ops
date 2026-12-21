@@ -204,13 +204,23 @@ INSPECTION_PRUNE_STAGE_TASK = "ingest.run_inspection_prune_stage"
 INSPECTION_PRUNE_HOUR = os.environ.get("INSPECTION_PRUNE_HOUR", "6")
 INSPECTION_PRUNE_MINUTE = os.environ.get("INSPECTION_PRUNE_MINUTE", "40")
 
-# 阿里云 SLB 同步：beat 周期条目 aliyun-slb-sync 投递 ingest.sync_aliyun_slb。任务名与
-# ingest/tasks.py、core/taskcatalog.py 对账；手动入口 manage.py sync_aliyun_slb 与调度条目
-# 共用同一开关。走默认 celery 队列（逐实例多次外部 API 调用，是慢任务，不进 fast 心跳队列）。
+# 阿里云 SLB 同步：beat 周期条目 aliyun-slb-sync 投递编排任务 ingest.sync_aliyun_slb，它再投
+# 清单层三个任务（访问控制列表 / 服务器证书 / 实例+监听），清单任务按实例扇出详情任务、
+# 用 chord 收尾刷软资产。手动入口 manage.py sync_aliyun_slb 与调度条目共用同一开关。
+# 全部走默认 celery 队列（外部 API 调用密集，是慢任务，不进 fast 心跳队列）；拆细后单个任务
+# 只剩几秒到几十秒，worker 的 max-tasks-per-child 回收也能及时压住驻留内存。
+# 任务名与 ingest/tasks.py、core/taskcatalog.py 对账；拓扑与拆分的理由见
+# handbook/integrations.md「阿里云通道」。
 ALIYUN_SLB_SYNC_TASK = "ingest.sync_aliyun_slb"
+ALIYUN_SLB_ACLS_TASK = "ingest.sync_aliyun_slb_acls"
+ALIYUN_SLB_CERTIFICATES_TASK = "ingest.sync_aliyun_slb_certificates"
+ALIYUN_SLB_INVENTORY_TASK = "ingest.sync_aliyun_slb_inventory"
+ALIYUN_SLB_DETAIL_TASK = "ingest.sync_aliyun_slb_detail"
+ALIYUN_SLB_FINALIZE_TASK = "ingest.finalize_aliyun_slb"
 ALIYUN_SLB_SYNC_SECONDS = int(os.environ.get("ALIYUN_SLB_SYNC_SECONDS", "86400"))
-# 高频心跳口径：成功不建 Task，失败才补一条失败记录（record_failed_task）。
-ALIYUN_SLB_SYNC_TASK_TYPE = "aliyun_slb_sync"
+# 高频心跳口径：成功不建 Task，失败才补一条失败记录（record_failed_task）；各子任务共用这一
+# 记录类型，Stage 名字区分是哪一层失败。
+ALIYUN_SLB_TASK_TYPE = "aliyun_slb_sync"
 
 # 软资产大表（域名资产关联关系）重建：beat 周期条目 internet-soft-rebuild 投
 # analysis.refresh_internet_soft，全量解析落 analysis.InternetSoftRow，读接口只查库。

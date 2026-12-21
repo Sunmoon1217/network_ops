@@ -1,7 +1,9 @@
 """同步阿里云 SLB 配置行（实例 / 监听 / 服务器组 / 后端）。
 
-beat 周期条目 ``aliyun-slb-sync`` 与本命令共用同一实现（``ingest.tasks.run_aliyun_slb_sync``）
-与调度开关：条目被禁用时默认跳过（``--force`` 强制），与 beat 周期调度遵守同一口径。
+beat 周期条目 ``aliyun-slb-sync`` 投递的是 celery 编排任务（``ingest.tasks.sync_aliyun_slb``：
+清单层三任务 + 按实例扇出详情）；本命令默认也投那条任务，``--sync`` / ``--dry-run`` 则改走
+``ingest.tasks.run_aliyun_slb_sync()``——同一套采集与落库函数，只是在本进程串行跑完。
+调度开关两边共用：条目被禁用时默认跳过（``--force`` 强制）。
 
     python manage.py sync_aliyun_slb                # 投递 celery 任务（不阻塞）
     python manage.py sync_aliyun_slb --sync         # 本进程同步执行
@@ -10,8 +12,9 @@ beat 周期条目 ``aliyun-slb-sync`` 与本命令共用同一实现（``ingest.
     python manage.py sync_aliyun_slb --dry-run      # 只采集与试算（隐含 --sync）
     python manage.py sync_aliyun_slb --force        # 忽略调度条目禁用开关
 
-prune 默认关闭：同一张表可能装着多账号 / 多地域资源，按「没出现」删会跨账号误删。
-投递模式需要 broker（Redis）可达。链路与字段映射见 handbook/assets.md「云平台 SLB」。
+prune 默认关闭：同一张表可能装着多账号 / 多地域资源，按「没出现」删会跨账号误删；投递模式下
+``--prune`` 只作用于清单任务（详情任务看到的是子集）。链路与字段映射见 handbook/integrations.md
+「阿里云通道」与 handbook/assets.md「云平台 SLB」。
 """
 
 from django.core.management.base import BaseCommand, CommandError

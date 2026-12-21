@@ -41,17 +41,19 @@ class AliyunLoadBalancer(models.Model):
 
 
 class AliyunProfile(models.Model):
-    """实例级修饰对象：TLS 加密策略 / 访问控制列表 / 服务器证书。
+    """账号级修饰对象：访问控制列表 / 服务器证书。
 
     与本地 ``LtmProfile`` 同构：``profile_type`` 是类型，``payload`` 装各自专有内容
-    （ciphers + TLS 版本 / ACL 条目 / 证书指纹与域名），不为每类再开一张表。
-    ``load_balancer`` 可空：TLS 策略与证书可跨实例复用（同账号同地域共享）。
+    （ACL 条目 / 证书指纹与域名），不为每类再开一张表。
+    ``load_balancer`` 可空且同步侧一律留空：ACL 与证书是账号级资源，跨实例复用。
+
+    曾有 ``tls_cipher`` 一类（阿里云 ``ListTLSCipherPolicies``），因现场环境该动作不可用而
+    移除；监听上的策略 ID 在 ``AliyunProtocol.tls_cipher_policy_id``，来自监听属性接口。
     """
 
-    TLS_CIPHER = "tls_cipher"
     ACL = "acl"
     SERVER_CERTIFICATE = "server_certificate"
-    PROFILE_TYPE_CHOICES = ((TLS_CIPHER, "TLS 加密策略"), (ACL, "访问控制列表"), (SERVER_CERTIFICATE, "服务器证书"))
+    PROFILE_TYPE_CHOICES = ((ACL, "访问控制列表"), (SERVER_CERTIFICATE, "服务器证书"))
 
     load_balancer = models.ForeignKey(AliyunLoadBalancer, on_delete=models.CASCADE, null=True, blank=True, related_name="profiles", verbose_name="所属实例")
     profile_id = models.CharField(max_length=128, unique=True, verbose_name="对象 ID")
@@ -178,7 +180,12 @@ class AliyunLbServerGroup(models.Model):
 
 
 class AliyunLbBackendServer(models.Model):
-    """后端服务器：权重、后端端口与主备标记，对应本地 ``LtmPoolMember``。"""
+    """后端服务器：权重、后端端口与主备标记，对应本地 ``LtmPoolMember``。
+
+    ``health_status`` 是 ``DescribeHealthStatus`` 的**运行态**探测结果（normal / abnormal /
+    unavailable，空=未采到），不是配置：每次同步都会覆盖，同一后端挂在多个监听下时记
+    最差的那个。
+    """
 
     server_group = models.ForeignKey(AliyunLbServerGroup, on_delete=models.CASCADE, related_name="backends", verbose_name="所属服务器组")
     server_id = models.CharField(max_length=128, verbose_name="后端 ID")
@@ -187,6 +194,7 @@ class AliyunLbBackendServer(models.Model):
     weight = models.IntegerField(null=True, blank=True, verbose_name="权重")
     server_type = models.CharField(max_length=16, blank=True, default="", verbose_name="后端类型")
     is_backup = models.BooleanField(default=False, verbose_name="是否备机")
+    health_status = models.CharField(max_length=16, blank=True, default="", verbose_name="健康状态")
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -199,3 +207,32 @@ class AliyunLbBackendServer(models.Model):
 
     def __str__(self):
         return f"{self.server_id}:{self.port}"
+
+
+class AliyunLbRule(models.Model):
+    """转发规则（DescribeRules）：七层监听按域名 / 路径把请求转到指定服务器组。
+
+    只有 HTTP / HTTPS 监听有规则，且接口只能按监听查，采集侧逐监听拉一次。域名与路径是
+    转发条件，云侧键名（Domain / Url）以现场探活为准，不符时只改采集器那一处；目标组名
+    由前端用服务器组列表关联，这里不冗余。
+    """
+
+    load_balancer = models.ForeignKey(AliyunLoadBalancer, on_delete=models.CASCADE, related_name="rules", verbose_name="所属实例")
+    rule_id = models.CharField(max_length=128, unique=True, verbose_name="规则 ID")
+    rule_name = models.CharField(max_length=128, blank=True, default="", verbose_name="规则名称")
+    listener_port = models.CharField(max_length=15, blank=True, default="", verbose_name="监听端口")
+    listener_protocol = models.CharField(max_length=16, blank=True, default="", verbose_name="监听协议")
+    domain = models.CharField(max_length=255, blank=True, default="", verbose_name="转发域名")
+    url = models.CharField(max_length=255, blank=True, default="", verbose_name="转发路径")
+    server_group_id = models.CharField(max_length=128, blank=True, default="", verbose_name="目标服务器组 ID")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "阿里云SLB转发规则"
+        verbose_name_plural = verbose_name
+        ordering = ("load_balancer", "listener_port", "domain", "url")
+
+    def __str__(self):
+        return f"{self.rule_id} {self.domain}{self.url}"

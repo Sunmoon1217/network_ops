@@ -71,3 +71,6 @@ export const getAliyunLbServerGroups = (params?: Record<string, any>) =>
 
 export const getAliyunLbBackendServers = (params?: Record<string, any>) =>
   api.get('/api/configs/aliyun-lb-backend-servers/', { params })
+
+export const getAliyunLbRules = (params?: Record<string, any>) =>
+  api.get('/api/configs/aliyun-lb-rules/', { params })

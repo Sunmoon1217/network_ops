@@ -39,8 +39,28 @@ def _instance(load_balancer_id: str = "lb-xxxx", address: str = "1.2.3.4") -> di
                 ],
             },
         ],
+        "rules": [
+            {
+                "rule_id": "rule-1",
+                "rule_name": "web-rule",
+                "listener_port": "443",
+                "listener_protocol": "https",
+                "domain": "www.example.com",
+                "url": "/api",
+                "server_group_id": "rsp-1",
+            },
+            {
+                "rule_id": "rule-2",
+                "rule_name": "old-rule",
+                "listener_port": "443",
+                "listener_protocol": "https",
+                "domain": "old.example.com",
+                "url": "/old",
+                "server_group_id": "rsp-ms-1",
+            },
+        ],
         "profiles": [
-            {"profile_id": "tls-1", "name": "tls-policy", "profile_type": "tls_cipher", "payload": {"tls_versions": ["TLSv1.2"]}},
+            {"profile_id": "acl-1", "name": "white-list", "profile_type": "acl", "payload": {"address_ip_version": "ipv4"}},
         ],
     }
 
@@ -92,10 +112,25 @@ def test_backend_filter_by_server_group_and_listener_filter(api_client):
 
 
 @pytest.mark.django_db
+def test_rule_list_filters_by_instance_and_target_group(api_client):
+    apply_aliyun_slb([_instance()])
+
+    res = api_client.get(f"{BASE}aliyun-lb-rules/", {"load_balancer": "lb-xxxx"})
+    assert res.data["count"] == 2
+    assert {row["domain"] for row in res.data["results"]} == {"www.example.com", "old.example.com"}
+
+    res = api_client.get(f"{BASE}aliyun-lb-rules/", {"server_group": "rsp-ms-1"})
+    assert [row["rule_id"] for row in res.data["results"]] == ["rule-2"]
+    # 组名不入库，前端用组清单关联；接口只带出实例 ID 供跳转
+    assert res.data["results"][0]["load_balancer_id"] == "lb-xxxx"
+
+
+@pytest.mark.django_db
 def test_cloud_lb_endpoints_are_read_only(operator_client):
     apply_aliyun_slb([_instance()])
 
     assert operator_client.post(f"{BASE}aliyun-lb-listeners/", {}).status_code == 405
+    assert operator_client.post(f"{BASE}aliyun-lb-rules/", {}).status_code == 405
     assert operator_client.delete(f"{BASE}aliyun-load-balancers/lb-xxxx/").status_code == 405
 
 
@@ -110,7 +145,7 @@ def test_protocol_and_profile_endpoints(api_client):
     assert row["tls_cipher_policy_id"] == "tls-1"
     assert row["load_balancer_id"] == "lb-xxxx"
 
-    res = api_client.get(f"{BASE}aliyun-profiles/", {"profile_type": "tls_cipher"})
+    res = api_client.get(f"{BASE}aliyun-profiles/", {"profile_type": "acl"})
     assert res.status_code == 200
-    assert [r["profile_id"] for r in res.data["results"]] == ["tls-1"]
-    assert res.data["results"][0]["profile_type"] == "tls_cipher"
+    assert [r["profile_id"] for r in res.data["results"]] == ["acl-1"]
+    assert res.data["results"][0]["profile_type"] == "acl"

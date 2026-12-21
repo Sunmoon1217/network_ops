@@ -28,7 +28,7 @@ apps/core/integrations/
 ├── __init__.py          对外出口：acquire / acquire_sync / release_all / register_provider
 ├── provider.py          Provider 协议（system / instance / acquire / release / describe）
 ├── registry.py          注册表（纯 dict，不 import models、不 import 业务域）
-├── aliyun/              阿里云通道：client.py + products.py + response.py（无状态，不注册 provider）
+├── aliyun/              阿里云通道：client.py（名称表 + ASAPI 通道）+ products.py + sls.py + response.py（无状态，不注册 provider）
 └── providers/
     └── zabbix/          具体系统：client.py（单例）+ schemas.py（DTO）+ provider.py
 ```
@@ -154,26 +154,91 @@ def ready(self):
 ## 阿里云通道（`core/integrations/aliyun/`）
 
 **无状态，不注册 provider**（2026-11-25 自 `apps/cloud` 迁入）：调用方直接
-`from core.integrations.aliyun import AliyunASAPI, ecs_call`，不经 `acquire()`。
+`from core.integrations.aliyun import aliyunapi, slb_call`，不经 `acquire()`。
 
-一朵云、两个资源集（生产 / 测试），两套账号，**共用 region**；各产品 endpoint 不同，
-分别由环境变量传入（清单见 [`settings.md`](settings.md)），凭据链路同为
-`*_FILE > 环境变量 > 空`。
+一朵云、两个资源集（生产 / 测试），两套账号，**共用 region**；region 与 ASAPI 网关地址来自
+后台「外部连接配置」的 `system=aliyun` 行（见上文「连接配置」）。
 
 | 模块 | 职责 |
 |------|------|
-| `client.py` | `get_client`（`AcsClient` 封装）+ `aliyunapi` 动作表（各产品 `list` / `info` 的 version 与 action 名）+ `AliyunASAPI`（走 ASAPI 网关，`timeout=30`、`verify=False`，异常统一转 `RuntimeError`） |
-| `products.py` | 各产品调用封装：`ecs_call` / `vpc_call` / `slb_call` / `sls_call`，统一走 `_call`（注入 `RegionId`、按 `set_<Param>` 设参数、空响应直接报错） |
-| `sls.py` | SLS 日志查询：`query_logs` 走 `aliyun-log-python-sdk` 的 `LogClient`（endpoint 为 `<region>.log.aliyuncs.com`），凭据与账号取自 `core.IntegrationConfig` |
-| `response.py` | ASAPI 响应解包（`asapiSuccess` 信封），`LoadBalancesResponse` 是 SLB 列表的范本 |
+| `client.py` | `ApiSpec`（一个 API 的 `product` / `version` / `action` / `method`）+ `aliyunapi` 名称表（各产品在用动作的集中清单）+ `AliyunASAPI`（ASAPI 网关调用，`timeout` 取配置、`verify=False`，异常统一转 `RuntimeError`） |
+| `products.py` | 各产品调用封装：`ecs_call` / `vpc_call` / `slb_call(account, aliyunapi.<产品>.<动作>, **params)`，只校验名称表项与封装产品是否相符，其余交给 `AliyunASAPI` |
+| `sls.py` | SLS 日志查询（**唯一不走 ASAPI 的路径**）：`query_logs` 走 `aliyun-log-python-sdk` 的 `LogClient`（endpoint 为 `<region>.log.aliyuncs.com`），凭据与账号取自 `core.IntegrationConfig` |
+| `response.py` | `unwrap_asapi_payload`：ASAPI 信封解包（见下） |
 
-**现场只有 ASAPI 网关、没有产品 openapi 直连**，所以 `get_client` / `products._call` 这条
-直连产品 endpoint 的路径在现场不可用；出站请求一律走
-`AliyunASAPI.call(product, version, action, params)`。响应不是产品 SDK 的 DTO——
-`asapiSuccess` 为假时要读 `message` 报错，别按产品响应结构解析。
+**现场只有 ASAPI 网关、没有产品 openapi 直连**，所以通道里**没有**产品 endpoint 的
+`AcsClient`（原先的 `get_client` / 按 SDK 请求类直连的 `_call` 已删）。产品 SDK
+（`aliyun-python-sdk-{ecs,slb,vpc}`）只剩一个用途——**API 名称的来源**：`aliyunapi` 名称表逐项
+与 SDK 的 Request 类对账（`tests/core/test_aliyun_asapi.py`），不参与任何请求。新增动作只需在
+`aliyunapi` 加一行 `ApiSpec`，采集器不 import 产品 SDK。
+
+几个容易踩的点：
+
+- **method 不显式设**：`AsapiRequest` 继承 `RpcRequest`，默认方法就是 `GET`（`request.py` 里传
+  `mt.GET`），业务参数与签名全在 query、按标准 RPC 签名——现场实测只有这个口径可用。显式
+  `set_method("POST")` 后两种形态网关都不认：`sign_with_asapi=0` 时 body 是 form 编码且**不带**
+  `x-ascm-sign-version`，`sign_with_asapi=1` 时 body 换成 JSON 并带上那个头（`_make_http_response`
+  的 POST 分支），两种都是不报错、不响应、直到 `read timed out`。`ApiSpec.method` 因此只是
+  **产品 SDK 口径的记录**（与 SDK Request 类对账用），不参与出站；现场要试 POST 用 `--method POST`。
+- **入口用 `do_request`**：现场走 `do_action_with_exception` 时全部动作超时，`do_request` 是唯一
+  实测可用的入口——**别因为它标了 deprecated 就换掉**，只认现场结论。它内部会置
+  `sign_with_asapi=1`（`aliyunsdkasapi/client.py:575`），但那个标志只在 POST 分支起作用，走 GET 时
+  两个入口在传输层等价。代价是 `do_request` 只返回 body、**不抛传输异常**，超时与连接失败都只
+  表现为空应答，所以 `AliyunASAPI.call` 把空应答当错误并带上超时上下文。
+- **HTTP 状态码不可信**：`aliyunsdkasapi` 的 `ASClient` 把服务端异常检测整段注释掉了
+  （`client.py` 的 `_handle_single_request` 里 `_get_server_exception` 那行），网关回 4xx/5xx
+  不抛异常、只把应答原样返回。所以 `AliyunASAPI.call` 自己判空应答与非 JSON 应答，
+  不能指望 `do_action_with_exception` 兜住传输以外的失败。
+- **信封**：业务失败也回 HTTP 200，错误信息在 `asapiSuccess=false` + `code` / `message` 里。
+  `unwrap_asapi_payload` 对此**抛错**而不是返回空 dict——否则采集会把「调用失败」读成「云上
+  没资源」，`sync_aliyun_slb --prune` 会据此误删资产表。信封字段缺失时放行（不同网关版本
+  信封不一致，不能因为少个字段就拒掉正常应答）。
+- **参数**：网关侧没有产品 SDK 的 RepeatList 展平，参数值必须是标量或已按阿里云口径展平的键
+  （`Tag.1.Key`）；`RegionId` 未显式传时由通道按配置注入。
+
+`ASClient` 按 `(账号, AK, region, timeout)` 缓存在模块级（`client._clients`）：一次 SLB 同步要
+发几十次请求，不能每次重建；后台换 AK 自然换 key。`endpoints.Asapi` 缺失时在装配阶段就抛
+`ImproperlyConfigured`，不会带着空网关地址把请求发出去。
+
+现场排障用 `manage.py probe_aliyun_api`：绕开采集链路逐个动作直连网关，`--group slb` 一次探完
+一个产品，再用 `--call do_request|do_action` / `--method` / `--timeout` / `--raw` 逐个摊开变量
+对比——「action 未注册」「网关不可达」「SDK 入口不对」在传输层都只表现为 read timed out，只能
+这样二分。命令只发读接口、不写库，全部失败退出码 1。
+
+**名称表允许先登记动作、采集侧后接**：`slb.acl_attribute` /
+`slb.master_slave_server_group_attribute` 已登记但采集器还没调它们——专有云网关放行哪些动作要现场
+探（`ListTLSCipherPolicies` 就是登记后探出不可用而移除的），先登记能让 `--group slb` 一次把可用性
+与返回字段都摊出来，再决定落库形状。已接进采集的 `slb.health_status`（后端运行态）与 `slb.rules`
+（转发规则）同样只能按监听查，采集侧逐监听调用，单监听失败只记日志、该监听的数据留空。
 
 云资源缓存表（`AliyunVPC` / `AliyunVSwitch` / `AliyunLoadBalancer`）在 assets，见
 [`assets.md`](assets.md)「云资源缓存」：通道与数据分属两个域。
+
+### SLB 同步的任务拓扑（`ingest.tasks`）
+
+同步是外部调用密集、纯 I/O 等待的活。旧实现一条任务串行跑完「清单 + 每实例逐监听查属性 / 健康 /
+规则」，50 个实例就是上千次往返、单任务几十分钟，驻留内存还是一份全量账号数据。现在按**调用口径**
+拆开——账号级能一次翻页拿全量的一律一次拿完，只能按实例 / 按监听查的才扇出：
+
+| 任务 | 名字 | 口径 |
+|------|------|------|
+| `sync_aliyun_slb` | `ingest.sync_aliyun_slb` | beat / 命令投递的编排入口：只投下面三个清单层任务，自己不碰外部接口、不等子任务 |
+| `sync_aliyun_slb_acls` / `sync_aliyun_slb_certificates` | `ingest.sync_aliyun_slb_{acls,certificates}` | 账号级一次翻页 → `apply_aliyun_profiles`（不挂实例） |
+| `sync_aliyun_slb_inventory` | `ingest.sync_aliyun_slb_inventory` | 实例 + 监听清单落库，再按**本轮采集到的实例 ID** 用 `chord` 扇出详情任务 |
+| `sync_aliyun_slb_detail` | `ingest.sync_aliyun_slb_detail` | 单实例的监听属性 / 服务器组 / 后端健康 / 转发规则；监听清单从库里读 |
+| `finalize_aliyun_slb` | `ingest.finalize_aliyun_slb` | `chord` 收尾：刷一次软资产 |
+
+- **为什么能用 `chord`**：result backend 是 Redis，收尾回调有落点。改成各自独立任务各自刷，会把
+  `sync_soft_assets` 的全量归并跑 N 次。
+- **详情任务不抛异常**：`chord` 的子任务抛出去收尾就不执行了，一个实例的接口不可用不该让整批的
+  软资产刷新停摆；失败只记日志 + 失败记录并返回 `ok=False`，收尾只在**全部**失败时补一条汇总记录。
+- **`prune` 只在清单任务生效**：只有它看得到本账号的完整实例集合，详情任务看到的是子集，按
+  「没出现」删会误删。扇出同理用本轮清单的 ID，不用全表——同一张表可能装着别的账号 / 地域的实例。
+- 本进程串行版本 `run_aliyun_slb_sync` 保留给 `manage.py sync_aliyun_slb --sync` / `--dry-run`：
+  试算靠事务回滚，既不刷软资产也不投递任何子任务。
+- 监听清单走账号级 `DescribeLoadBalancerListeners` 的 `MaxResults` / `NextToken` 翻页，**不带
+  `LoadBalancerId`**：旧实现逐实例查监听，是串行等待的主要来源之一。
+
 
 ## 与「被管设备连接」的边界
 

@@ -46,6 +46,7 @@ router.register(r"aliyun-protocols", views.AliyunProtocolViewSet, basename="aliy
 router.register(r"aliyun-profiles", views.AliyunProfileViewSet, basename="aliyun-profile")
 router.register(r"aliyun-lb-server-groups", views.AliyunLbServerGroupViewSet, basename="aliyun-lb-server-group")
 router.register(r"aliyun-lb-backend-servers", views.AliyunLbBackendServerViewSet, basename="aliyun-lb-backend-server")
+router.register(r"aliyun-lb-rules", views.AliyunLbRuleViewSet, basename="aliyun-lb-rule")
 
 urlpatterns = [
     path("configs/", include(router.urls)),

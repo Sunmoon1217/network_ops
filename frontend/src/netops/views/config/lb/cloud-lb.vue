@@ -2,7 +2,7 @@
  * 云平台 SLB（/config/cloud-lb）：阿里云负载均衡的只读配置行。
  *
  * 一页四表：实例是主表，展开行里按实例取「监听 + 协议参数」与「服务器组 + 后端」；
- * 页面底部再给一张实例级修饰对象（TLS 策略 / ACL / 证书）清单——它们可跨实例复用，
+ * 页面底部再给一张实例级修饰对象（ACL / 证书）清单——它们可跨实例复用，
  * 挂在某个实例的展开行里会重复展示。
  *
  * 数据全部只读：写入由后端 manage.py sync_aliyun_slb 负责。
@@ -18,6 +18,7 @@ import { useCrudApi } from '@/composables/useCrudApi'
 import {
   getAliyunLbBackendServers,
   getAliyunLbListeners,
+  getAliyunLbRules,
   getAliyunLbServerGroups,
   getAliyunLoadBalancers,
   getAliyunProfiles,
@@ -26,6 +27,7 @@ import {
 import type {
   AliyunLbBackendServer,
   AliyunLbListener,
+  AliyunLbRule,
   AliyunLbServerGroup,
   AliyunLoadBalancer,
   AliyunProfile,
@@ -36,11 +38,12 @@ import type {
 const { data: instances, loading, search, page, pageSize, total, fetchData, refetch, pageParams, resetAndFetch } =
   useCrudApi<AliyunLoadBalancer>()
 
-// 实例详情按需加载：展开某一行时才拉它的监听 / 组 / 后端（避免整页 N+1）
+// 实例详情按需加载：展开某一行时才拉它的监听 / 组 / 后端 / 转发规则（避免整页 N+1）
 const listenerMap = ref<Record<number, AliyunLbListener[]>>({})
 const protocolMap = ref<Record<string, AliyunProtocol>>({})
 const groupMap = ref<Record<number, AliyunLbServerGroup[]>>({})
 const backendMap = ref<Record<string, AliyunLbBackendServer[]>>({})
+const ruleMap = ref<Record<number, AliyunLbRule[]>>({})
 const detailLoading = ref<Record<number, boolean>>({})
 
 // 修饰对象是账号级清单，单独一表
@@ -48,12 +51,10 @@ const profiles = ref<AliyunProfile[]>([])
 const profilesLoading = ref(false)
 
 const PROFILE_LABEL: Record<AliyunProfileType, string> = {
-  tls_cipher: 'TLS 加密策略',
   acl: '访问控制列表',
   server_certificate: '服务器证书',
 }
-const PROFILE_TAG: Record<AliyunProfileType, 'primary' | 'warning' | 'success'> = {
-  tls_cipher: 'primary',
+const PROFILE_TAG: Record<AliyunProfileType, 'warning' | 'success'> = {
   acl: 'warning',
   server_certificate: 'success',
 }
@@ -61,20 +62,30 @@ const PROFILE_TAG: Record<AliyunProfileType, 'primary' | 'warning' | 'success'> 
 /** 监听 → 协议参数按「协议:端口」关联（AliyunProtocol 冗余了这两个字段） */
 const protocolKey = (protocol: string, port: string) => `${(protocol || '').toUpperCase()}:${port}`
 
+/** 后端标签配色：健康探测异常优先标红，其次备机标黄（health_status 是运行态，可能为空） */
+const backendTagType = (backend: AliyunLbBackendServer): 'info' | 'warning' | 'danger' =>
+  backend.health_status === 'abnormal' ? 'danger' : backend.is_backup ? 'warning' : 'info'
+
+/** 转发规则的目标组名：从已加载的组清单里查，查不到就退回显示组 ID */
+const groupNameOf = (instanceId: number, groupId: string) =>
+  (groupMap.value[instanceId] || []).find((group) => group.server_group_id === groupId)?.name || groupId
+
 const loadDetail = async (row: AliyunLoadBalancer) => {
   if (listenerMap.value[row.id] || detailLoading.value[row.id]) return
   detailLoading.value[row.id] = true
   try {
-    const [listenerRes, groupRes, protocolRes] = await Promise.all([
+    const [listenerRes, groupRes, protocolRes, ruleRes] = await Promise.all([
       getAliyunLbListeners({ load_balancer: row.load_balancer_id, page_size: 200 }),
       getAliyunLbServerGroups({ load_balancer: row.load_balancer_id, page_size: 200 }),
       getAliyunProtocols({ load_balancer: row.load_balancer_id, page_size: 200 }),
+      getAliyunLbRules({ load_balancer: row.load_balancer_id, page_size: 200 }),
     ])
     const listeners: AliyunLbListener[] = listenerRes.data?.results ?? []
     const groups: AliyunLbServerGroup[] = groupRes.data?.results ?? []
     const protocols: AliyunProtocol[] = protocolRes.data?.results ?? []
     listenerMap.value[row.id] = listeners
     groupMap.value[row.id] = groups
+    ruleMap.value[row.id] = ruleRes.data?.results ?? []
     protocolMap.value = {
       ...protocolMap.value,
       ...Object.fromEntries(protocols.map((item) => [protocolKey(item.protocol, item.port), item])),
@@ -116,12 +127,6 @@ const backendsOf = (group: Record<string, any>) => backendMap.value[group.server
 /** payload 摘要：不同类型取最能区分的那几个字段 */
 const payloadSummary = (profile: Record<string, any>) => {
   const payload = profile.payload || {}
-  if (profile.profile_type === 'tls_cipher') {
-    const versions = (payload.tls_versions as string[] | undefined)?.join('/') || ''
-    const cipherCount = (payload.ciphers as string[] | undefined)?.length ?? 0
-    const ciphers = cipherCount ? cipherCount + ' 个加密套件' : ''
-    return [versions, ciphers].filter(Boolean).join(' · ')
-  }
   if (profile.profile_type === 'acl') {
     const entries = (payload.entries as unknown[] | undefined)?.length ?? 0
     const version = (payload.entry_ip_version as string | undefined) || (payload.address_ip_version as string | undefined) || ''
@@ -212,13 +217,33 @@ onMounted(() => {
                         :key="backend.id"
                         size="small"
                         class="backend-tag"
-                        :type="backend.is_backup ? 'warning' : 'info'"
+                        :type="backendTagType(backend)"
                       >
                         {{ backend.address || backend.server_id }}:{{ backend.port }}
                         <template v-if="backend.is_backup">（备）</template>
                         <template v-if="backend.weight !== null"> · 权重 {{ backend.weight }}</template>
+                        <template v-if="backend.health_status && backend.health_status !== 'normal'"> · {{ backend.health_status }}</template>
                       </el-tag>
                     </template>
+                  </el-table-column>
+                </el-table>
+
+                <div class="panel-title">转发规则（{{ (ruleMap[row.id] || []).length }}）</div>
+                <el-table :data="ruleMap[row.id] || []" size="small" class="panel-table">
+                  <el-table-column label="监听" width="110">
+                    <template #default="{ row: rule }">{{ (rule.listener_protocol || '').toUpperCase() }}:{{ rule.listener_port }}</template>
+                  </el-table-column>
+                  <el-table-column prop="domain" label="域名" min-width="180" show-overflow-tooltip>
+                    <template #default="{ row: rule }">{{ rule.domain || '—' }}</template>
+                  </el-table-column>
+                  <el-table-column prop="url" label="路径" min-width="140" show-overflow-tooltip>
+                    <template #default="{ row: rule }">{{ rule.url || '/' }}</template>
+                  </el-table-column>
+                  <el-table-column prop="rule_name" label="规则名" min-width="130" show-overflow-tooltip>
+                    <template #default="{ row: rule }">{{ rule.rule_name || rule.rule_id }}</template>
+                  </el-table-column>
+                  <el-table-column label="目标服务器组" min-width="180" show-overflow-tooltip>
+                    <template #default="{ row: rule }">{{ rule.server_group_id ? groupNameOf(row.id, rule.server_group_id) : '—' }}</template>
                   </el-table-column>
                 </el-table>
               </template>
@@ -253,7 +278,7 @@ onMounted(() => {
     <DataPagination v-model:page="page" v-model:page-size="pageSize" :total="total" @change="refetch" />
 
     <div class="table-wrapper profiles-wrapper">
-      <div class="panel-title">修饰对象（{{ profiles.length }}）：TLS 加密策略 / 访问控制列表 / 服务器证书</div>
+      <div class="panel-title">修饰对象（{{ profiles.length }}）：访问控制列表 / 服务器证书</div>
       <DataTable :table-key="TABLE_KEYS.cloudLbProfiles" :data="profiles" :loading="profilesLoading">
         <DataColumn prop="name" label="名称" min-width="160" show-overflow-tooltip>
           <template #default="{ row }">{{ row.name || row.profile_id }}</template>

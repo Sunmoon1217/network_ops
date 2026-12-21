@@ -75,8 +75,8 @@ export interface AliyunProtocol {
   updated_at: string
 }
 
-/** 修饰对象类型：TLS 加密策略 / 访问控制列表 / 服务器证书 */
-export type AliyunProfileType = 'tls_cipher' | 'acl' | 'server_certificate'
+/** 修饰对象类型：访问控制列表 / 服务器证书 */
+export type AliyunProfileType = 'acl' | 'server_certificate'
 
 /** 实例级修饰对象（可被多个实例复用） */
 export interface AliyunProfile {
@@ -116,6 +116,24 @@ export interface AliyunLbBackendServer {
   weight: number | null
   server_type: string
   is_backup: boolean
+  /** 后端健康状态（运行态探测：normal / abnormal / unavailable，空=未采到） */
+  health_status: string
+  created_at: string
+  updated_at: string
+}
+
+/** 转发规则：七层监听按域名 / 路径把请求转到指定服务器组（组名由服务器组列表关联） */
+export interface AliyunLbRule {
+  id: number
+  load_balancer: number
+  load_balancer_id: string
+  rule_id: string
+  rule_name: string
+  listener_port: string
+  listener_protocol: string
+  domain: string
+  url: string
+  server_group_id: string
   created_at: string
   updated_at: string
 }

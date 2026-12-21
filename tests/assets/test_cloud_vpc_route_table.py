@@ -71,14 +71,15 @@ def test_prune_deletes_absent_tables_but_empty_batch_keeps_rows():
 def _fake_vpc_call(overrides: dict | None = None):
     overrides = overrides or {}
 
-    def call(account, request_cls, **params):
-        name = request_cls.__name__.rsplit(".", 1)[-1]
+    def call(account, spec, **params):
+        assert spec.product == "Vpc", f"名称表错配：{spec.product}/{spec.action}"
+        name = spec.action
         if name in overrides:
             value = overrides[name]
             if isinstance(value, Exception):
                 raise value
             return value
-        if name == "DescribeRouteTablesRequest":
+        if name == "DescribeRouteTables":
             return {
                 "RouteTables": {
                     "RouteTable": [
@@ -106,7 +107,7 @@ def _fake_vpc_call(overrides: dict | None = None):
                     ]
                 }
             }
-        raise AssertionError(f"未预期的请求类: {name}")
+        raise AssertionError(f"未预期的 API 动作: {name}")
 
     return call
 

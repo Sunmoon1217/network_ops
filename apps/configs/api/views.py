@@ -15,6 +15,7 @@ from configs.models import (
     AddressBook,
     AliyunLbBackendServer,
     AliyunLbListener,
+    AliyunLbRule,
     AliyunLbServerGroup,
     AliyunLoadBalancer,
     AliyunProfile,
@@ -49,6 +50,7 @@ from configs.serializers.config import (
     AddressBookSerializer,
     AliyunLbBackendServerSerializer,
     AliyunLbListenerSerializer,
+    AliyunLbRuleSerializer,
     AliyunLbServerGroupSerializer,
     AliyunLoadBalancerSerializer,
     AliyunProfileSerializer,
@@ -506,6 +508,24 @@ class AliyunLbBackendServerViewSet(viewsets.ReadOnlyModelViewSet):
         server_group_id = self.request.query_params.get("server_group")
         if server_group_id:
             qs = qs.filter(server_group__server_group_id=server_group_id)
+        return qs
+
+
+class AliyunLbRuleViewSet(viewsets.ReadOnlyModelViewSet):
+    """转发规则：按实例或目标服务器组过滤，域名 / 路径在 search_fields 里可直接搜。"""
+
+    queryset = AliyunLbRule.objects.select_related("load_balancer").all()
+    serializer_class = AliyunLbRuleSerializer
+    search_fields = ("rule_id", "rule_name", "domain", "url", "server_group_id")
+    ordering_fields = ("listener_port", "domain", "url", "created_at")
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        if params.get("load_balancer"):
+            qs = qs.filter(load_balancer__load_balancer_id=params["load_balancer"])
+        if params.get("server_group"):
+            qs = qs.filter(server_group_id=params["server_group"])
         return qs
 
 

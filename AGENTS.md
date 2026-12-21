@@ -47,7 +47,7 @@ network_ops/
 ├── frontend/        # Vue 3 + TS + Vite 双入口；src/{shared,netops,dashboard} 三层，dist/ 由 Django（whitenoise / SPA 视图）托管
 ├── docker/          # 容器编排与镜像：compose.yml（+ compose.db.yml PG 覆盖）/ dockerfile{,.base,.venv,.code} / entrypoint/（容器入口脚本 + 容器化构建手册）/ .env 插值文件
 ├── envs/            # common.env 唯一维护点（现场值 + 本机部署拓扑 + DJANGO_ENV）+ db.env/gunicorn.env + secrets/（凭据，不入库）
-├── conf/            # 链路种子 links.json 的可选位置（不入库，缺失时 migrate_links_to_db 跳过）；运行时只读挂 /etc/netops/conf
+├── conf/            # 链路 / 巡检目标种子文件（json/yaml/csv）的可选位置（不入库，缺失时 migrate_links_to_db 跳过）；运行时只读挂 /etc/netops/conf
 ├── handbook/        # 设计说明（索引 handbook/README.md）；不入镜像
 ├── scripts/         # deploy-host.sh + switch-branch / setup-git-hooks
 ├── tests/           # 按应用分目录，pytest testpaths 指向此处
@@ -129,7 +129,8 @@ uv run python manage.py queue_status          # 队列积压巡检（--json；�
 uv run python manage.py queue_backlog         # 积压明细（--json / --limit）
 uv run python manage.py reparse | import_server_owners   # 见 handbook/ingest.md
 uv run python manage.py rebuild_internet_soft   # 软资产大表快照重建（beat 周期条目同款）
-uv run python manage.py migrate_links_to_db [--file x.json]   # 链路种子配置同步进数据库（幂等）
+uv run python manage.py migrate_links_to_db [--file x.csv]    # 链路种子同步进数据库（json/yaml/csv，幂等）
+uv run python manage.py import_inspection_targets --file x.csv [--prune] [--dry-run]   # 巡检目标批量导入
 uv run python scripts/purge_configs.py --device <H> [--yes]   # 清理配置解析产物（默认 dry-run）
 uv run python manage.py sync_soft_assets [--type all|domain|lb] [--dry-run]   # GTM/LTM/云 SLB → 软资产
 uv run python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]      # 阿里云 SLB → 配置行
@@ -159,9 +160,14 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
 > 只写本项目自己的约定（路径、服务、旋钮、契约）。第三方实测行为在 `.dsh/skills`，部署侧
 > 硬要求与代价在 [`handbook/deploy.md`](handbook/deploy.md)，这里只留「会被踩坏的那一句」。
 
-- **新需求先查路线图**：接到新需求 / 想加新功能，先对照 [`handbook/roadmap.md`](handbook/roadmap.md)
+- **新需求先查路线图，再论证必要性与可行性**：接到新需求 / 想加新功能，先对照 [`handbook/roadmap.md`](handbook/roadmap.md)
   判断是否属于既有规划（四阶段 T1–T18 或 MCP 工具域路线）——属于则按对应任务实施并回写状态，
-  不属于再确认是否偏离蓝图定位（资产与关系的权威源 + 运营流程起点），避免脱离规划随意加功能。
+  不属于再确认是否偏离蓝图定位（资产与关系的权威源 + 运营流程起点）与现阶段范围，避免脱离规划随意加功能。
+  归属确认后**先论证再动手**：**必要性**（解决谁的什么问题、不做会怎样、现有功能与已有数据能否覆盖）、
+  **可行性**（数据拿不拿得到、是否越界现有分层与范围边界、实现与后续运维代价）、**有没有更简单的做法**
+  （复用既有模型 / 接口 / 任务链路优先于新建表、新队列、新外部依赖）。
+  **发现更优方案先说明新方案与取舍、取得确认再实施，不直接按原需求闷头做**；定稿的取舍结论一句话记进对应
+  handbook（复杂推演不进代码注释）。
 - **settings 分层**：可被环境变量影响的配置**只在 `base.py` 定义一遍**；两个环境文件只放硬差异
   （`dev.py` 空壳；`prod.py` `DEBUG=False` 硬覆盖 + 5 项守卫）。
   环境旋钮唯一 `DJANGO_ENV`（不设 → dev，白名单 dev/prod，拼错拒启动；`switch-env.sh` 切换），

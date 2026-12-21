@@ -11,6 +11,7 @@ from configs.models import (
     AddressBook,
     AliyunLbBackendServer,
     AliyunLbListener,
+    AliyunLbRule,
     AliyunLbServerGroup,
     AliyunLoadBalancer,
     AliyunProfile,
@@ -658,8 +659,17 @@ class AliyunLbServerGroupAdmin(admin.ModelAdmin):
 
 @admin.register(AliyunLbBackendServer)
 class AliyunLbBackendServerAdmin(admin.ModelAdmin):
-    list_display = ("server_id", "address", "port", "weight", "is_backup", "server_type", "server_group")
-    list_filter = ("is_backup", "server_type", ("server_group", admin.RelatedOnlyFieldListFilter))
+    list_display = ("server_id", "address", "port", "weight", "is_backup", "health_status", "server_type", "server_group")
+    list_filter = ("is_backup", "health_status", "server_type", ("server_group", admin.RelatedOnlyFieldListFilter))
     autocomplete_fields = ("server_group",)
     search_fields = ("server_id", "address", "server_group__name")
     list_select_related = ("server_group",)
+
+
+@admin.register(AliyunLbRule)
+class AliyunLbRuleAdmin(admin.ModelAdmin):
+    list_display = ("rule_id", "rule_name", "listener_port", "listener_protocol", "domain", "url", "server_group_id", "load_balancer")
+    list_filter = ("listener_protocol", ("load_balancer", admin.RelatedOnlyFieldListFilter))
+    autocomplete_fields = ("load_balancer",)
+    search_fields = ("rule_id", "rule_name", "domain", "url", "server_group_id")
+    list_select_related = ("load_balancer",)

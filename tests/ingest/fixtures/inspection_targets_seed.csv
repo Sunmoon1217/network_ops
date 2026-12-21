@@ -1,0 +1,5 @@
+topic,host_param,item_param,enabled
+设备CPU,SW-CORE-01,cpu utilization,true
+设备CPU,SW-CORE-02,cpu utilization,
+设备内存,FW-COREYW-01,vm.memory.size[pavailable],true
+链路带宽,FW-INT-01,net.if.in[ifName],false
