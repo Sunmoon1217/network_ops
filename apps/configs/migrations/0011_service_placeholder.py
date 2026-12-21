@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('configs', '0007_mysql_full_collation'),
+        ('configs', '0010_aliyunlbrule'),
     ]
 
     operations = [
