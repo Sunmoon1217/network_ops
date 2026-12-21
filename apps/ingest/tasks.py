@@ -222,7 +222,6 @@ def run_config_storage_stage(self, stage_id):
 def _dashboard_redis():
     """C 方案下中转 payload 的连接池；A 方案不会调用到。"""
     import redis
-    from django.conf import settings
 
     return redis.from_url(settings.REDIS_URL, socket_timeout=10, socket_connect_timeout=5)
 
@@ -231,8 +230,6 @@ def _deliver(payload):
     """A：payload 随消息直接投递；C：payload 写 Redis，只把 key 交给写库任务。"""
     import json
     from uuid import uuid4
-
-    from django.conf import settings
 
     if not settings.DASHBOARD_PAYLOAD_VIA_REDIS:
         return payload
@@ -253,7 +250,6 @@ def collect_dashboard(source):
     import asyncio
 
     from celery import current_app
-    from django.conf import settings
 
     from ingest.collectors.dashboard import DashboardPayload, build_failed_payload, collect
 
@@ -319,8 +315,6 @@ def collect_dashboard(source):
 
 def _record_link_cache_failure(error: str) -> None:
     """只记异常：链路缓存是高频心跳，成功不入表，失败补一条失败 Task。"""
-    from django.conf import settings
-
     from core.tasks import record_failed_task
 
     try:
