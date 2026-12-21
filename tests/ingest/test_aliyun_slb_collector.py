@@ -128,29 +128,26 @@ def test_collect_instances_normalizes_fields(monkeypatch):
     assert calls and calls[0][1]["RegionId"] == "cn-hangzhou"
 
 
-def test_collect_instances_paginates_by_page_number(monkeypatch):
-    # 每页 2 条：第一页满页、第二页不足即停
-    monkeypatch.setattr(collector, "PAGE_SIZE", 2)
+def test_collect_instances_single_call_without_paging(monkeypatch):
+    # 实例清单单次调用返回全量：不带分页参数、不翻页
+    calls: list[tuple[str, dict]] = []
 
-    class PagedAPI:
+    class OnceAPI:
         region = "cn-hangzhou"
 
         def __init__(self, account):
-            self.pages = [  # 第一页满 2 条，第二页 1 条
-                {"asapiSuccess": True, "LoadBalancers": {"LoadBalancer": [BALANCER, dict(BALANCER, LoadBalancerId="lb-2")]}},
-                {"asapiSuccess": True, "LoadBalancers": {"LoadBalancer": [dict(BALANCER, LoadBalancerId="lb-3")]}},
-            ]
-            self.cursor = 0
+            self.account = account
 
         def call(self, api_def, **params):
             assert api_def.action == "DescribeLoadBalancers"
-            payload = self.pages[self.cursor]
-            self.cursor += 1
-            return payload
+            assert "PageNumber" not in params and "PageSize" not in params
+            calls.append((api_def.action, params))
+            return {"asapiSuccess": True, "LoadBalancers": {"LoadBalancer": [BALANCER, dict(BALANCER, LoadBalancerId="lb-2")]}}
 
-    monkeypatch.setattr(collector, "AliyunASAPI", PagedAPI)
+    monkeypatch.setattr(collector, "AliyunASAPI", OnceAPI)
     instances = collector.collect_instances("prod/主账号")
-    assert [item["load_balancer_id"] for item in instances] == ["lb-xxxx", "lb-2", "lb-3"]
+    assert [item["load_balancer_id"] for item in instances] == ["lb-xxxx", "lb-2"]
+    assert len(calls) == 1
 
 
 def test_collect_listeners_paginates_by_next_token(monkeypatch):

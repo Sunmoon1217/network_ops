@@ -1,7 +1,8 @@
 """阿里云 SLB 采集：按采集类型拆分的薄函数，只调 API、归一成可 JSON 序列化的 dict，不碰数据库。
 
 按「要不要参数」分两层，与 ``ingest.tasks`` 的拆分任务一一对应：实例 / 监听清单 / 证书 / ACL
-是**账号级列表**（不传资源参数、翻页一次拉全）；服务器组清单与实例默认后端要 ``LoadBalancerId``
+是**账号级列表**（不传资源参数）；监听与证书 / ACL 分页拉全，实例单次调用返回全量（不翻页）。
+服务器组清单与实例默认后端要 ``LoadBalancerId``
 （逐实例）、组后端要组 ID（逐组）、监听协议参数要实例 + 端口（逐监听）。
 ``account`` 是复合键 ``云/账号``（一朵云 = ``core.IntegrationConfig`` 一个实例行，云内凭证子表
 每条 AK/SK 是一个资源集账号）。出站统一走 ``AliyunASAPI``，API 定义在
@@ -32,9 +33,8 @@ from core.integrations.aliyun.client import AliyunASAPI
 
 logger = getLogger(__name__)
 
-#: PageNumber 分页接口的每页条数——不能超过 API 上限（实例列表 100 / 证书与 ACL 50），
-#: 超限会被钳制，按「整页才算满页」的翻页判定会提前停
-PAGE_SIZE = 100
+#: 证书 / ACL 清单接口的每页条数——不能超过 API 上限（50），超限会被钳制，
+#: 按「整页才算满页」的翻页判定会提前停
 ACL_PAGE_SIZE = 50
 
 #: NextToken 分页接口的单页条数（DescribeLoadBalancerListeners 取值 1~100）
@@ -65,7 +65,7 @@ def _items(payload: dict, container: str, key: str) -> list[dict]:
 
 
 def _page_items(api: AliyunASAPI, api_def, container: str, key: str, *, page_size: int, **extra) -> list[dict]:
-    """PageNumber / PageSize 翻页的列表（实例 / 证书 / ACL 清单）。"""
+    """PageNumber / PageSize 翻页的列表（证书 / ACL 清单）。"""
     items: list[dict] = []
     page = 1
     while True:
@@ -114,10 +114,13 @@ def _backend(backend: dict) -> dict:
 
 
 def collect_instances(account: str) -> list[dict]:
-    """账号下全部 SLB 实例：``SLB_LB_LIST`` 翻页，归一成实例行 dict（不含监听与服务器组）。"""
+    """账号下全部 SLB 实例：``SLB_LB_LIST`` 单次调用返回全量（不翻页），归一成实例行 dict
+    （不含监听与服务器组）。
+    """
     api = AliyunASAPI(account)
+    payload = api.call(SLB_LB_LIST)
     instances = []
-    for entry in _page_items(api, SLB_LB_LIST, "LoadBalancers", "LoadBalancer", page_size=PAGE_SIZE):
+    for entry in _items(payload, "LoadBalancers", "LoadBalancer"):
         load_balancer_id = str(entry.get("LoadBalancerId") or "")
         if not load_balancer_id:
             continue
