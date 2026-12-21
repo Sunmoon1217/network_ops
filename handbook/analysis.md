@@ -49,8 +49,11 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 - **`vrf_name` 必须是字符串**，不能赋 `Vrf` 对象：它后面会被拿去
   `Vrf.objects.filter(name=...)`、放进 `visited_vrfs` 做环路判断、塞进 `HopResult.vrf`
   直接返回；赋对象会查询匹配不上、环路判断永不成立、接口序列化 500。
-- **缓存是进程级的函数属性**：`_subnet_cache` / `_route_cache` 挂在函数对象上，
-  `trace_path` 每次入口清路由缓存、子网缓存保留（测试用 `_clear_*_cache` 手动清）。
+- **索引进去（`TraceIndex`）**：`trace_path` 入口构建请求级 `TraceIndex`——子网 / 地址簿 /
+  追踪路由全量预载并把网段字符串预解析成 `ipaddress` 对象，策略 / NAT / VRF 路由表按
+  设备 / VRF 懒加载，整条追踪复用、用完即弃。早期是模块级 `_subnet_cache` / `_route_cache`
+  （函数属性），worker 长驻下永不失效会读到陈旧数据，已删除；新增逐跳维度时记得挂到
+  索引上而不是直接查库。
 - **NAT 端口解析要跳过占位行**：同名服务允许多行端口定义，`any` 占位行的 `port` 是空串，
   `first()` 恰好命中占位就会把存在的端口答成 `None`——所以排除空 port 后按 pk 取首个。
 - **LB 后端查询**：`queryset` 与最终实例分开命名，避免类型检查器把后面那个 Optional

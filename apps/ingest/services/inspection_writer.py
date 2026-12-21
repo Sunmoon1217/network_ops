@@ -14,6 +14,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
 from ingest.models import DashboardMetric, InspectionMetricDaily, InspectionRun, InspectionSample, InspectionTarget
+from ingest.services.bulk import bulk_upsert
 
 logger = getLogger(__name__)
 
@@ -66,18 +67,24 @@ def write_inspection_payload(payload: dict) -> dict:
                     ignore_conflicts=True,
                 )
 
-            for row in stats:
-                InspectionMetricDaily.objects.update_or_create(
-                    target_id=row["target_id"],
-                    date=parse_date(row["date"]),
-                    defaults={
-                        "host": row.get("host") or "",
-                        "avg": row.get("avg"),
-                        "max": row.get("max"),
-                        "min": row.get("min"),
-                        "samples": row.get("count") or 0,
-                    },
-                )
+            # 日统计按 (target, date) 唯一键批量 upsert（语义同逐条 update_or_create）
+            bulk_upsert(
+                InspectionMetricDaily,
+                [
+                    InspectionMetricDaily(
+                        target_id=row["target_id"],
+                        date=parse_date(row["date"]),
+                        host=row.get("host") or "",
+                        avg=row.get("avg"),
+                        max=row.get("max"),
+                        min=row.get("min"),
+                        samples=row.get("count") or 0,
+                    )
+                    for row in stats
+                ],
+                key_fields=("target_id", "date"),
+                update_fields=("host", "avg", "max", "min", "samples"),
+            )
 
             InspectionRun.objects.update_or_create(
                 date=batch_date,

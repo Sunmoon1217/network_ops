@@ -81,9 +81,21 @@ class _AssetIndex:
             self.vservers.setdefault((vserver.server.name, vserver.name), vserver)
 
         self.ltm_virtuals: dict[tuple[str, str], list[LtmVirtualServer]] = {}
+        # 只按地址的二级索引：端口缺失兜底时免全量线性扫
+        self.ltm_virtuals_by_addr: dict[str, list[LtmVirtualServer]] = {}
         for virtual in LtmVirtualServer.objects.select_related("device").all():
             key = (_normalize_ip(virtual.vs_address), virtual.vs_port or "")
             self.ltm_virtuals.setdefault(key, []).append(virtual)
+            self.ltm_virtuals_by_addr.setdefault(_normalize_ip(virtual.vs_address), []).append(virtual)
+
+        self.external_gtm_device_ids = external_gtm_device_ids()
+
+        # WideIP 按归一域名索引：重建循环逐域名取行，避免 O(域名数 × WideIP 数) 的全表扫
+        self.wideips_by_fqdn: dict[str, list[GtmWideip]] = {}
+        for wideip in GtmWideip.objects.select_related("device").order_by("device__hostname", "name", "rtype", "pk"):
+            fqdn_key = normalize_fqdn(wideip.name)
+            if fqdn_key:
+                self.wideips_by_fqdn.setdefault(fqdn_key, []).append(wideip)
 
         # 池与成员都按「设备 + 池名」索引：不同设备上可以有同名池，
         # 只按 pool_name 索引会把它们的成员混到一起
@@ -105,7 +117,7 @@ class _AssetIndex:
         candidates = self.ltm_virtuals.get((normalized, port or ""), [])
         if not candidates and port:
             # 端口为空或写法不一致时，退化为只按地址匹配
-            candidates = [v for (addr, _), items in self.ltm_virtuals.items() if addr == normalized for v in items]
+            candidates = self.ltm_virtuals_by_addr.get(normalized, [])
         if not candidates:
             return None
         return sorted(candidates, key=lambda v: v.pk)[0]
@@ -159,19 +171,20 @@ def _expand_ltm_virtual(virtual: LtmVirtualServer, index: _AssetIndex, depth: in
     return node
 
 
-def _domain_wideips(fqdn: str, rtype: str, scope: str) -> list[GtmWideip]:
+def _domain_wideips(fqdn: str, rtype: str, scope: str, index: _AssetIndex) -> list[GtmWideip]:
     """该资产（fqdn + 记录类型 + 内外网）在匹配设备上的 WideIP 行（按归一域名匹配，主机名序）。
 
-    内外网按 WideIP 来源设备是否在「外网GTM」分组判定，与归并链路同口径。
+    走 ``_AssetIndex`` 构建时一次全表扫建好的归一域名索引；索引内的行序与
+    ``order_by("device__hostname", "name", "rtype", "pk")`` 一致。内外网按 WideIP
+    来源设备是否在「外网GTM」分组判定，与归并链路同口径。
     """
     key = normalize_fqdn(fqdn)
     if not key:
         return []
-    external_ids = external_gtm_device_ids()
     return [
         wideip
-        for wideip in GtmWideip.objects.select_related("device").order_by("device__hostname", "name", "rtype", "pk")
-        if normalize_fqdn(wideip.name) == key and (not rtype or wideip.rtype == rtype) and domain_scope_for_device(wideip.device_id, external_ids) == scope
+        for wideip in index.wideips_by_fqdn.get(key, [])
+        if (not rtype or wideip.rtype == rtype) and domain_scope_for_device(wideip.device_id, index.external_gtm_device_ids) == scope
     ]
 
 
@@ -183,7 +196,7 @@ def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dic
     扁平成大表行。
     """
     index = index or _AssetIndex()
-    wideips = _domain_wideips(domain.fqdn, domain.rtype, domain.scope)
+    wideips = _domain_wideips(domain.fqdn, domain.rtype, domain.scope, index)
     pool_names = {name for wideip in wideips for name in wideip.pool_names}
     device_ids = {wideip.device_id for wideip in wideips}
     # 池按「设备 + 池名」取：域名跨设备时不同设备可以有同名池

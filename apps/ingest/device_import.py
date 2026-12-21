@@ -7,7 +7,7 @@
 import re
 from pathlib import Path
 
-from assets.models import AssetAccess, Cabinet, DataCenter, Device, DeviceGroup, DeviceGroupMember, DeviceModel, Room, SecurityZone, Vendor
+from assets.models import AssetAccess, Cabinet, CIObjectLink, CIType, ConfigurationItem, DataCenter, Device, DeviceGroup, DeviceGroupMember, DeviceModel, Room, SecurityZone, Vendor
 from assets.services.access import ensure_ci_for_device
 from configs.models import DeviceConfig
 from core.repo import save_config
@@ -125,96 +125,207 @@ def _import_security_zones(ws):
     return {"created": created, "updated": updated, "errors": errors}
 
 
+#: 设备批量更新涉及的列（与逐行版 update_or_create 的 defaults 集合一致）
+_DEVICE_IMPORT_FIELDS = ("device_type", "device_model", "idc", "cabinet", "security_zone", "u_position", "height", "remark")
+
+
 def _import_devices(ws):
+    """设备 Sheet 导入：批量版。
+
+    语义与逐行版一致（同主机名后来者覆盖、机柜路径缺失只记错不拦行、接入端口
+    /超时转换失败记行错误），但把每行约 10 条 SQL 压成「每种实体一次预查 + 设备
+    与接入信息各一次批量落库」：厂商 / 型号 / 机柜路径 / 安全区先查后缺则批量建，
+    设备 bulk_create + bulk_update，CI 映射批量取、接入信息按 (ci, ssh, purpose)
+    唯一键批量 upsert。
+    """
+    from django.utils import timezone
+
     created, updated, errors = 0, 0, []
+
+    # 第一遍：解析行。转换时机与旧版同点——U位 / 高度转换失败冒泡到 sheet 层（旧版在
+    # defaults 里转换、不在 try 里），接入端口 / 超时转换失败记行错误且跳过接入信息
+    # （旧版在接入 try 里转换）。
+    items: list[dict] = []
     for row_idx, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
         if not row[0]:
             continue
-        hostname = str(row[0]).strip()
-        device_type = str(row[2] or "switch").strip()
-        ip_address = str(row[1] or "").strip()
-
-        vendor = None
-        device_model = None
-        vendor_name = str(row[3] or "").strip()
-        model_name = str(row[4] or "").strip()
-        if vendor_name:
-            vendor, _ = Vendor.objects.get_or_create(name=vendor_name)
-        if model_name and vendor:
-            device_model, _ = DeviceModel.objects.get_or_create(name=model_name, vendor=vendor)
-
-        dc = None
-        cabinet = None
-        dc_name = str(row[5] or "").strip()
-        room_name = str(row[6] or "").strip()
-        cab_name = str(row[7] or "").strip()
-        if dc_name and room_name and cab_name:
-            try:
-                dc = DataCenter.objects.get(name=dc_name)
-                room = Room.objects.get(datacenter=dc, name=room_name)
-                cabinet = Cabinet.objects.get(room=room, name=cab_name)
-            except (DataCenter.DoesNotExist, Room.DoesNotExist, Cabinet.DoesNotExist):
-                errors.append(f"行 {row_idx}: 机柜路径 '{dc_name}/{room_name}/{cab_name}' 不存在")
-
-        security_zone = None
-        zone_name = str(row[8] or "").strip()
-        if zone_name:
-            security_zone = SecurityZone.objects.filter(name=zone_name).first()
-
-        device_defaults = {
-            "device_type": device_type,
-            "device_model": device_model,
-            "idc": dc,
-            "cabinet": cabinet,
-            "security_zone": security_zone,
+        username = str(row[13] or "").strip()
+        password = str(row[14] or "").strip()
+        item: dict = {
+            "row_idx": row_idx,
+            "hostname": str(row[0]).strip(),
+            "ip_address": str(row[1] or "").strip(),
+            "device_type": str(row[2] or "switch").strip(),
+            "vendor_name": str(row[3] or "").strip(),
+            "model_name": str(row[4] or "").strip(),
+            "dc_name": str(row[5] or "").strip(),
+            "room_name": str(row[6] or "").strip(),
+            "cab_name": str(row[7] or "").strip(),
+            "zone_name": str(row[8] or "").strip(),
             "u_position": int(row[9]) if row[9] else None,
             "height": int(row[10] or 1),
             "remark": str(row[11] or "").strip(),
+            "with_account": False,
         }
+        if username and password:
+            item["username"] = username
+            item["password"] = password
+            item["account_type"] = str(row[12] or "").strip()
+            item["enable_password"] = str(row[15] or "").strip()
+            try:
+                item["port"] = int(row[16] or 22) if row[16] else 22
+                item["timeout"] = int(row[17] or 30) if row[17] else 30
+            except (TypeError, ValueError) as e:
+                errors.append(f"行 {row_idx} 接入信息: {e}")
+            else:
+                item["with_account"] = True
+        items.append(item)
 
-        try:
-            device, is_created = Device.objects.update_or_create(hostname=hostname, defaults=device_defaults)
-            created += 1 if is_created else 0
-            updated += 0 if is_created else 1
-        except Exception as e:
-            errors.append(f"行 {row_idx}: {e}")
+    # 厂商 / 型号：先查后缺则批量建（MySQL 的 bulk_create 不回填主键，按名字取回）
+    vendor_names = sorted({item["vendor_name"] for item in items if item["vendor_name"]})
+    vendors = {vendor.name: vendor for vendor in Vendor.objects.filter(name__in=vendor_names)}
+    missing_vendors = [name for name in vendor_names if name not in vendors]
+    if missing_vendors:
+        Vendor.objects.bulk_create([Vendor(name=name) for name in missing_vendors], batch_size=500)
+        vendors.update({vendor.name: vendor for vendor in Vendor.objects.filter(name__in=missing_vendors)})
+
+    model_names = sorted({key[0] for key in {(item["model_name"], item["vendor_name"]) for item in items if item["model_name"] and item["vendor_name"]}})
+    model_map = {(m.name, m.vendor_id): m for m in DeviceModel.objects.filter(name__in=model_names)} if model_names else {}  # pyrefly: ignore
+    missing_model_keys = {
+        (item["model_name"], vendors[item["vendor_name"]].pk)
+        for item in items
+        if item["model_name"] and item["vendor_name"] and (item["model_name"], vendors[item["vendor_name"]].pk) not in model_map
+    }
+    if missing_model_keys:
+        DeviceModel.objects.bulk_create([DeviceModel(name=name, vendor_id=vendor_id) for name, vendor_id in missing_model_keys], batch_size=500)
+        model_map.update({(m.name, m.vendor_id): m for m in DeviceModel.objects.filter(name__in=model_names)})  # pyrefly: ignore
+
+    # 数据中心 / 机房 / 机柜 / 安全区：只读映射，缺失按旧版口径记行错误（设备行继续）
+    dc_names = sorted({item["dc_name"] for item in items if item["dc_name"]})
+    dcs = {dc.name: dc for dc in DataCenter.objects.filter(name__in=dc_names)}
+    room_names = sorted({item["room_name"] for item in items if item["room_name"]})
+    rooms = {(room.datacenter_id, room.name): room for room in Room.objects.filter(name__in=room_names)}  # pyrefly: ignore
+    cab_names = sorted({item["cab_name"] for item in items if item["cab_name"]})
+    cabinets = {(cabinet.room_id, cabinet.name): cabinet for cabinet in Cabinet.objects.filter(name__in=cab_names)}  # pyrefly: ignore
+    zone_names = sorted({item["zone_name"] for item in items if item["zone_name"]})
+    zones = {zone.name: zone for zone in SecurityZone.objects.filter(name__in=zone_names)}
+
+    for item in items:
+        vendor = vendors.get(item["vendor_name"]) if item["vendor_name"] else None
+        item["device_model"] = model_map.get((item["model_name"], vendor.pk)) if item["model_name"] and vendor else None
+        item["security_zone"] = zones.get(item["zone_name"]) if item["zone_name"] else None
+        item["idc"] = item["cabinet"] = None
+        if item["dc_name"] and item["room_name"] and item["cab_name"]:
+            dc = dcs.get(item["dc_name"])
+            room = rooms.get((dc.pk, item["room_name"])) if dc else None
+            cabinet = cabinets.get((room.pk, item["cab_name"])) if room else None
+            # dc 找到就落 idc（旧版 try 里 dc 先赋值的同款行为），三段有缺只记错
+            item["idc"] = dc
+            if cabinet is None:
+                errors.append(f"行 {item['row_idx']}: 机柜路径 '{item['dc_name']}/{item['room_name']}/{item['cab_name']}' 不存在")
+            else:
+                item["cabinet"] = cabinet
+
+    # 设备：按主机名拆新建 / 更新（同主机名重复行后来者覆盖），bulk 落库后取回全量映射
+    hostnames = [item["hostname"] for item in items]
+    existing_devices = {device.hostname: device for device in Device.objects.filter(hostname__in=hostnames)}
+    device_creates: dict[str, Device] = {}
+    device_updates: list[Device] = []
+    for item in items:
+        defaults = {
+            "device_type": item["device_type"],
+            "device_model": item["device_model"],
+            "idc": item["idc"],
+            "cabinet": item["cabinet"],
+            "security_zone": item["security_zone"],
+            "u_position": item["u_position"],
+            "height": item["height"],
+            "remark": item["remark"],
+        }
+        device = existing_devices.get(item["hostname"])
+        if device is not None:
+            for field, value in defaults.items():
+                setattr(device, field, value)
+            device_updates.append(device)
+            updated += 1
+        elif item["hostname"] in device_creates:
+            device_creates[item["hostname"]] = Device(hostname=item["hostname"], **defaults)
+        else:
+            device_creates[item["hostname"]] = Device(hostname=item["hostname"], **defaults)
+            created += 1
+    if device_updates:
+        Device.objects.bulk_update(device_updates, list(_DEVICE_IMPORT_FIELDS), batch_size=500)
+    if device_creates:
+        Device.objects.bulk_create(list(device_creates.values()), batch_size=500)
+    devices = {device.hostname: device for device in Device.objects.filter(hostname__in=hostnames)}
+
+    # CI 映射：批量取链接，缺失走逐条幂等兜底（并发安全），名称漂移合并成一次 bulk_update
+    links = {link.source_id: link for link in CIObjectLink.objects.select_related("ci").filter(source_type=CIType.DEVICE, source_id__in=[device.pk for device in devices.values()])}
+    now = timezone.now()
+    ci_fixups: list[ConfigurationItem] = []
+    for item in items:
+        device = devices.get(item["hostname"])
+        if device is None:  # 上一步新建/更新覆盖了全部主机名，映射必命中；守卫只为类型窄化
             continue
+        link = links.get(device.pk)
+        if link is None:
+            item["ci"] = ensure_ci_for_device(device)
+            continue
+        item["ci"] = link.ci
+        if link.ci.name != device.hostname:
+            link.ci.name = device.hostname
+            link.ci.updated_at = now
+            ci_fixups.append(link.ci)
+    if ci_fixups:
+        ConfigurationItem.objects.bulk_update(ci_fixups, ["name", "updated_at"], batch_size=500)
 
-        account_type = str(row[12] or "").strip()
-        username = str(row[13] or "").strip()
-        password = str(row[14] or "").strip()
-        try:
-            ci = ensure_ci_for_device(device)
-            if ip_address:
-                # 管理地址统一落在 SSH/默认 接入行；账号另建一行（admin / operator / readonly）
-                AssetAccess.objects.update_or_create(
-                    ci=ci,
-                    access_type="ssh",
-                    purpose="default",
-                    defaults={"address": ip_address, "auth_type": "none", "port": 22, "enabled": True},
-                )
-            if username and password:
-                conn_config = _get_connection_config(vendor_name, device_type)
-                AssetAccess.objects.update_or_create(
-                    ci=ci,
-                    access_type="ssh",
-                    purpose=account_type or "admin",
-                    defaults={
-                        "address": ip_address or None,
-                        "driver": conn_config["driver"],
-                        "auth_type": "password",
-                        "username": username,
-                        "password": password,
-                        "enable_password": str(row[15] or "").strip(),
-                        "port": int(row[16] or 22) if row[16] else 22,
-                        "timeout": int(row[17] or 30) if row[17] else 30,
-                        # 连接库（netmiko / napalm）不是敏感参数，留在 options 里不丢
-                        "options": {"connection_type": conn_config["connection_type"]},
-                        "enabled": True,
-                    },
-                )
-        except Exception as e:
-            errors.append(f"行 {row_idx} 接入信息: {e}")
+    # 接入信息：按 (ci, ssh, purpose) 唯一键批量 upsert，同键重复行后来者覆盖；
+    # 端口默认值逻辑（AssetAccess.save）在这里恒为显式 22，无需复刻
+    access_wanted: dict[tuple[int, str], dict] = {}
+    for item in items:
+        ci_id = item["ci"].pk
+        if item["ip_address"]:
+            access_wanted[(ci_id, "default")] = {"address": item["ip_address"], "auth_type": "none", "port": 22, "enabled": True}
+        if item["with_account"]:
+            conn_config = _get_connection_config(item["vendor_name"], item["device_type"])
+            access_wanted[(ci_id, item["account_type"] or "admin")] = {
+                "address": item["ip_address"] or None,
+                "driver": conn_config["driver"],
+                "auth_type": "password",
+                "username": item["username"],
+                "password": item["password"],
+                "enable_password": item["enable_password"],
+                "port": item["port"],
+                "timeout": item["timeout"],
+                # 连接库（netmiko / napalm）不是敏感参数，留在 options 里不丢
+                "options": {"connection_type": conn_config["connection_type"]},
+                "enabled": True,
+            }
+
+    if access_wanted:
+        existing_access = {
+            (row.ci_id, row.purpose): row  # pyrefly: ignore
+            for row in AssetAccess.objects.filter(
+                ci_id__in=sorted({ci_id for ci_id, _ in access_wanted}), access_type="ssh", purpose__in=sorted({purpose for _, purpose in access_wanted})
+            )
+        }
+        access_creates: list[AssetAccess] = []
+        access_updates: list[AssetAccess] = []
+        access_update_fields: set[str] = set()
+        for (ci_id, purpose), defaults in access_wanted.items():
+            current = existing_access.get((ci_id, purpose))
+            if current is None:
+                access_creates.append(AssetAccess(ci_id=ci_id, access_type="ssh", purpose=purpose, **defaults, created_at=now, updated_at=now))
+            else:
+                for field, value in defaults.items():
+                    setattr(current, field, value)
+                    access_update_fields.add(field)
+                current.updated_at = now
+                access_updates.append(current)
+        if access_creates:
+            AssetAccess.objects.bulk_create(access_creates, batch_size=500)
+        if access_updates:
+            AssetAccess.objects.bulk_update(access_updates, sorted(access_update_fields | {"updated_at"}), batch_size=500)
 
     return {"created": created, "updated": updated, "errors": errors}
 
