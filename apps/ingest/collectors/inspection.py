@@ -19,6 +19,8 @@ from typing import Any, TypedDict
 
 from django.utils import timezone
 
+from netops.observability import collect_stage_log
+
 from .zabbix import get_zapi
 
 logger = getLogger(__name__)
@@ -191,6 +193,11 @@ async def _history_values(owner: dict[str, int], start: int, end: int, days: int
     return values
 
 
+@collect_stage_log(
+    "巡检采集",
+    ctx=("date_start", "date_end"),
+    summary=lambda payload: {"status": payload["run"]["status"], "targets": len(payload["targets"]), "samples": len(payload["samples"])},
+)
 async def collect(
     targets: list[dict[str, Any]],
     date_start: str | None = None,

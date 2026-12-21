@@ -463,6 +463,15 @@ ingest 链路采集目标表（LinkTarget，单表） → collectors/link_config
 三条链的完整梳理（payload 契约、写库幂等、读接口、beat 调度与启动钩子、前端消费、
 任务名与测试对账）独立成文：[`dashboard.md`](dashboard.md)。
 
+
+### 采集日志口径（`netops/observability.py`）
+
+采集 / 同步链的阶段进度统一走 `collect_stage`（with 块）与 `collect_stage_log`（函数装饰器）：
+开始 / 完成各一行 INFO，带上下文（account / source / stage 等）、耗时 `elapsed=%.2fs` 与计数
+（`ok` / `failed` / `extra`）；逐资源循环用 with 在循环外汇总，不逐条打 INFO。异常原样上抛，
+阶段未完成只留开始行——失败日志与失败 Task 仍归任务壳（`_handle_failure` / `record_failed_task`）。
+成功链路不建 `core.Task`（心跳口径），日志是唯一运行时进度面，所以阶段名与上下文要可检索。
+
 边界（都是刻意的）：
 
 - **只采集、不写业务库**：`collectors/` 只产纯 dict，写库全部走任务入口
