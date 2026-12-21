@@ -3,10 +3,12 @@
 对照 ``tests/ingest/test_trigger.py`` 的同一条边界：投递侧不 import analysis。
 """
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 
 from core.models import Task
 from ingest import tasks as ingest_tasks
@@ -110,6 +112,24 @@ def test_collect_exception_records_task_and_raises(settings):
     task = Task.objects.get(task_type=settings.DASHBOARD_COLLECT_TASK_TYPE)
     assert task.status == "failed"
     assert "boom" in task.error_message
+
+
+@pytest.mark.django_db
+def test_collect_integration_failure_logs_without_traceback(settings, caplog):
+    """外部连接缺失 / 连接失败：只记一行 ERROR、落失败记录，不向 Celery 上抛 traceback。"""
+    with caplog.at_level(logging.ERROR, logger=dashboard_tasks.__name__):
+        with (
+            patch("ingest.collectors.dashboard.collect", new=AsyncMock(side_effect=ImproperlyConfigured("autotask 未配置"))),
+            patch("celery.current_app.send_task"),
+        ):
+            result = ingest_tasks.collect_dashboard("autotask")
+
+    assert result["run"]["status"] == "failed"
+    task = Task.objects.get(task_type=settings.DASHBOARD_COLLECT_TASK_TYPE)
+    assert task.status == "failed"
+    assert "autotask 未配置" in task.error_message
+    errors = [row for row in caplog.records if "Dashboard 采集任务异常" in row.getMessage()]
+    assert len(errors) == 1 and errors[0].exc_info is None
 
 
 @pytest.mark.django_db

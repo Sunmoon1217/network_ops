@@ -11,6 +11,7 @@ from celery import shared_task
 from django.conf import settings
 from django.utils import timezone
 
+from core.integrations.errors import is_integration_error
 from core.integrations.health import ensure_healthy
 from core.models import Stage
 from core.tasks import update_stage_status
@@ -55,7 +56,10 @@ def run_inspection_collect_stage(self, stage_id):
         )
     except Exception as exc:
         # 采集失败也产出一条 failed payload：写库阶段会落失败批次，保证巡检页可见新鲜度
-        logger.exception("巡检采集任务异常: %s ~ %s", params.get("date_start"), params.get("date_end"))
+        if is_integration_error(exc):
+            logger.error("巡检采集任务异常: %s ~ %s: %s", params.get("date_start"), params.get("date_end"), exc)
+        else:
+            logger.exception("巡检采集任务异常: %s ~ %s", params.get("date_start"), params.get("date_end"))
         payload = build_failed_payload(params, exc)
 
     # 两阶段架构：采集阶段只落产物，任务成败由写库阶段判定（含 payload 内部失败）
@@ -165,10 +169,12 @@ def run_inspection_write_stage(self, stage_id):
 
     run = payload.get("run") or {}
     if run.get("status") == "failed":
-        # 采集失败但 failed 批次已经落库：任务仍要判失败，别把故障藏成成功
+        # 采集失败但 failed 批次已经落库：任务仍要判失败，别把故障藏成成功。
+        # 不再上抛：外部连接失败已在采集阶段记过一行日志，上抛只会让 Celery 再打一份 traceback。
         error = run.get("error") or "巡检采集失败"
+        logger.error("巡检采集失败: %s ~ %s: %s", payload.get("date_start"), payload.get("date_end"), error)
         update_stage_status(stage_id, "failed", output_data=result, error_message=error)
-        raise RuntimeError(f"巡检采集失败: {error}")
+        return result
 
     update_stage_status(stage_id, "success", output_data=result)
     return result

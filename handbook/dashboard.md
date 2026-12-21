@@ -117,7 +117,8 @@ payload 里多余的键一律忽略：滚动升级期队列中的在途消息仍
 | `dashboard_link_cache` | 全部链路失败（`LinkCollectionError`）或基础设施异常 |
 
 正常心跳的观测看 `CollectionRun` 与 Redis，不看任务页。三个任务都**没有 autoretry**——
-失败靠下个 beat 周期重投恢复。
+失败靠下个 beat 周期重投恢复。外部连接缺失 / 连接失败（`is_integration_error`）只记一行
+`ERROR` 并落失败记录，不向 Celery 上抛 traceback；其它异常照旧上抛。
 
 ## 二、链路缓存链（不落库）
 

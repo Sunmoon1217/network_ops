@@ -27,6 +27,12 @@
 ``handbook/design/external-clients.md``。
 """
 
+from .errors import (
+    IntegrationConnectionError,
+    IntegrationError,
+    IntegrationUnavailableError,
+    is_integration_error,
+)
 from .provider import Provider
 from .registry import (
     DEFAULT_INSTANCE,
@@ -41,11 +47,15 @@ from .registry import (
 
 __all__ = [
     "DEFAULT_INSTANCE",
+    "IntegrationConnectionError",
+    "IntegrationError",
+    "IntegrationUnavailableError",
     "Provider",
     "acquire",
     "acquire_sync",
     "describe_all",
     "get_provider",
+    "is_integration_error",
     "register_provider",
     "registered",
     "release_all",

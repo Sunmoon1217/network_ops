@@ -8,10 +8,12 @@
 """
 
 import logging
+from typing import Any
 
 from celery import shared_task
 from django.conf import settings
 
+from core.integrations.errors import is_integration_error
 from core.tasks import record_failed_task
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,21 @@ def _record_aliyun_failure(task_type: str, error: Exception, params: dict, targe
         logger.exception("阿里云 SLB 失败任务记录失败")
 
 
+def _handle_failure(exc: Exception, message: str, *args: Any, task_type: str, params: dict, target_label: str) -> dict | None:
+    """外部连接缺失 / 失败只记一行 ERROR 并返回 failed；其它异常记 traceback 后由调用方上抛。"""
+    _record_aliyun_failure(task_type, exc, params, target_label)
+    if is_integration_error(exc):
+        logger.error(message + "：%s", *args, exc)
+        return {"status": "failed", "error": str(exc)}
+    logger.exception(message, *args)
+    return None
+
+
+def _delay(task: Any, *args: Any) -> Any:
+    """投递 Celery 任务（``shared_task`` 的 stub 把任务标成普通函数，没有 ``.delay``）。"""
+    return task.delay(*args)
+
+
 @shared_task(name=settings.ALIYUN_SLB_SYNC_TASK)
 def sync_aliyun_slb(account=None, prune=False):
     """beat 周期 / manage.py 投递的阿里云 SLB 同步入口：只拆发，不在本任务里采集。
@@ -45,13 +62,21 @@ def sync_aliyun_slb(account=None, prune=False):
     try:
         accounts = resolve_accounts(account)
         for acc in accounts:
-            collect_aliyun_slb_instances.delay(acc["key"], prune)  # type: ignore[attr-defined]
-            collect_aliyun_slb_certificates.delay(acc["key"], prune)  # type: ignore[attr-defined]
-            collect_aliyun_slb_acls.delay(acc["key"], prune)  # type: ignore[attr-defined]
+            _delay(collect_aliyun_slb_instances, acc["key"], prune)
+            _delay(collect_aliyun_slb_certificates, acc["key"], prune)
+            _delay(collect_aliyun_slb_acls, acc["key"], prune)
     except Exception as exc:
-        logger.exception("阿里云 SLB 拆发失败: account=%s", account)
-        _record_aliyun_failure(settings.ALIYUN_SLB_SYNC_TASK_TYPE, exc, {"account": account or "", "prune": prune}, f"阿里云SLB {account or '全部账号'}")
-        raise
+        failed = _handle_failure(
+            exc,
+            "阿里云 SLB 拆发失败: account=%s",
+            account,
+            task_type=settings.ALIYUN_SLB_SYNC_TASK_TYPE,
+            params={"account": account or "", "prune": prune},
+            target_label=f"阿里云SLB {account or '全部账号'}",
+        )
+        if failed is None:
+            raise
+        return failed
 
     logger.info("阿里云 SLB 拆发完成: %s 个账号（每账号 3 个列表任务）", len(accounts))
     return {"accounts": [acc["key"] for acc in accounts], "tasks": len(accounts) * 3}
@@ -67,16 +92,24 @@ def collect_aliyun_slb_instances(account: str, prune=False):
     try:
         result = sync_instances(account, prune=prune)
     except Exception as exc:
-        logger.exception("阿里云 SLB 实例列表采集失败: account=%s", account)
-        _record_aliyun_failure(settings.ALIYUN_SLB_INSTANCES_TASK_TYPE, exc, {"account": account, "prune": prune}, f"阿里云SLB 实例列表 {account}")
-        raise
+        failed = _handle_failure(
+            exc,
+            "阿里云 SLB 实例列表采集失败: account=%s",
+            account,
+            task_type=settings.ALIYUN_SLB_INSTANCES_TASK_TYPE,
+            params={"account": account, "prune": prune},
+            target_label=f"阿里云SLB 实例列表 {account}",
+        )
+        if failed is None:
+            raise
+        return failed
 
     _trigger_soft_asset_sync()
-    collect_aliyun_slb_listeners.delay(account, prune)  # type: ignore[attr-defined]
+    _delay(collect_aliyun_slb_listeners, account, prune)
     for load_balancer_id in result["load_balancer_ids"]:
-        collect_aliyun_slb_server_groups.delay(account, load_balancer_id)  # type: ignore[attr-defined]
-        collect_aliyun_slb_instance_backends.delay(account, load_balancer_id)  # type: ignore[attr-defined]
-        collect_aliyun_slb_instance_health_rules.delay(account, load_balancer_id)  # type: ignore[attr-defined]
+        _delay(collect_aliyun_slb_server_groups, account, load_balancer_id)
+        _delay(collect_aliyun_slb_instance_backends, account, load_balancer_id)
+        _delay(collect_aliyun_slb_instance_health_rules, account, load_balancer_id)
     logger.info("阿里云 SLB 实例列表完成: account=%s 实例=%s", account, result["instances"])
     return {"account": account, **result}
 
@@ -91,9 +124,17 @@ def collect_aliyun_slb_listeners(account: str, prune=False):
     try:
         result = sync_listeners(account)
     except Exception as exc:
-        logger.exception("阿里云 SLB 监听清单采集失败: account=%s", account)
-        _record_aliyun_failure(settings.ALIYUN_SLB_LISTENERS_TASK_TYPE, exc, {"account": account, "prune": prune}, f"阿里云SLB 监听清单 {account}")
-        raise
+        failed = _handle_failure(
+            exc,
+            "阿里云 SLB 监听清单采集失败: account=%s",
+            account,
+            task_type=settings.ALIYUN_SLB_LISTENERS_TASK_TYPE,
+            params={"account": account, "prune": prune},
+            target_label=f"阿里云SLB 监听清单 {account}",
+        )
+        if failed is None:
+            raise
+        return failed
 
     if result["skipped"]:
         logger.warning("阿里云 SLB 监听清单有 %s 条因实例行未落库被跳过（下轮同步补齐）: account=%s", result["skipped"], account)
@@ -102,7 +143,7 @@ def collect_aliyun_slb_listeners(account: str, prune=False):
     _trigger_soft_asset_sync()
     # 只给已落库实例的监听投详情任务（实例缺失的等下轮清单补齐后再采）
     for load_balancer_id, port, protocol in result["listener_jobs"]:
-        collect_aliyun_slb_listener_detail.delay(account, load_balancer_id, port, protocol)  # type: ignore[attr-defined]
+        _delay(collect_aliyun_slb_listener_detail, account, load_balancer_id, port, protocol)
     logger.info("阿里云 SLB 监听清单完成: account=%s stored=%s skipped=%s", account, result["stored"], result["skipped"])
     return {"account": account, "stored": result["stored"], "skipped": result["skipped"]}
 
@@ -117,14 +158,21 @@ def collect_aliyun_slb_server_groups(account: str, load_balancer_id: str):
     try:
         result = sync_server_groups(account, load_balancer_id)
     except Exception as exc:
-        logger.exception("阿里云 SLB 服务器组清单采集失败: account=%s 实例=%s", account, load_balancer_id)
-        _record_aliyun_failure(
-            settings.ALIYUN_SLB_SERVER_GROUPS_TASK_TYPE, exc, {"account": account, "load_balancer_id": load_balancer_id}, f"阿里云SLB 服务器组清单 {load_balancer_id}"
+        failed = _handle_failure(
+            exc,
+            "阿里云 SLB 服务器组清单采集失败: account=%s 实例=%s",
+            account,
+            load_balancer_id,
+            task_type=settings.ALIYUN_SLB_SERVER_GROUPS_TASK_TYPE,
+            params={"account": account, "load_balancer_id": load_balancer_id},
+            target_label=f"阿里云SLB 服务器组清单 {load_balancer_id}",
         )
-        raise
+        if failed is None:
+            raise
+        return failed
 
     for group_id, group_type in result["groups"]:
-        collect_aliyun_slb_group_detail.delay(account, load_balancer_id, group_id, group_type)  # type: ignore[attr-defined]
+        _delay(collect_aliyun_slb_group_detail, account, load_balancer_id, group_id, group_type)
     logger.info("阿里云 SLB 服务器组清单完成: %s 组=%s", load_balancer_id, result["server_groups"])
     return {"account": account, "load_balancer_id": load_balancer_id, "server_groups": result["server_groups"]}
 
@@ -137,14 +185,18 @@ def collect_aliyun_slb_group_detail(account: str, load_balancer_id: str, server_
     try:
         result = sync_group_backends(account, group_type, server_group_id)
     except Exception as exc:
-        logger.exception("阿里云 SLB 组后端采集失败: 组=%s (%s)", server_group_id, group_type)
-        _record_aliyun_failure(
-            settings.ALIYUN_SLB_GROUP_DETAIL_TASK_TYPE,
+        failed = _handle_failure(
             exc,
-            {"account": account, "load_balancer_id": load_balancer_id, "server_group_id": server_group_id, "group_type": group_type},
-            f"阿里云SLB 组后端 {server_group_id}",
+            "阿里云 SLB 组后端采集失败: 组=%s (%s)",
+            server_group_id,
+            group_type,
+            task_type=settings.ALIYUN_SLB_GROUP_DETAIL_TASK_TYPE,
+            params={"account": account, "load_balancer_id": load_balancer_id, "server_group_id": server_group_id, "group_type": group_type},
+            target_label=f"阿里云SLB 组后端 {server_group_id}",
         )
-        raise
+        if failed is None:
+            raise
+        return failed
 
     logger.info("阿里云 SLB 组后端完成: %s 后端=%s", server_group_id, result["backends"])
     return {"account": account, "server_group_id": server_group_id, "backends": result["backends"]}
@@ -160,14 +212,18 @@ def collect_aliyun_slb_instance_backends(account: str, load_balancer_id: str):
     try:
         result = sync_instance_backends(account, load_balancer_id)
     except Exception as exc:
-        logger.exception("阿里云 SLB 实例默认后端采集失败: account=%s 实例=%s", account, load_balancer_id)
-        _record_aliyun_failure(
-            settings.ALIYUN_SLB_INSTANCE_BACKENDS_TASK_TYPE,
+        failed = _handle_failure(
             exc,
-            {"account": account, "load_balancer_id": load_balancer_id},
-            f"阿里云SLB 实例默认后端 {load_balancer_id}",
+            "阿里云 SLB 实例默认后端采集失败: account=%s 实例=%s",
+            account,
+            load_balancer_id,
+            task_type=settings.ALIYUN_SLB_INSTANCE_BACKENDS_TASK_TYPE,
+            params={"account": account, "load_balancer_id": load_balancer_id},
+            target_label=f"阿里云SLB 实例默认后端 {load_balancer_id}",
         )
-        raise
+        if failed is None:
+            raise
+        return failed
 
     logger.info("阿里云 SLB 实例默认后端完成: %s 后端=%s", load_balancer_id, result["default_backends"])
     return {"account": account, "load_balancer_id": load_balancer_id, "default_backends": result["default_backends"]}
@@ -186,14 +242,18 @@ def collect_aliyun_slb_instance_health_rules(account: str, load_balancer_id: str
     try:
         result = sync_instance_health_rules(account, load_balancer_id)
     except Exception as exc:
-        logger.exception("阿里云 SLB 实例健康与规则采集失败: account=%s 实例=%s", account, load_balancer_id)
-        _record_aliyun_failure(
-            settings.ALIYUN_SLB_INSTANCE_HEALTH_RULES_TASK_TYPE,
+        failed = _handle_failure(
             exc,
-            {"account": account, "load_balancer_id": load_balancer_id},
-            f"阿里云SLB 健康与规则 {load_balancer_id}",
+            "阿里云 SLB 实例健康与规则采集失败: account=%s 实例=%s",
+            account,
+            load_balancer_id,
+            task_type=settings.ALIYUN_SLB_INSTANCE_HEALTH_RULES_TASK_TYPE,
+            params={"account": account, "load_balancer_id": load_balancer_id},
+            target_label=f"阿里云SLB 健康与规则 {load_balancer_id}",
         )
-        raise
+        if failed is None:
+            raise
+        return failed
 
     logger.info("阿里云 SLB 实例健康与规则完成: %s 健康匹配=%s 规则=%s", load_balancer_id, result["health_matched"], result["rules"])
     return {"account": account, "load_balancer_id": load_balancer_id, **result}
@@ -210,14 +270,19 @@ def collect_aliyun_slb_listener_detail(account: str, load_balancer_id: str, port
     try:
         result = sync_listener_detail(account, load_balancer_id, port, protocol)
     except Exception as exc:
-        logger.exception("阿里云 SLB 监听详情采集失败: %s %s:%s", load_balancer_id, protocol, port)
-        _record_aliyun_failure(
-            settings.ALIYUN_SLB_LISTENER_DETAIL_TASK_TYPE,
+        failed = _handle_failure(
             exc,
-            {"account": account, "load_balancer_id": load_balancer_id, "port": port, "protocol": protocol},
-            f"阿里云SLB 监听详情 {load_balancer_id} {protocol}:{port}",
+            "阿里云 SLB 监听详情采集失败: %s %s:%s",
+            load_balancer_id,
+            protocol,
+            port,
+            task_type=settings.ALIYUN_SLB_LISTENER_DETAIL_TASK_TYPE,
+            params={"account": account, "load_balancer_id": load_balancer_id, "port": port, "protocol": protocol},
+            target_label=f"阿里云SLB 监听详情 {load_balancer_id} {protocol}:{port}",
         )
-        raise
+        if failed is None:
+            raise
+        return failed
 
     return {"account": account, "load_balancer_id": load_balancer_id, "listener": f"{protocol}:{port}", **result}
 
@@ -243,9 +308,18 @@ def _profiles_task(kind: str, account: str, prune=False) -> dict:
     try:
         result = sync_profiles(kind, account, prune=prune)
     except Exception as exc:
-        logger.exception("阿里云 SLB %s 采集失败: account=%s", label, account)
-        _record_aliyun_failure(task_type, exc, {"account": account, "prune": prune}, f"阿里云SLB {label} {account}")
-        raise
+        failed = _handle_failure(
+            exc,
+            "阿里云 SLB %s 采集失败: account=%s",
+            label,
+            account,
+            task_type=task_type,
+            params={"account": account, "prune": prune},
+            target_label=f"阿里云SLB {label} {account}",
+        )
+        if failed is None:
+            raise
+        return failed
 
     logger.info("阿里云 SLB %s 完成: account=%s 对象=%s", label, account, result[kind])
     return {"account": account, **result}

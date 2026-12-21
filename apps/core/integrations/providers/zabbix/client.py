@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from zabbix_utils.aioapi import AsyncZabbixAPI
 
 from core.integrations.config import aload_zabbix_config
+from core.integrations.errors import IntegrationConnectionError
 
 from .schemas import ZAPIGroup, ZAPIHistory, ZAPIHost, ZAPIItem, ZAPIProblem, ZAPITrigger
 
@@ -105,13 +106,18 @@ async def get_zapi() -> TypedZabbixAPI:
         # session 自己创建、自己关：不依赖库的 __internal_client（它只认 user/password
         # 登录后的 logout 才会关；token 登录或从未登录时没有公开的关闭出口）
         session = ClientSession(timeout=ClientTimeout(total=cfg["timeout"]))
-        _zapi = TypedZabbixAPI(url=cfg["base_url"], client_session=session)
+        try:
+            zapi = TypedZabbixAPI(url=cfg["base_url"], client_session=session)
 
-        if cfg["token"]:
-            await _zapi.login(token=cfg["token"])
-        else:
-            await _zapi.login(user=cfg["user"], password=cfg["password"])
+            if cfg["token"]:
+                await zapi.login(token=cfg["token"])
+            else:
+                await zapi.login(user=cfg["user"], password=cfg["password"])
+        except Exception as exc:
+            await _close_session(session)
+            raise IntegrationConnectionError(f"Zabbix 连接失败：{type(exc).__name__}: {exc}") from None
 
+        _zapi = zapi
         _zapi_loop = loop
         return _zapi
 
@@ -126,6 +132,15 @@ async def close_zapi() -> None:
         await _dispose(_zapi)
         _zapi = None
         _zapi_loop = None
+
+
+async def _close_session(session: ClientSession) -> None:
+    """尽力关闭 session；失败不阻断错误上抛。"""
+    try:
+        if not session.closed:
+            await session.close()
+    except Exception:  # noqa: BLE001 —— 绑定的事件循环可能已关闭，交给 GC
+        pass
 
 
 async def _dispose(zapi: TypedZabbixAPI) -> None:

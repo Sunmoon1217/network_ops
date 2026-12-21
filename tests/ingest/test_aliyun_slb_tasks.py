@@ -3,11 +3,13 @@
 采集函数用假实现替换（不触网），落库走真实 apply（configs 侧另有契约测试）。
 """
 
+import logging
 from unittest.mock import patch
 
 import pytest
 
 from configs.models import AliyunLbBackendServer, AliyunLbDefaultBackend, AliyunLbListener, AliyunLbRule, AliyunLbServerGroup, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
+from core.integrations.errors import IntegrationConnectionError
 from core.models import Task
 from ingest import tasks as ingest_tasks
 from ingest.services import slb_sync
@@ -86,11 +88,16 @@ def test_entry_account_filter_targets_single_account(monkeypatch):
     instances_delay.assert_called_once_with("prod/子公司", False)
 
 
-def test_entry_without_accounts_records_failure():
-    with pytest.raises(RuntimeError, match="没有可用账号"):
-        ingest_tasks.sync_aliyun_slb(None, False)
+def test_entry_without_accounts_records_failure(caplog):
+    """没有可用账号：外部连接缺失只记一行 ERROR、落失败 Task，不向 Celery 上抛 traceback。"""
+    with caplog.at_level(logging.ERROR, logger="ingest.tasks.aliyun_slb"):
+        result = ingest_tasks.sync_aliyun_slb(None, False)
 
+    assert result["status"] == "failed"
+    assert "没有可用账号" in result["error"]
     assert Task.objects.filter(task_type="aliyun_slb_sync", status="failed").exists()
+    errors = [row for row in caplog.records if "阿里云 SLB 拆发失败" in row.getMessage()]
+    assert len(errors) == 1 and errors[0].exc_info is None
 
 
 # 账号级清单任务
@@ -146,6 +153,23 @@ def test_instances_task_failure_records_failed_task(monkeypatch):
         ingest_tasks.collect_aliyun_slb_instances("prod/主账号", False)
 
     assert Task.objects.filter(task_type="aliyun_slb_instances", status="failed").exists()
+
+
+def test_instances_task_integration_failure_logs_without_traceback(monkeypatch, caplog):
+    """外部连接失败只记一行 ERROR 并落失败 Task，不向 Celery 上抛 traceback。"""
+    _cloud_with_accounts()
+
+    def boom(account):
+        raise IntegrationConnectionError("云不可达")
+
+    monkeypatch.setattr("ingest.collectors.aliyun.slb.collect_instances", boom)
+    with caplog.at_level(logging.ERROR, logger="ingest.tasks.aliyun_slb"):
+        result = ingest_tasks.collect_aliyun_slb_instances("prod/主账号", False)
+
+    assert result["status"] == "failed" and "云不可达" in result["error"]
+    assert Task.objects.filter(task_type="aliyun_slb_instances", status="failed").exists()
+    errors = [row for row in caplog.records if "实例列表采集失败" in row.getMessage()]
+    assert len(errors) == 1 and errors[0].exc_info is None
 
 
 def test_listeners_task_stores_rows_and_dispatches_listener_detail(monkeypatch):

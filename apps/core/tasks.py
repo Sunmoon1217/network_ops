@@ -15,6 +15,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from core import tasktypes
+from core.integrations.errors import is_integration_error
 from core.models import Stage, Task
 from netops.celery import app as celery_app
 
@@ -262,4 +263,7 @@ def probe_integration_health() -> int:
             )
         except Exception:
             logger.exception("集成探活失败任务记录失败")
+        if is_integration_error(exc):
+            logger.error("集成探活失败: %s", exc)
+            return 0
         raise

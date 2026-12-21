@@ -58,8 +58,8 @@ async def release_all() -> None:
     for (system, instance), provider in list(_providers.items()):
         try:
             await provider.release()
-        except Exception:
-            logger.exception("释放集成实例失败 %s/%s", system, instance)
+        except Exception as exc:
+            logger.warning("释放集成实例失败 %s/%s: %s", system, instance, exc)
 
 
 def describe_all() -> list[dict[str, Any]]:

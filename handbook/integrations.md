@@ -150,6 +150,9 @@ def ready(self):
 - **采集 / 巡检门禁**：`core.integrations.health.ensure_healthy(system)` 在任务开始时读最近一次
   探活结果，`down` 直接抛 `IntegrationUnavailableError`，让任务快速失败——不再等采集器逐个
   连接超时，也不把「整批连不上」当成「这轮没数据」。`unknown`（还没探过）与 `ok` 放行。
+- **外部连接异常口径**：`is_integration_error()` 为真的异常（`IntegrationError` 子类 /
+  `ImproperlyConfigured` / `LookupError` / `OSError`）在任务壳层只记一行 `ERROR`（不带
+  traceback）并落失败记录，不再上抛给 Celery；其它未预期异常仍 `logger.exception` + 上抛。
 
 ## 还没做的（设计稿 Step 5 / 多实例）
 

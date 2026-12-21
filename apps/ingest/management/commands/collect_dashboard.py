@@ -12,6 +12,8 @@ beat 首次加入 interval 条目要等满一个周期才发，``docker/entrypoi
 两种模式都需要 broker（Redis）可达。
 """
 
+from typing import Any, cast
+
 from django.core.management.base import BaseCommand, CommandError
 
 from core.taskcatalog import entry_disabled
@@ -57,7 +59,7 @@ class Command(BaseCommand):
                     if run["status"] != "success":
                         raise CommandError(f"{source} 采集失败: {run['error']}")
                 else:
-                    async_result = collect_dashboard.delay(source)  # type: ignore[attr-defined]
+                    async_result = cast(Any, collect_dashboard).delay(source)
                     self.stdout.write(f"{source}: 已投递 {async_result.id}")
             except CommandError:
                 raise

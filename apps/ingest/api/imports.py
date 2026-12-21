@@ -4,7 +4,7 @@
 """
 
 import logging
-from typing import cast
+from typing import Any, Callable, cast
 
 from django.http import HttpResponse
 from openpyxl.worksheet.worksheet import Worksheet
@@ -38,7 +38,7 @@ def import_excel(request):
         if sheet_name in wb.sheetnames:
             ws = wb[sheet_name]
             try:
-                results[sheet_name] = spec["importer"](ws)
+                results[sheet_name] = cast(Callable[[Any], dict], spec["importer"])(ws)
             except Exception as e:
                 logger.error("导入 %s 失败: %s", sheet_name, e)
                 results[sheet_name] = {"created": 0, "updated": 0, "errors": [str(e)]}

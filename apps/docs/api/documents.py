@@ -6,6 +6,7 @@
 """
 
 import logging
+from typing import Any, cast
 from urllib.parse import quote
 
 from django.db import IntegrityError, transaction
@@ -87,7 +88,7 @@ def _enqueue_conversion(doc: Document, user_id: int, note: str) -> None:
 
     def _submit() -> None:
         try:
-            docs_tasks.convert_document.delay(doc.pk, user_id, note)  # pyrefly: ignore
+            cast(Any, docs_tasks.convert_document).delay(doc.pk, user_id, note)
         except Exception as e:
             logger.exception("投递文档转换任务失败: document=%s", doc.pk)
             Document.objects.filter(pk=doc.pk, status=Document.STATUS_CONVERTING).update(status=Document.STATUS_CONVERT_FAILED, error=f"任务投递失败：{e}"[:2000])
@@ -100,7 +101,7 @@ def _enqueue_push(doc: Document, user_id: int, is_update: bool, prev_status: str
 
     def _submit() -> None:
         try:
-            docs_tasks.push_document.delay(doc.pk, user_id, is_update)  # pyrefly: ignore
+            cast(Any, docs_tasks.push_document).delay(doc.pk, user_id, is_update)
         except Exception as e:
             logger.exception("投递文档推送任务失败: document=%s", doc.pk)
             Document.objects.filter(pk=doc.pk, status=Document.STATUS_PUSHING).update(status=prev_status, pending_sync=prev_pending, error=f"任务投递失败：{e}"[:2000])

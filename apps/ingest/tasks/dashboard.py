@@ -11,6 +11,7 @@ from functools import lru_cache
 from celery import shared_task
 from django.conf import settings
 
+from core.integrations.errors import is_integration_error
 from core.integrations.health import ensure_healthy
 from core.tasks import record_failed_task
 
@@ -42,8 +43,9 @@ def collect_dashboard(source):
     """采集一个数据源 → 按任务名投递写库任务 ``ingest.write_dashboard``；采集侧不写业务库。
 
     采集与写库只靠 ``settings.DASHBOARD_WRITE_TASK`` 字符串衔接，async 采集与同步投递
-    分开，ORM 不会进 event loop。采集失败仍投递一条 failed 记录让大屏可见数据新鲜度，
-    随后向上抛让 Celery 记 FAILURE；异常时只额外落一条失败 Task
+    分开，ORM 不会进 event loop。采集失败仍投递一条 failed 记录让大屏可见数据新鲜度；
+    外部连接缺失 / 连接失败只记一行 ERROR 并落失败记录，不向 Celery 上抛（避免 traceback 刷屏）；
+    其它异常照常上抛让 Celery 记 FAILURE。失败时额外落一条失败 Task
     （``core.tasks.record_failed_task``），成功心跳不入表。
     """
     from celery import current_app
@@ -57,7 +59,10 @@ def collect_dashboard(source):
         ensure_healthy("autotask" if source == "autotask" else "zabbix")
         payload = asyncio.run(collect(source))
     except Exception as exc:
-        logger.exception("Dashboard 采集任务异常: source=%s", source)
+        if is_integration_error(exc):
+            logger.error("Dashboard 采集任务异常: source=%s: %s", source, exc)
+        else:
+            logger.exception("Dashboard 采集任务异常: source=%s", source)
         failed = exc
         payload = build_failed_payload(source, exc)
 
@@ -87,7 +92,7 @@ def collect_dashboard(source):
         except Exception:
             logger.exception("大屏采集失败任务记录失败: source=%s", source)
 
-    if failed is not None:
+    if failed is not None and not is_integration_error(failed):
         raise failed
     if send_error is not None:
         raise send_error

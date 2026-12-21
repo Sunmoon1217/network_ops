@@ -66,10 +66,11 @@ def collect_route_tables(account: str | None = None) -> list[dict]:
     ``account`` 未给时取配置里第一个凭据齐全的账号。
     """
     from core.integrations.config import load_aliyun_config
+    from core.integrations.errors import IntegrationConnectionError
 
     cfg = load_aliyun_config()
     if not cfg["enabled"]:
-        raise RuntimeError("阿里云未配置：请在后台「外部连接配置」中填写 region 与至少一套 AK/SK")
+        raise IntegrationConnectionError("阿里云未配置：请在后台「外部连接配置」中填写 region 与至少一套 AK/SK")
     account = account or next((name for name, cred in cfg["accounts"].items() if cred["access_key_id"] and cred["access_key_secret"]), "")
 
     tables = []

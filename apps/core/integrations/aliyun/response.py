@@ -7,6 +7,8 @@
 
 from typing import Any
 
+from core.integrations.errors import IntegrationConnectionError
+
 
 def unwrap_asapi_payload(payload: Any, action: str = "") -> dict[str, Any]:
     """剥掉 ASAPI 信封，返回业务 dict。
@@ -23,13 +25,13 @@ def unwrap_asapi_payload(payload: Any, action: str = "") -> dict[str, Any]:
             信封字段缺失时放行——不同网关版本信封不一致，不能因为少个字段就拒掉正常应答。
     """
     if payload is None:
-        raise RuntimeError(f"阿里云 ASAPI 调用失败：{action or '未知动作'}，返回空响应")
+        raise IntegrationConnectionError(f"阿里云 ASAPI 调用失败：{action or '未知动作'}，返回空响应")
     if not isinstance(payload, dict):
-        raise RuntimeError(f"阿里云 ASAPI 调用失败：{action or '未知动作'}，应答不是字典（{type(payload).__name__}）")
+        raise IntegrationConnectionError(f"阿里云 ASAPI 调用失败：{action or '未知动作'}，应答不是字典（{type(payload).__name__}）")
 
     success = payload.get("asapiSuccess")
     if success is not None and not success:
         detail = payload.get("message") or payload.get("Message") or payload.get("asapiErrorMessage") or payload
         code = payload.get("code") or payload.get("Code") or ""
-        raise RuntimeError(f"阿里云 ASAPI 调用失败：{action or '未知动作'}，code={code}，message={detail}")
+        raise IntegrationConnectionError(f"阿里云 ASAPI 调用失败：{action or '未知动作'}，code={code}，message={detail}")
     return payload
