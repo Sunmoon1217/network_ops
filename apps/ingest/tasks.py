@@ -1,4 +1,8 @@
-"""Celery 异步任务 - 采集→解析→存储阶段式工作流"""
+"""Celery 异步任务：任务壳层——投递拓扑、阶段状态回写与失败口径。
+
+业务实现不写在这里：配置流水线在 ``ingest/pipeline.py``，采集落库步骤 / 大屏写库 /
+巡检写库与滚存在 ``ingest/services/``，采集器在 ``ingest/collectors/``。任务体只做
+「取上下文 → 调业务函数 → 回写阶段状态 / 补失败记录」。"""
 
 import logging
 from functools import lru_cache
@@ -36,10 +40,11 @@ def _task_device(task):
 
 @shared_task(bind=True, name="ingest.run_collection_stage")
 def run_collection_stage(self, stage_id):
-    """采集阶段 - 通过连接设备获取配置"""
+    """采集阶段 - 通过连接设备获取配置（业务在 ``pipeline.collect_device_config``）"""
     logger.info("Starting collection stage %s", stage_id)
     try:
         from core.models import Stage
+        from ingest.pipeline import collect_device_config
 
         stage = Stage.objects.get(id=stage_id)
         _update_stage_status(stage_id, "running")
@@ -47,19 +52,7 @@ def run_collection_stage(self, stage_id):
         if not device:
             raise ValueError("任务无关联设备")
 
-        # 堆叠备机不持有接入信息：先解析配置属主，再取属主的 SSH 接入
-        from assets.services.access import get_enabled_access, to_connector_kwargs
-        from configs.config_owner import resolve_config_owner
-
-        access = get_enabled_access(resolve_config_owner(device), "ssh")
-        if access is None:
-            raise ValueError(f"设备 {device.hostname} 无可用接入信息")
-
-        # TODO: 调用实际采集器（napalm/netmiko），目前是占位结果
-        connector = to_connector_kwargs(access)
-        logger.info("采集 %s → %s:%s", device.hostname, connector["host"], connector["port"])
-        config_text = f"# placeholder config for {device.hostname}"
-
+        config_text = collect_device_config(device)
         _update_stage_status(stage_id, "success", output_data={"config": config_text})
     except Exception as e:
         logger.exception("Collection stage %s failed", stage_id)
@@ -71,10 +64,11 @@ def run_collection_stage(self, stage_id):
 
 @shared_task(bind=True, name="ingest.run_parsing_stage")
 def run_parsing_stage(self, stage_id):
-    """解析阶段 - 解析配置文本为结构化数据"""
+    """解析阶段 - 解析配置文本为结构化数据（业务在 ``pipeline.parse_collected_config``）"""
     logger.info("Starting parsing stage %s", stage_id)
     try:
         from core.models import Stage
+        from ingest.pipeline import parse_collected_config
 
         stage = Stage.objects.get(id=stage_id)
         _update_stage_status(stage_id, "running")
@@ -88,17 +82,11 @@ def run_parsing_stage(self, stage_id):
             raise ValueError("无成功的采集阶段")
 
         raw_config = collection_stage.output_data.get("config", "")
-
-        from configs.parsers.factory import ParserFactory
-
-        try:
-            parser = ParserFactory.get_parser(device)
-        except ValueError:
-            logger.warning("设备 %s 无匹配解析器，跳过解析", device.hostname)
+        parsed_data = parse_collected_config(device, raw_config)
+        if parsed_data is None:
+            # 无匹配解析器：按成功收尾，原文原样传给存储阶段（空解析）
             _update_stage_status(stage_id, "success", output_data={"raw": raw_config})
             return
-
-        parsed_data = parser.parse(raw_config)
         _update_stage_status(stage_id, "success", output_data=parsed_data)
     except Exception as e:
         logger.exception("Parsing stage %s failed", stage_id)
@@ -109,10 +97,11 @@ def run_parsing_stage(self, stage_id):
 
 @shared_task(bind=True, name="ingest.run_storage_stage")
 def run_storage_stage(self, stage_id):
-    """存储阶段 - 将解析结果保存到数据库"""
+    """存储阶段 - 将解析结果保存到数据库（业务在 ``pipeline.persist_parsed_config``）"""
     logger.info("Starting storage stage %s", stage_id)
     try:
         from core.models import Stage
+        from ingest.pipeline import persist_parsed_config
 
         stage = Stage.objects.get(id=stage_id)
         _update_stage_status(stage_id, "running")
@@ -125,17 +114,7 @@ def run_storage_stage(self, stage_id):
         if not parsing_stage or not parsing_stage.output_data:
             raise ValueError("无成功的解析阶段")
 
-        parsed_data = parsing_stage.output_data
-
-        # 分组规则（一个 Saver 可注册多个 key、payload 只含自己有值的键）见 build_saver_payloads
-        from configs.savers.registry import build_saver_payloads
-
-        total_created, total_updated = 0, 0
-        for saver, payload in build_saver_payloads(device.device_type, parsed_data):
-            created, updated = saver.save(device, payload)
-            total_created += created
-            total_updated += updated
-
+        total_created, total_updated = persist_parsed_config(device, parsing_stage.output_data)
         _update_stage_status(stage_id, "success", output_data={"created": total_created, "updated": total_updated})
 
         # 配置行已更新 → 请求刷新软资产（刷新入口合并到事务提交后执行）
@@ -275,9 +254,8 @@ def collect_dashboard(source):
 
     from celery import current_app
     from django.conf import settings
-    from django.utils import timezone
 
-    from ingest.collectors.dashboard import DashboardPayload, collect
+    from ingest.collectors.dashboard import DashboardPayload, build_failed_payload, collect
 
     failed: Exception | None = None
     payload: DashboardPayload
@@ -290,14 +268,7 @@ def collect_dashboard(source):
     except Exception as exc:
         logger.exception("Dashboard 采集任务异常: source=%s", source)
         failed = exc
-        now = timezone.now().isoformat()
-        payload = {
-            "source": source,
-            "batch_at": now,
-            "metrics": [],
-            "cases": [],
-            "run": {"status": "failed", "item_count": 0, "started_at": now, "finished_at": now, "error": str(exc)},
-        }
+        payload = build_failed_payload(source, exc)
 
     send_error: Exception | None = None
     try:
@@ -399,9 +370,9 @@ def run_inspection_collect_stage(self, stage_id):
     任务最终由写库阶段判失败（巡检页仍能看到当天的新鲜度）。
     """
     import asyncio
-    from datetime import timedelta
 
     from core.models import Stage
+    from ingest.collectors.inspection import InspectionPayload, build_failed_payload, collect
 
     stage = Stage.objects.select_related("task").filter(pk=stage_id).first()
     if stage is None:
@@ -410,8 +381,6 @@ def run_inspection_collect_stage(self, stage_id):
 
     _update_stage_status(stage_id, "running")
     params = stage.task.params or {}
-
-    from ingest.collectors.inspection import InspectionPayload, collect
 
     # 两个分支都要对齐 TypedDict：字面量分支若被 join 成宽 dict，run/devices 索引会报错
     payload: InspectionPayload
@@ -432,23 +401,7 @@ def run_inspection_collect_stage(self, stage_id):
     except Exception as exc:
         # 采集失败也产出一条 failed payload：写库阶段会落失败批次，保证巡检页可见新鲜度
         logger.exception("巡检采集任务异常: %s ~ %s", params.get("date_start"), params.get("date_end"))
-        now = timezone.now()
-        fallback_day = (timezone.localdate() - timedelta(days=1)).isoformat()
-        payload = {
-            "date_start": params.get("date_start") or fallback_day,
-            "date_end": params.get("date_end") or fallback_day,
-            "targets": [],
-            "samples": [],
-            "stats": [],
-            "run": {
-                "status": "failed",
-                "target_count": 0,
-                "sample_count": 0,
-                "started_at": now.isoformat(),
-                "finished_at": now.isoformat(),
-                "error": str(exc),
-            },
-        }
+        payload = build_failed_payload(params, exc)
 
     # 两阶段架构：采集阶段只落产物，任务成败由写库阶段判定（含 payload 内部失败）
     _update_stage_status(stage_id, "success", output_data=payload)
@@ -504,12 +457,12 @@ def _record_dashboard_write_failure(source: str, error: str, batch_at: str = "")
 
 @shared_task(name=settings.DASHBOARD_WRITE_TASK)
 def write_dashboard(delivery):
-    """消费采集 payload → upsert 大屏表；整批一个事务，重复投递由唯一键保证幂等。"""
-    from django.db import transaction
-    from django.utils import timezone
-    from django.utils.dateparse import parse_datetime
+    """消费采集 payload → upsert 大屏表；写库实现在 ``ingest.services.dashboard_writer``。
 
-    from ingest.models import CollectionRun, DashboardMetric, ItsmCase
+    任务壳只做 payload 中转解析（A/C 方案）与失败口径（``record_failed_task``）；
+    整批一个事务、重复投递由唯一键保证幂等，写库中途失败补 failed 批次的逻辑在业务层。
+    """
+    from ingest.services.dashboard_writer import apply_dashboard_payload
 
     try:
         payload = _resolve_payload(delivery)
@@ -518,75 +471,12 @@ def write_dashboard(delivery):
         _record_dashboard_write_failure("", f"payload 解析失败: {e}")
         raise
     try:
-        with transaction.atomic():
-            for row in payload["metrics"]:
-                DashboardMetric.objects.update_or_create(
-                    panel=row["panel"],
-                    group=row["group"],
-                    name=row["name"],
-                    defaults={
-                        "value": row.get("value"),
-                        "list_value": row.get("list_value") or [],
-                        "sampled_at": parse_datetime(row["sampled_at"]) if row.get("sampled_at") else None,
-                    },
-                )
-
-            cases = payload["cases"]
-            if cases:
-                case_nos = [row["case_no"] for row in cases]
-                for row in cases:
-                    ItsmCase.objects.update_or_create(
-                        case_no=row["case_no"],
-                        defaults={
-                            "title": row["title"],
-                            "applicant": row.get("applicant") or "",
-                            "raw": row.get("raw") or {},
-                            "is_active": True,
-                        },
-                    )
-                    # 读模型物化成「一条工单一行」，前端 AutomationTicketWidget 直接按 name 取工单号
-                    DashboardMetric.objects.update_or_create(
-                        panel="itsmtask",
-                        group="case",
-                        name=row["case_no"],
-                        defaults={"value": None, "list_value": [row.get("raw") or {}], "sampled_at": parse_datetime(payload["batch_at"])},
-                    )
-                # 全量快照：消失的工单保留历史但不再出现在大屏
-                ItsmCase.objects.exclude(case_no__in=case_nos).update(is_active=False)
-                DashboardMetric.objects.filter(panel="itsmtask", group="case").exclude(name__in=case_nos).delete()
-
-            run = payload["run"]
-            CollectionRun.objects.create(
-                source=payload["source"],
-                status=run["status"],
-                item_count=run["item_count"],
-                error=run.get("error") or "",
-                started_at=parse_datetime(run["started_at"]),
-                finished_at=parse_datetime(run["finished_at"]),
-            )
+        apply_dashboard_payload(payload)
     except Exception as e:
-        # 写库失败不能只在 celery 里红一下：CollectionRun 是大屏数据新鲜度的来源，
-        # 补一条 failed 记录（主事务已回滚，这里另起事务），随后照常上抛让 Celery 记 FAILURE。
-        logger.exception("Dashboard 写库失败: source=%s", payload.get("source"))
-        failed_run = payload.get("run") or {}
-        source = payload.get("source")
-        if source:
-            try:
-                CollectionRun.objects.create(
-                    source=source,
-                    status="failed",
-                    item_count=0,
-                    error=str(e)[:2000],
-                    started_at=parse_datetime(failed_run.get("started_at") or "") or timezone.now(),
-                    finished_at=timezone.now(),
-                )
-            except Exception:
-                logger.exception("Dashboard 失败记录写入失败")
-        _record_dashboard_write_failure(source or "", str(e), failed_run.get("started_at") or "")
+        _record_dashboard_write_failure(payload.get("source") or "", str(e), payload.get("run", {}).get("started_at") or "")
         raise
 
-    logger.info("Dashboard 写库完成: source=%s, status=%s, items=%s", payload["source"], run["status"], run["item_count"])
-    return run["item_count"]
+    return payload["run"]["item_count"]
 
 
 # 巡检：调度（读目标投采集）/ 写库（唯一入口）/ 滚存清理。口径见 handbook/ingest.md「巡检」
@@ -598,7 +488,6 @@ def inspection_tick():
 
     ``last_dispatch_date`` 记录最近投递日，避免同一分钟重复 tick 或手工重试造成重复采集。
     """
-    from django.utils import timezone
 
     from ingest.models import InspectionConfig
 
@@ -651,131 +540,17 @@ def dispatch_inspection(date_start=None, date_end=None):
     return {"date_start": date_start, "date_end": date_end, "targets": len(targets)}
 
 
-def write_inspection_payload(payload):
-    """巡检唯一写库实现：回写目标缓存 → 明细/统计 upsert → 批次，并把当天统计物化成大屏巡检面板。
-
-    明细按覆盖日期先删后插（唯一键 ``target+itemid+clock``），同区间重采不产生重复；
-    物化只在当天有统计行时进行——一次采集失败不清空上次成功的结果。
-    任务入口是 ``run_inspection_write_stage``（两阶段巡检任务的写库阶段）。
-    """
-    from django.db import transaction
-    from django.utils import timezone
-    from django.utils.dateparse import parse_date, parse_datetime
-
-    from ingest.models import DashboardMetric, InspectionMetricDaily, InspectionRun, InspectionSample, InspectionTarget
-
-    resolutions = payload.get("targets") or []
-    samples = payload.get("samples") or []
-    stats = payload.get("stats") or []
-    run = payload.get("run") or {}
-    batch_date = parse_date(payload.get("date_end") or "") or timezone.localdate()
-
-    try:
-        with transaction.atomic():
-            # 解析结果回写目标缓存：下次采集直接按 ID 取数，不再重复搜索
-            for row in resolutions:
-                changes = {}
-                if row.get("hostid"):
-                    changes["hostid"] = row["hostid"]
-                if row.get("itemids"):
-                    changes["itemids"] = row["itemids"]
-                if changes:
-                    InspectionTarget.objects.filter(pk=row["id"]).update(**changes)
-
-            covered = sorted({day for row in samples if (day := parse_date(row["date"])) is not None})
-            if covered:
-                InspectionSample.objects.filter(target_id__in={row["target_id"] for row in samples}, date__in=covered).delete()
-                InspectionSample.objects.bulk_create(
-                    [
-                        InspectionSample(
-                            target_id=row["target_id"],
-                            date=parse_date(row["date"]),
-                            itemid=row["itemid"],
-                            clock=row["clock"],
-                            value=row["value"],
-                        )
-                        for row in samples
-                    ],
-                    batch_size=500,
-                    ignore_conflicts=True,
-                )
-
-            for row in stats:
-                InspectionMetricDaily.objects.update_or_create(
-                    target_id=row["target_id"],
-                    date=parse_date(row["date"]),
-                    defaults={
-                        "host": row.get("host") or "",
-                        "avg": row.get("avg"),
-                        "max": row.get("max"),
-                        "min": row.get("min"),
-                        "samples": row.get("count") or 0,
-                    },
-                )
-
-            InspectionRun.objects.update_or_create(
-                date=batch_date,
-                defaults={
-                    "status": run.get("status") or "success",
-                    "target_count": run.get("target_count") or len(resolutions),
-                    "sample_count": run.get("sample_count") or len(samples),
-                    "error": run.get("error") or "",
-                    "started_at": parse_datetime(run.get("started_at") or "") or timezone.now(),
-                    "finished_at": parse_datetime(run.get("finished_at") or "") or timezone.now(),
-                },
-            )
-
-            day_rows = [row for row in stats if row.get("date") == payload.get("date_end")]
-            if day_rows:
-                DashboardMetric.objects.update_or_create(
-                    panel="inspection",
-                    group="device",
-                    name="list",
-                    defaults={
-                        "value": None,
-                        "list_value": [
-                            {"name": row.get("host") or f"目标 {row['target_id']}", "avg": row.get("avg"), "max": row.get("max"), "count": row.get("count")} for row in day_rows
-                        ],
-                        "sampled_at": timezone.now(),
-                    },
-                )
-    except Exception as exc:
-        logger.exception("巡检写库失败: date_end=%s", payload.get("date_end"))
-        try:
-            InspectionRun.objects.update_or_create(
-                date=batch_date,
-                defaults={
-                    "status": "failed",
-                    "target_count": 0,
-                    "sample_count": 0,
-                    "error": str(exc)[:2000],
-                    "started_at": parse_datetime(run.get("started_at") or "") or timezone.now(),
-                    "finished_at": timezone.now(),
-                },
-            )
-        except Exception:
-            logger.exception("巡检失败批次写入失败")
-        raise
-
-    logger.info(
-        "巡检写库完成: date_end=%s, targets=%d, samples=%d, stats=%d",
-        payload.get("date_end"),
-        len(resolutions),
-        len(samples),
-        len(stats),
-    )
-    return {"targets": len(resolutions), "samples": len(samples), "stats": len(stats)}
-
-
 @shared_task(bind=True, name=settings.INSPECTION_WRITE_TASK)
 def run_inspection_write_stage(self, stage_id):
-    """巡检写库阶段：读采集阶段的 payload → 落日表 / 批次 / 大屏物化。
+    """巡检写库阶段：读采集阶段的 payload → 落日表 / 批次 / 大屏物化（业务在
+    ``ingest.services.inspection_writer.write_inspection_payload``）。
 
     采集失败的 payload（``run.status == "failed"``）也会先落一条 failed 批次，
     再把阶段 / 任务收尾为失败——巡检页因此仍能看到当天的新鲜度。
     """
     from core.models import Stage
     from core.tasks import update_stage_status
+    from ingest.services.inspection_writer import write_inspection_payload
 
     stage = Stage.objects.select_related("task").filter(pk=stage_id).first()
     if stage is None:
@@ -819,20 +594,17 @@ def prune_inspection():
 
 @shared_task(bind=True, name=settings.INSPECTION_PRUNE_STAGE_TASK)
 def run_inspection_prune_stage(self, stage_id):
-    """巡检滚存阶段：删除业务日期早于保留期的历史明细、日统计与批次；保留期为 0 时跳过。
+    """巡检滚存阶段：删除业务日期早于保留期的历史明细、日统计与批次（业务在
+    ``ingest.services.inspection_writer.prune_inspection_data``）；保留期为 0 时跳过。
 
     单阶段任务，成功/失败都直接反映到任务页；保留期读巡检配置（``InspectionConfig``
     页面可改，改完下一轮滚存即生效），``<= 0`` 走 ``skipped`` 收尾（任务成功但标注
     跳过），不产生误导性的「清理了 0 行」。
     """
-    from datetime import timedelta
-
-    from django.db import transaction
-    from django.utils import timezone
-
     from core.models import Stage
     from core.tasks import update_stage_status
-    from ingest.models import InspectionConfig, InspectionMetricDaily, InspectionRun, InspectionSample
+    from ingest.models import InspectionConfig
+    from ingest.services.inspection_writer import prune_inspection_data
 
     stage = Stage.objects.select_related("task").filter(pk=stage_id).first()
     if stage is None:
@@ -840,30 +612,22 @@ def run_inspection_prune_stage(self, stage_id):
         return {}
 
     update_stage_status(stage_id, "running")
-    days = InspectionConfig.load().retention_days
-    if days <= 0:
-        logger.info("巡检保留期为 0（永久保留），跳过清理")
-        update_stage_status(stage_id, "success", output_data={"skipped": "保留期为 0（永久保留）"})
-        return {"skipped": True}
-
-    cutoff = timezone.localdate() - timedelta(days=days)
     try:
-        with transaction.atomic():
-            sample_deleted = InspectionSample.objects.filter(date__lt=cutoff).delete()[0]
-            metric_deleted = InspectionMetricDaily.objects.filter(date__lt=cutoff).delete()[0]
-            run_deleted = InspectionRun.objects.filter(date__lt=cutoff).delete()[0]
+        summary = prune_inspection_data(InspectionConfig.load().retention_days)
     except Exception as exc:
         logger.exception("巡检滚存阶段失败: stage=%s", stage_id)
         update_stage_status(stage_id, "failed", error_message=str(exc))
         raise
 
-    summary = {"cutoff": cutoff.isoformat(), "samples": sample_deleted, "metrics": metric_deleted, "runs": run_deleted}
-    logger.info("巡检滚存完成: %s", summary)
+    if summary.get("skipped"):
+        update_stage_status(stage_id, "success", output_data={"skipped": "保留期为 0（永久保留）"})
+        return {"skipped": True}
+
     update_stage_status(stage_id, "success", output_data=summary)
     return summary
 
 
-# 阿里云 SLB 同步链：任务壳只做投递与失败口径，采集 → 落库的业务步骤在 ingest.slb_sync
+# 阿里云 SLB 同步链：任务壳只做投递与失败口径，采集 → 落库的业务步骤在 ingest/services/slb_sync.py
 # （与本进程全链 run_sync 共用）。按「要不要参数」拆任务：账号级无参数列表（实例 / 监听清单 /
 # 证书 / ACL）一次拉全存库；需要参数的再逐个采集——服务器组清单逐实例（LoadBalancerId）、
 # 组后端逐组（GroupId）、实例默认后端逐实例（LoadBalancerId）、监听协议参数逐监听（实例 + 端口）。
@@ -895,7 +659,7 @@ def sync_aliyun_slb(account=None, prune=False):
     详情在链内自行衔接。心跳口径：成功不建 core.Task，拆发失败（未配置 / broker 不可达）才补
     失败记录。
     """
-    from ingest.slb_sync import resolve_accounts
+    from ingest.services.slb_sync import resolve_accounts
 
     try:
         accounts = resolve_accounts(account)
@@ -917,7 +681,7 @@ def collect_aliyun_slb_instances(account: str, prune=False):
     """实例列表任务（账号级）：DescribeLoadBalancers 一次拉全落库（prune 限本账号）→
     投监听清单任务 + 逐实例投服务器组清单与默认后端任务。
     """
-    from ingest.slb_sync import sync_instances
+    from ingest.services.slb_sync import sync_instances
 
     try:
         result = sync_instances(account, prune=prune)
@@ -940,7 +704,7 @@ def collect_aliyun_slb_listeners(account: str, prune=False):
     """监听清单任务（账号级、无参数）：DescribeLoadBalancerListeners 一次拉全 →
     按 LoadBalancerId 归到实例名下落库 → 逐监听投协议参数任务。
     """
-    from ingest.slb_sync import sync_listeners
+    from ingest.services.slb_sync import sync_listeners
 
     try:
         result = sync_listeners(account)
@@ -966,7 +730,7 @@ def collect_aliyun_slb_server_groups(account: str, load_balancer_id: str):
     """服务器组清单任务（逐实例，需要 LoadBalancerId）：普通组 + 主备组两个列表接口 →
     组身份行落库 → 逐组投后端任务。
     """
-    from ingest.slb_sync import sync_server_groups
+    from ingest.services.slb_sync import sync_server_groups
 
     try:
         result = sync_server_groups(account, load_balancer_id)
@@ -986,7 +750,7 @@ def collect_aliyun_slb_server_groups(account: str, load_balancer_id: str):
 @shared_task(name=settings.ALIYUN_SLB_GROUP_DETAIL_TASK)
 def collect_aliyun_slb_group_detail(account: str, load_balancer_id: str, server_group_id: str, group_type: str):
     """组后端任务（逐服务器组，需要组 ID）：组属性接口 → 后端成员先删后建。"""
-    from ingest.slb_sync import sync_group_backends
+    from ingest.services.slb_sync import sync_group_backends
 
     try:
         result = sync_group_backends(account, group_type, server_group_id)
@@ -1009,7 +773,7 @@ def collect_aliyun_slb_instance_backends(account: str, load_balancer_id: str):
     """实例默认后端任务（逐实例，需要 LoadBalancerId）：DescribeLoadBalancerAttribute 的
     ``BackendServers``（没挂组的监听直接打这组成员）→ 先删后建。
     """
-    from ingest.slb_sync import sync_instance_backends
+    from ingest.services.slb_sync import sync_instance_backends
 
     try:
         result = sync_instance_backends(account, load_balancer_id)
@@ -1033,7 +797,7 @@ def collect_aliyun_slb_listener_detail(account: str, load_balancer_id: str, port
 
     监听行不存在（实例被并发重建 / 清单任务未跑）只记日志跳过；协议参数不影响软资产，不触发刷新。
     """
-    from ingest.slb_sync import sync_listener_detail
+    from ingest.services.slb_sync import sync_listener_detail
 
     try:
         result = sync_listener_detail(account, load_balancer_id, port, protocol)
@@ -1064,7 +828,7 @@ def collect_aliyun_slb_acls(account: str, prune=False):
 
 def _profiles_task(kind: str, account: str, prune=False) -> dict:
     """证书 / ACL 两类清单任务的共同壳：调业务步骤，失败按任务口径补失败记录。"""
-    from ingest.slb_sync import sync_profiles
+    from ingest.services.slb_sync import sync_profiles
 
     task_type, label = _PROFILE_TASK_SPECS[kind]
 

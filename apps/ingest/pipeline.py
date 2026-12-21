@@ -172,3 +172,65 @@ def _dispatch_savers(device, config_json: dict, result: PipelineResult) -> None:
             outcome.error = str(e)
             logger.error("设备 %s [%s] 保存失败: %s", device.hostname, outcome.label, e, exc_info=True)
         result.outcomes.append(outcome)
+
+
+# 工作流三阶段（collection / parsing / storage）的业务步骤：阶段任务壳（ingest.tasks）调用，
+# 与导入配置链的 parse_device_config / apply_device_config 同层。
+
+
+def collect_device_config(device) -> str:
+    """采集阶段：解析配置属主 → 取属主的 SSH 接入 → 连接取配置原文。
+
+    Args:
+        device: 目标设备（堆叠备机会解析到主设备）。
+
+    Returns:
+        配置原文文本。
+
+    Raises:
+        ValueError: 设备无可用 SSH 接入信息。
+    """
+    from assets.services.access import get_enabled_access, to_connector_kwargs
+    from configs.config_owner import resolve_config_owner
+
+    access = get_enabled_access(resolve_config_owner(device), "ssh")
+    if access is None:
+        raise ValueError(f"设备 {device.hostname} 无可用接入信息")
+
+    # TODO: 调用实际采集器（napalm/netmiko），目前是占位结果
+    connector = to_connector_kwargs(access)
+    logger.info("采集 %s → %s:%s", device.hostname, connector["host"], connector["port"])
+    return f"# placeholder config for {device.hostname}"
+
+
+def parse_collected_config(device, raw_config: str) -> dict | None:
+    """解析阶段：按设备匹配解析器解析配置原文。
+
+    Returns:
+        解析结果 dict；设备无匹配解析器时 ``None``（调用方按 skipped 收尾）。
+    """
+    from configs.parsers.factory import ParserFactory
+
+    try:
+        parser = ParserFactory.get_parser(device)
+    except ValueError:
+        logger.warning("设备 %s 无匹配解析器，跳过解析", device.hostname)
+        return None
+    return parser.parse(raw_config)
+
+
+def persist_parsed_config(device, parsed_data: dict) -> tuple[int, int]:
+    """存储阶段：按设备类型分发 Saver 写库（与导入配置链不同，单个 Saver 失败直接上抛，
+    让阶段整体判失败）。
+
+    Returns:
+        ``(created, updated)`` 合计行数。
+    """
+    from configs.savers.registry import build_saver_payloads
+
+    total_created, total_updated = 0, 0
+    for saver, payload in build_saver_payloads(device.device_type, parsed_data):
+        created, updated = saver.save(device, payload)
+        total_created += created
+        total_updated += updated
+    return total_created, total_updated

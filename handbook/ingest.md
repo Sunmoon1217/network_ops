@@ -443,7 +443,8 @@ ingest/tasks.py: collect_dashboard(source)
        ├── zabbix/   查询编排层（client 单例与 DTO 已迁 core/integrations/providers/zabbix/）
        └── autotask/ 工单 / SLB / 巡检 HTTP 客户端 + pydantic DTO
   → 返回纯 dict payload（metrics / samples / cases / run，采样时刻 3 分钟对齐）
-  → 按 settings.DASHBOARD_WRITE_TASK send_task → ingest.write_dashboard（唯一写库入口）
+  → 按 settings.DASHBOARD_WRITE_TASK send_task → ingest.write_dashboard（唯一写库入口，
+     业务实现在 ingest/services/dashboard_writer.py）
      成功心跳不建 Task；采集 / 投递 / 写库异常才由 core.tasks.record_failed_task 补失败记录
 
 链路带宽是独立链，不落库：
@@ -458,8 +459,9 @@ ingest 链路采集目标表（LinkTarget，单表） → collectors/link_config
 
 边界（都是刻意的）：
 
-- **只采集、不写业务库**：`collectors/` 只产纯 dict，写库全部走 `ingest.tasks.write_dashboard`
-  一个事务（采集 / 写库分任务、只靠任务名字符串衔接）；链路缓存的读取由读接口直查 Redis。
+- **只采集、不写业务库**：`collectors/` 只产纯 dict，写库全部走任务入口
+  `ingest.tasks.write_dashboard`（实现 `ingest/services/dashboard_writer.py`，一个事务；
+  采集 / 写库分任务、只靠任务名字符串衔接）；链路缓存的读取由读接口直查 Redis。
 - **失败隔离**：单组设备 / 单接口 / 单条链路失败只 warning 并跳过，不影响其余数据；
   设备组整批异常仍投一条 `run.status=failed` 让大屏可见，链路全部失败才抛，再向上抛让
   Celery 记 FAILURE。

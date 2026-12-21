@@ -20,6 +20,7 @@ from ingest.models import (
     InspectionSample,
     InspectionTarget,
 )
+from ingest.services import inspection_writer
 
 DAY = "2026-11-24"
 
@@ -140,8 +141,8 @@ def _payload(target_id):
 @pytest.mark.django_db
 def test_write_is_idempotent_and_materializes_dashboard():
     target = _target()
-    ingest_tasks.write_inspection_payload(_payload(target.pk))
-    ingest_tasks.write_inspection_payload(_payload(target.pk))
+    inspection_writer.write_inspection_payload(_payload(target.pk))
+    inspection_writer.write_inspection_payload(_payload(target.pk))
 
     assert InspectionSample.objects.count() == 2
     assert InspectionMetricDaily.objects.count() == 1
@@ -156,7 +157,7 @@ def test_write_resolves_target_cache():
     """解析结果回写目标缓存：下次采集直接按 ID 取数。"""
     target = _target()
     assert target.hostid == ""
-    ingest_tasks.write_inspection_payload(_payload(target.pk))
+    inspection_writer.write_inspection_payload(_payload(target.pk))
 
     target.refresh_from_db()
     assert target.hostid == "h-1"
@@ -167,10 +168,10 @@ def test_write_resolves_target_cache():
 def test_write_without_rows_keeps_previous_materialization():
     """采集失败 / 无数据时不清空上次成功的大屏数据。"""
     target = _target()
-    ingest_tasks.write_inspection_payload(_payload(target.pk))
+    inspection_writer.write_inspection_payload(_payload(target.pk))
     empty = _payload(target.pk)
     empty.update({"targets": [], "samples": [], "stats": []})
-    ingest_tasks.write_inspection_payload(empty)
+    inspection_writer.write_inspection_payload(empty)
 
     metric = DashboardMetric.objects.get(panel="inspection", group="device", name="list")
     assert len(metric.list_value) == 1

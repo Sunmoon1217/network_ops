@@ -43,7 +43,7 @@ class Command(BaseCommand):
 
         try:
             if options["sync"]:
-                from ingest.slb_sync import run_sync
+                from ingest.services.slb_sync import run_sync
 
                 result = run_sync(account=account, prune=prune, dry_run=options["dry_run"])
                 if options["dry_run"]:

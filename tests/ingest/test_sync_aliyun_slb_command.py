@@ -9,8 +9,8 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django_celery_beat.models import PeriodicTask
 
-from ingest import slb_sync
 from ingest import tasks as ingest_tasks
+from ingest.services import slb_sync
 
 pytestmark = pytest.mark.django_db
 
