@@ -673,6 +673,7 @@ class AliyunLbRuleAdmin(admin.ModelAdmin):
     autocomplete_fields = ("load_balancer",)
     search_fields = ("rule_id", "rule_name", "domain", "url", "server_group_id")
 
+
 @admin.register(AliyunLbDefaultBackend)
 class AliyunLbDefaultBackendAdmin(admin.ModelAdmin):
     # 默认后端服务器组：没挂组的监听直接打这组成员

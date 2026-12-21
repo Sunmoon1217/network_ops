@@ -109,9 +109,7 @@ def sync_instance_health_rules(account: str, load_balancer_id: str) -> dict:
     """
     from configs.services.cloud_lb import apply_aliyun_instance_health_rules
 
-    listeners = list(
-        AliyunLbListener.objects.filter(load_balancer__load_balancer_id=load_balancer_id).values("port", "protocol")
-    )
+    listeners = list(AliyunLbListener.objects.filter(load_balancer__load_balancer_id=load_balancer_id).values("port", "protocol"))
     detail = slb.collect_instance_health_rules(account, load_balancer_id, listeners)
     return apply_aliyun_instance_health_rules(load_balancer_id, detail["backend_health"], detail["rules"])
 
