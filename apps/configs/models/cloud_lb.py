@@ -47,18 +47,17 @@ class AliyunLoadBalancer(models.Model):
 
 
 class AliyunProfile(models.Model):
-    """实例级修饰对象：TLS 加密策略 / 访问控制列表 / 服务器证书。
+    """账号级修饰对象：访问控制列表 / 服务器证书。
 
     与本地 ``LtmProfile`` 同构：``profile_type`` 是类型，``payload`` 装各自专有内容
-    （ciphers + TLS 版本 / ACL 条目 / 证书指纹与域名），不为每类再开一张表。
-    ``account`` 是采集来源账号（复合键 ``云/账号``）：证书 / ACL / TLS 策略是**账号级清单**
+    （ACL 条目 / 证书指纹与域名），不为每类再开一张表。
+    ``account`` 是采集来源账号（复合键 ``云/账号``）：证书 / ACL 是**账号级清单**
     （同账号同地域共享、可跨实例复用），不挂实例，按 (account, profile_id) 做自然键。
     """
 
-    TLS_CIPHER = "tls_cipher"
     ACL = "acl"
     SERVER_CERTIFICATE = "server_certificate"
-    PROFILE_TYPE_CHOICES = ((TLS_CIPHER, "TLS 加密策略"), (ACL, "访问控制列表"), (SERVER_CERTIFICATE, "服务器证书"))
+    PROFILE_TYPE_CHOICES = ((ACL, "访问控制列表"), (SERVER_CERTIFICATE, "服务器证书"))
 
     account = models.CharField(max_length=128, default="", verbose_name="采集账号")
     region = models.CharField(max_length=32, blank=True, default="", verbose_name="地域")

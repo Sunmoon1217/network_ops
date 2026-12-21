@@ -365,7 +365,7 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 | `AliyunLoadBalancer` | `Device`（云侧的「设备」，但**没有** `Device` 行） | 实例 ID（唯一键 = account + ID）、服务地址、VPC / 交换机、地域、状态 |
 | `AliyunLbListener` | `LtmVirtualServer` | 前端端口 + 协议（唯一）、状态、后端端口、关联服务器组（含冗余 `server_group_name`） |
 | `AliyunProtocol` | `LtmProfile` | 1:1 监听：调度、健康检查、会话保持 / Cookie、各类超时、Gzip / XForwardedFor / HTTP2、TLS 策略 / 证书 / ACL 绑定 |
-| `AliyunProfile` | `LtmProfile`（对象本身） | 账号级修饰对象，`profile_type`：`tls_cipher`（历史数据）/ `acl` / `server_certificate` + `payload` JSON |
+| `AliyunProfile` | `LtmProfile`（对象本身） | 账号级修饰对象，`profile_type`：`acl` / `server_certificate` + `payload` JSON |
 | `AliyunLbServerGroup` | `LtmPool` | 组 ID（全局唯一）、`group_type`：`vserver` / `master_slave` |
 | `AliyunLbBackendServer` | `LtmPoolMember` | 后端 ID / 地址 / 端口、权重、`is_backup`（主备组的备机） |
 | `AliyunLbDefaultBackend` | `LtmPoolMember` | 实例**默认后端服务器组**（`DescribeLoadBalancerAttribute` 的 `BackendServers`），没挂组的监听直接打这组成员 |
@@ -378,8 +378,7 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 - **监听拆成「身份 + 协议参数」两张表**：阿里云没有独立的「协议」资源，协议是监听的属性；
   `AliyunLbListener` 只存身份与关联，其余参数进 1:1 的 `AliyunProtocol`。这样「所有 HTTPS
   监听用了哪个 TLS 策略」这类查询不必扫监听表，也不会让监听表无限加列。
-- **`AliyunProfile` 是账号级清单**：TLS 策略（已停止采集，类型保留给历史数据）/ ACL / 服务器
-  证书按「一朵云 × 一条凭证」采集，可跨实例复用，不挂实例；唯一键 = (account, profile_id)。
+- **`AliyunProfile` 是账号级清单**：ACL / 服务器证书按「一朵云 × 一条凭证」采集，可跨实例复用，不挂实例；唯一键 = (account, profile_id)。
 - **监听冗余 `server_group_name`**：列表页要展示组名，不冗余就变成逐行查组表。
 - **主备服务器组**：阿里云与普通组是两个接口（`DescribeMasterSlaveServerGroups` vs
   `DescribeVServerGroups`），采集侧合并、`group_type` 区分；主 / 备靠 `is_backup`。

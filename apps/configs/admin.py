@@ -641,7 +641,7 @@ class AliyunProtocolAdmin(admin.ModelAdmin):
 
 @admin.register(AliyunProfile)
 class AliyunProfileAdmin(admin.ModelAdmin):
-    # 账号级清单：证书 / ACL / TLS 策略按账号采集（复合键 云/账号），不挂实例
+    # 账号级清单：证书 / ACL 按账号采集（复合键 云/账号），不挂实例
     list_display = ("profile_id", "name", "profile_type", "account")
     list_filter = ("profile_type", "account")
     search_fields = ("profile_id", "name", "account")
