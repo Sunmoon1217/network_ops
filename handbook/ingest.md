@@ -1,7 +1,7 @@
 # ingest：配置采集 → 解析 → 入库
 
 输入是 Git 配置仓库里的设备配置原文，输出是 assets 里的资产行。
-真正的实现在 `pipeline.py`（解析入库）与 `tasks.py`（阶段任务）里：触发点显式写在创建点
+真正的实现在 `pipeline.py`（解析入库）与 `tasks/` 包（阶段任务壳）里：触发点显式写在创建点
 与阶段 handler 中，不再通过模型信号隐式触发。
 
 ## 三条链
@@ -31,12 +31,12 @@
 
 **任务的作用目标是软引用**：`Task.target_type` + `target_id` + `target_label`，core 侧
 没有 `device` 外键。设备由 assets 在 `ready()` 里注册（`register_target_type("device", …,
-feeds_device_fields=True)`），阶段任务要拿设备时走 `ingest/tasks.py` 的 `_task_device(task)`
+feeds_device_fields=True)`），阶段任务要拿设备时走 `ingest/tasks/staging.py` 的 `_task_device(task)`
 （按 `target_id` 反查，设备已删则返回 `None`）。API 的 `device` / `device_hostname`
 两个历史字段由 `Task` 的兼容 property 提供，前端零改动。
 「下一个阶段是什么」是链路知识，留在这里。
 
-阶段 handler 写完状态（`ingest/tasks.py` 的 `_update_stage_status`）后交给 core 的
+阶段 handler 写完状态（`ingest/tasks/staging.py` 的 `_update_stage_status`）后交给 core 的
 `update_stage_status` 收尾，本域的 `_NEXT_STAGE = {"collection": "parsing", "parsing": "storage",
 "config_parse": "config_storage"}` 作为映射传入（core 不认识链路）：
 `storage` / `config_storage` 成功即整条任务完成（写 `status=success` + `completed_at`）。
@@ -133,7 +133,7 @@ dict 与 dict 合并字段会把两条独立规则揉成一条；消费方本就
 
 ## 任务失败必须向上抛
 
-`tasks.py` 里每个阶段都在 `except` 里回写 Stage/Task 状态后 `raise`：
+任务壳里每个阶段都在 `except` 里回写 Stage/Task 状态后 `raise`：
 不抛会让 Celery 把失败任务记成 `SUCCESS`，`AsyncResult` / Flower 的失败告警与重试
 全部失效。
 
@@ -438,7 +438,7 @@ configs，因此进入枚举集合。ARP/MAC 是可再生的设备运行数据�
 与「设备配置的采、解、存」并行的另一类采集：从外部系统拉数据给**总览大屏**用。
 
 ```
-ingest/tasks.py: collect_dashboard(source)
+ingest/tasks/dashboard.py: collect_dashboard(source)
   → collectors/dashboard.py: collect(source)（设备组 / Autotask，纯函数式编排）
        ├── zabbix/   查询编排层（client 单例与 DTO 已迁 core/integrations/providers/zabbix/）
        └── autotask/ 工单 / SLB / 巡检 HTTP 客户端 + pydantic DTO

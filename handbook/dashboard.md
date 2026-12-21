@@ -42,7 +42,7 @@
 
 ## 一、落库链
 
-### 采集编排（`ingest/tasks.py` + `collectors/dashboard.py`）
+### 采集编排（`ingest/tasks/dashboard.py` + `collectors/dashboard.py`）
 
 Celery 任务 `collect_dashboard(source)`（name=`ingest.collect_dashboard`）：先
 `ensure_healthy` 校验连接实例健康（不等采集器逐个超时），再 `asyncio.run(collect(source))`。
@@ -78,7 +78,7 @@ Celery 任务 `collect_dashboard(source)`（name=`ingest.collect_dashboard`）�
 payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s），消息只带
 `{"__redis_key__": …}`；写库侧 GET 后**立即 DELETE**，key 丢失抛 `ValueError`（loud fail）。
 
-### 写库（任务入口 `ingest/tasks.py: write_dashboard`，实现 `ingest/services/dashboard_writer.py`）
+### 写库（任务入口 `ingest/tasks/dashboard.py: write_dashboard`，实现 `ingest/services/dashboard_writer.py`）
 
 唯一写库入口，**整批一个事务**，唯一键保证重复投递幂等：
 

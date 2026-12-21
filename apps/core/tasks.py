@@ -66,7 +66,7 @@ def create_task(
 
     ``first_stage`` 缺省由注册表按 ``task_type`` 反查。``target_*`` 是软引用，core 只存不校验。
     建任务时是 ``pending``（等待 worker 领取），真正的 ``started_at`` 由第一个阶段 handler
-    开始执行时写入（见 ``ingest.tasks._update_stage_status``）。
+    开始执行时写入（见 ``ingest.tasks.staging._update_stage_status``）。
     """
     stage_type = first_stage or tasktypes.first_stage_of(task_type)
     task = Task.objects.create(

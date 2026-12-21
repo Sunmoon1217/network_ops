@@ -10,6 +10,7 @@ from django.conf import settings
 
 from core.models import Task
 from ingest import tasks as ingest_tasks
+from ingest.tasks import dashboard as dashboard_tasks
 
 PAYLOAD = {
     "source": "zabbix",
@@ -61,7 +62,7 @@ def test_c_delivers_only_redis_key(settings):
     client = MagicMock()
     with (
         patch("ingest.collectors.dashboard.collect", new=AsyncMock(return_value=PAYLOAD)),
-        patch.object(ingest_tasks, "_dashboard_redis", return_value=client),
+        patch.object(dashboard_tasks, "_dashboard_redis", return_value=client),
         patch("celery.current_app.send_task") as send,
     ):
         ingest_tasks.collect_dashboard("zabbix")
