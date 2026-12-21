@@ -56,6 +56,21 @@ def test_seed_is_idempotent_and_preserves_edits():
     assert PeriodicTask.objects.count() == 8
 
 
+def test_seed_syncs_stale_task_name_and_keeps_toggle():
+    """任务迁 app / 改名后旧任务名会 Unknown task：播种始终把 task 名对齐代码清单。"""
+    _seed()
+    tick = PeriodicTask.objects.get(name="inspection-tick")
+    tick.task = "analysis.inspection_tick"
+    tick.enabled = False
+    tick.save(update_fields=["task", "enabled"])
+
+    _seed()
+
+    tick.refresh_from_db()
+    assert tick.task == "ingest.inspection_tick"
+    assert tick.enabled is False
+
+
 def test_seed_update_schedule_resyncs_interval_but_keeps_toggle():
     _seed()
     collect = PeriodicTask.objects.get(name="dashboard-collect-zabbix")
