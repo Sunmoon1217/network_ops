@@ -179,7 +179,9 @@ queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysi
 **调度持久化在 DB（django_celery_beat）**：settings 不再存 `CELERY_BEAT_SCHEDULE` 种子——
 周期条目清单在 `core/taskcatalog.py`，由 `seed_periodic_tasks` 播种进 `PeriodicTask` 表
 （**只在缺失时创建**，之后调度完全以 DB 为准；已存在条目的间隔与开关不会被播种还原，
-调整环境旋钮后可用 `--update-schedule` 强制把间隔刷回 settings 当前值）。admin 的
+调整环境旋钮后可用 `--update-schedule` 强制把间隔刷回 settings 当前值；唯一例外是
+`task` 名——任务迁 app / 改名后播种会按清单对齐旧条目，否则 beat 继续投旧任务名，
+worker 报 `KeyError: '<old task name>'`）。admin 的
 「周期任务目录」（`core.PeriodicTaskCatalog`）按分组（大屏供数 / 巡检 / 外部探活）展示
 台账并承载开关动作——开关直接写 `PeriodicTask.enabled`，beat 运行中经 `PeriodicTasks.last_update`
 即时生效（每 5 分钟还有一次全量对账）。目录里 `kind=chain` 的链内任务（如大屏写库）

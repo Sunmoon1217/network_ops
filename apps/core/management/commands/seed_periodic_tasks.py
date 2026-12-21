@@ -1,7 +1,8 @@
 """播种 beat 周期任务与任务目录：替代原 settings.CELERY_BEAT_SCHEDULE 的种子职责。
 
-- ``PeriodicTask`` 只在**缺失**时创建（周期取 settings 旋钮）；已存在的条目一律不动——
-  调度以 DB 为准，重复执行不会覆盖页面上改过的间隔与开关；
+- ``PeriodicTask`` 只在**缺失**时创建（周期取 settings 旋钮）；已存在的条目只在
+  ``task`` 名与清单不一致时同步任务名（任务迁 app / 改名后旧任务名会 Unknown task），
+  周期与开关仍以 DB 为准，重复执行不会覆盖页面上改过的间隔与开关；
 - ``--update-schedule`` 把已存在条目的周期刷回 settings 当前值（调整环境旋钮后用，
   开关状态仍不动）；
 - 目录行（分组 / 显示名 / 说明）每次执行都按 ``core.taskcatalog`` 清单 upsert。
@@ -60,6 +61,9 @@ class Command(BaseCommand):
                 description=entry.description,
             )
             return pt, True, 0
+        if pt.task != entry.task:
+            pt.task = entry.task
+            pt.save(update_fields=["task"])
         if update_schedule:
             pt.interval = self._interval_for(entry)
             pt.crontab = self._crontab_for(entry)
