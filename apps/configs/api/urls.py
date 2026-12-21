@@ -48,6 +48,8 @@ router.register(r"aliyun-lb-server-groups", views.AliyunLbServerGroupViewSet, ba
 router.register(r"aliyun-lb-backend-servers", views.AliyunLbBackendServerViewSet, basename="aliyun-lb-backend-server")
 router.register(r"aliyun-lb-rules", views.AliyunLbRuleViewSet, basename="aliyun-lb-rule")
 
+router.register(r"aliyun-lb-default-backends", views.AliyunLbDefaultBackendViewSet, basename="aliyun-lb-default-backend")
+
 urlpatterns = [
     path("configs/", include(router.urls)),
     # 软资产证据链（T4 详情展开）：按资产归一键反查配置行全参数，只读

@@ -247,3 +247,15 @@ async def collect(source: str) -> DashboardPayload:
             "error": error,
         },
     }
+
+
+def build_failed_payload(source: str, exc: Exception) -> DashboardPayload:
+    """采集失败时的占位 payload：写库阶段据此落一条 failed 的 CollectionRun，保证大屏可见新鲜度。"""
+    now = timezone.now().isoformat()
+    return {
+        "source": source,
+        "batch_at": now,
+        "metrics": [],
+        "cases": [],
+        "run": {"status": "failed", "item_count": 0, "started_at": now, "finished_at": now, "error": str(exc)},
+    }

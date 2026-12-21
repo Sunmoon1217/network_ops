@@ -278,3 +278,29 @@ async def collect(
             "error": error,
         },
     }
+
+
+def build_failed_payload(params: dict, exc: Exception) -> InspectionPayload:
+    """采集失败时的占位 payload：写库阶段据此落 failed 批次，保证巡检页可见当天新鲜度。
+
+    Args:
+        params: 任务的日期与窗口参数（date_start / date_end 缺省补「昨天」）。
+        exc: 触发失败的异常，写进 run.error。
+    """
+    now = timezone.now()
+    fallback_day = (timezone.localdate() - timedelta(days=1)).isoformat()
+    return {
+        "date_start": params.get("date_start") or fallback_day,
+        "date_end": params.get("date_end") or fallback_day,
+        "targets": [],
+        "samples": [],
+        "stats": [],
+        "run": {
+            "status": "failed",
+            "target_count": 0,
+            "sample_count": 0,
+            "started_at": now.isoformat(),
+            "finished_at": now.isoformat(),
+            "error": str(exc),
+        },
+    }

@@ -207,7 +207,8 @@ class AliyunProtocolSerializer(ParentClass):
 
 @model(model=cm.AliyunProfile)
 class AliyunProfileSerializer(ParentClass):
-    load_balancer_id = serializers.CharField(source="load_balancer.load_balancer_id", read_only=True, default="")
+    # 账号级清单（account = 云/账号），不挂实例
+    pass
 
 
 @model(model=cm.AliyunLbServerGroup)
@@ -223,4 +224,9 @@ class AliyunLbBackendServerSerializer(ParentClass):
 
 @model(model=cm.AliyunLbRule)
 class AliyunLbRuleSerializer(ParentClass):
+    load_balancer_id = serializers.CharField(source="load_balancer.load_balancer_id", read_only=True)
+
+
+@model(model=cm.AliyunLbDefaultBackend)
+class AliyunLbDefaultBackendSerializer(ParentClass):
     load_balancer_id = serializers.CharField(source="load_balancer.load_balancer_id", read_only=True)

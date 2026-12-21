@@ -11,13 +11,16 @@ from core.models import Task
 from ingest import tasks as ingest_tasks
 from ingest.collectors.link_cache import LinkCollectionError
 
+#: 链路缓存任务所在子模块的 logger 名（caplog 按 logger 名过滤）
+DASHBOARD_TASKS_LOGGER = "ingest.tasks.dashboard"
+
 ERROR = "全部 2 条链路采集失败 —— ipv4/zjbgp: ClientConnectorError: boom"
 
 
 @pytest.mark.django_db
 def test_all_failed_is_logged_once_without_raising(caplog):
     """外部源整体不可用：返回 status=failed + 一条 ERROR，不 raise（Celery 不打 traceback）。"""
-    with caplog.at_level(logging.ERROR, logger=ingest_tasks.logger.name):
+    with caplog.at_level(logging.ERROR, logger=DASHBOARD_TASKS_LOGGER):
         with patch("ingest.collectors.link_cache.refresh_link_cache", side_effect=LinkCollectionError(ERROR)):
             result = ingest_tasks.refresh_link_cache_task()
 

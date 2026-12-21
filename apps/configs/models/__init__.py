@@ -1,7 +1,16 @@
 """configs 域模型出口：配置行基类 + 25 个子类 + 配置快照 + 云 SLB 配置行。"""
 
 from configs.models.base import ConfigBase
-from configs.models.cloud_lb import AliyunLbBackendServer, AliyunLbListener, AliyunLbRule, AliyunLbServerGroup, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
+from configs.models.cloud_lb import (
+    AliyunLbBackendServer,
+    AliyunLbDefaultBackend,
+    AliyunLbListener,
+    AliyunLbRule,
+    AliyunLbServerGroup,
+    AliyunLoadBalancer,
+    AliyunProfile,
+    AliyunProtocol,
+)
 from configs.models.device_config import DeviceConfig
 from configs.models.network import (
     AddressBook,
@@ -39,6 +48,7 @@ __all__ = [
     "AliyunLbServerGroup",
     "AliyunLbBackendServer",
     "AliyunLbRule",
+    "AliyunLbDefaultBackend",
     "AliyunProfile",
     "AliyunProtocol",
     "Vlan",

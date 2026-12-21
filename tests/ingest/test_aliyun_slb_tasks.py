@@ -1,276 +1,333 @@
-"""阿里云 SLB 任务拓扑：编排只投递、清单层扇出、详情层不抛异常、收尾统一刷软资产。
+"""阿里云 SLB 拆分链：入口拆发 / 账号级清单任务落库与续投 / 逐实例、逐组、逐监听详情 / 失败补记录。
 
-外部接口与落库都在这一层被换掉——采集与落库各自的形状由
-tests/ingest/test_aliyun_slb_collector.py 与 tests/configs/test_cloud_lb.py 覆盖。
+采集函数用假实现替换（不触网），落库走真实 apply（configs 侧另有契约测试）。
 """
 
-from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
-from django.conf import settings
 
-from configs.models import AliyunLbListener, AliyunLbRule, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
-from configs.services import cloud_lb
-from configs.services.cloud_lb import CloudLbStats
+from configs.models import AliyunLbBackendServer, AliyunLbDefaultBackend, AliyunLbListener, AliyunLbRule, AliyunLbServerGroup, AliyunLoadBalancer, AliyunProfile, AliyunProtocol
 from core.models import Task
 from ingest import tasks as ingest_tasks
-from ingest.collectors.aliyun import slb as slb_collector
+from ingest.services import slb_sync
 
 pytestmark = pytest.mark.django_db
 
-INSTANCES = [
-    {"load_balancer_id": "lb-1", "load_balancer_name": "one", "address": "1.2.3.4"},
-    {"load_balancer_id": "lb-2", "load_balancer_name": "two", "address": "5.6.7.8"},
-]
-LISTENERS = [{"load_balancer_id": "lb-1", "port": "443", "protocol": "HTTPS"}]
+INSTANCE = {"load_balancer_id": "lb-1", "load_balancer_name": "prod-slb", "address": "1.2.3.4", "region_id": "cn-hangzhou"}
+LISTENER = {"load_balancer_id": "lb-1", "port": "443", "protocol": "HTTPS", "status": "running"}
+GROUP = {"server_group_id": "rsp-1", "name": "web-group", "group_type": "vserver"}
+BACKEND = {"server_id": "i-1", "address": "10.0.0.1", "port": "8080", "weight": 100}
 DETAIL = {
-    "listeners": [{"port": "443", "protocol": "HTTPS", "server_group_id": "rsp-1", "scheduler": "wrr"}],
-    "server_groups": [
-        {"server_group_id": "rsp-1", "name": "web-group", "group_type": "vserver", "backends": [{"server_id": "i-1", "address": "10.0.0.1", "port": "8080", "weight": 100}]}
-    ],
-    "backend_health": {"i-1:8080": "normal"},
-    "rules": [{"rule_id": "rule-1", "listener_port": "443", "listener_protocol": "https", "server_group_id": "rsp-1"}],
+    "status": "running",
+    "backend_port": "8080",
+    "server_group_id": "rsp-1",
+    "scheduler": "wrr",
+    "health_check": {"HealthCheck": "on"},
+    "certificate_id": "cert-1",
 }
 
 
-def _stub_delay(monkeypatch, task, name: str, sink: list) -> None:
-    """把任务的 ``delay`` 换成记录调用、返回假 AsyncResult 的桩。"""
-
-    def delay(*args, **kwargs):
-        sink.append((name, args, kwargs))
-        return SimpleNamespace(id=f"{name}-id")
-
-    monkeypatch.setattr(task, "delay", delay)
-
-
-def _forbidden(name: str):
-    def boom(*args, **kwargs):
-        raise AssertionError(f"{name} 不该在本任务里被调用")
-
-    return boom
-
-
-def _fake_chord(sink: list):
-    """记录 header 与 body 的假 chord：扇出拓扑要可断言，但不真的连 broker。"""
-
-    class FakeChord:
-        def __init__(self, header):
-            self.header = list(header)
-
-        def apply_async(self, body=None, **kwargs):
-            sink.append((self.header, body))
-
-    return FakeChord
-
-
-def _failures(stage: str = "") -> list[Task]:
-    qs = Task.objects.filter(task_type=settings.ALIYUN_SLB_TASK_TYPE)
-    if stage:
-        qs = qs.filter(stages__stage_type=stage)
-    return list(qs)
-
-
-# ── 编排入口 ─────────────────────────────────────────────────────────
-
-
-def test_orchestrator_only_posts_inventory_layer(monkeypatch):
-    """编排任务只投清单层三个任务：自己不碰外部接口，也不建 core.Task。"""
-    posted: list = []
-    _stub_delay(monkeypatch, ingest_tasks.sync_aliyun_slb_acls, "acls", posted)
-    _stub_delay(monkeypatch, ingest_tasks.sync_aliyun_slb_certificates, "certificates", posted)
-    _stub_delay(monkeypatch, ingest_tasks.sync_aliyun_slb_inventory, "inventory", posted)
-    for name in ("collect_load_balancers", "collect_listeners", "collect_acls", "collect_server_certificates", "collect_instance_detail"):
-        monkeypatch.setattr(slb_collector, name, _forbidden(name))
-
-    result = ingest_tasks.sync_aliyun_slb("test", True)
-
-    assert posted == [("acls", ("test",), {}), ("certificates", ("test",), {}), ("inventory", ("test", True), {})]
-    assert result == {"inventory_task": "inventory-id"}
-    assert not _failures()
-
-
-def test_orchestrator_records_failure_when_dispatch_fails(monkeypatch):
-    """broker 投不出去属于「同步没跑成」：按心跳口径补一条失败记录并抛出。"""
-    posted: list = []
-    _stub_delay(monkeypatch, ingest_tasks.sync_aliyun_slb_acls, "acls", posted)
-    _stub_delay(monkeypatch, ingest_tasks.sync_aliyun_slb_certificates, "certificates", posted)
-
-    def boom(*args, **kwargs):
-        raise RuntimeError("broker 不可达")
-
-    monkeypatch.setattr(ingest_tasks.sync_aliyun_slb_inventory, "delay", boom)
-
-    with pytest.raises(RuntimeError, match="broker 不可达"):
-        ingest_tasks.sync_aliyun_slb("test")
-
-    failures = _failures("aliyun_slb_sync")
-    assert len(failures) == 1
-    assert failures[0].params["prune"] is False
-
-
-# ── 清单层：落库 + 扇出 ───────────────────────────────────────────────
-
-
-def test_inventory_applies_then_fans_out_per_instance(monkeypatch):
-    """清单落库后按**本轮采集到的实例**扇出详情任务，收尾挂 finalize。"""
-    monkeypatch.setattr(slb_collector, "collect_load_balancers", lambda account=None: INSTANCES)
-    monkeypatch.setattr(slb_collector, "collect_listeners", lambda account=None: LISTENERS)
-    applied: list = []
-    monkeypatch.setattr(cloud_lb, "apply_aliyun_lb_inventory", lambda instances, listeners=None, *, prune=False: applied.append((instances, listeners, prune)) or CloudLbStats())
-    chords: list = []
-    monkeypatch.setattr("celery.chord", _fake_chord(chords))
-
-    result = ingest_tasks.sync_aliyun_slb_inventory("test", True)
-
-    assert applied == [(INSTANCES, LISTENERS, True)]
-    assert result["dispatched"] == 2
-    header, body = chords[0]
-    assert [tuple(sig["args"]) for sig in header] == [("test", "lb-1"), ("test", "lb-2")]
-    assert {sig["task"] for sig in header} == {settings.ALIYUN_SLB_DETAIL_TASK}
-    assert body["task"] == settings.ALIYUN_SLB_FINALIZE_TASK
-
-
-def test_inventory_does_not_fan_out_instances_it_did_not_collect(monkeypatch):
-    """表里可能装着别的账号 / 地域的实例：扇出只用本轮清单里的 ID。"""
-    cloud_lb.apply_aliyun_lb_inventory([{"load_balancer_id": "lb-other", "load_balancer_name": "别人的实例"}])
-    monkeypatch.setattr(slb_collector, "collect_load_balancers", lambda account=None: INSTANCES[:1])
-    monkeypatch.setattr(slb_collector, "collect_listeners", lambda account=None: [])
-    chords: list = []
-    monkeypatch.setattr("celery.chord", _fake_chord(chords))
-
-    ingest_tasks.sync_aliyun_slb_inventory("test")
-
-    assert [tuple(sig["args"]) for sig in chords[0][0]] == [("test", "lb-1")]
-    assert AliyunLoadBalancer.objects.filter(load_balancer_id="lb-other").exists()  # 没带 prune 就不该删
-
-
-def test_inventory_without_instances_finalizes_directly(monkeypatch):
-    """一个实例都没有：不建 chord，直接收尾刷一次软资产。"""
-    monkeypatch.setattr(slb_collector, "collect_load_balancers", lambda account=None: [])
-    monkeypatch.setattr(slb_collector, "collect_listeners", lambda account=None: [])
-    chords: list = []
-    monkeypatch.setattr("celery.chord", _fake_chord(chords))
-    posted: list = []
-    _stub_delay(monkeypatch, ingest_tasks.finalize_aliyun_slb, "finalize", posted)
-
-    result = ingest_tasks.sync_aliyun_slb_inventory()
-
-    assert chords == []
-    assert posted == [("finalize", ([],), {})]
-    assert result["dispatched"] == 0
-
-
-def test_inventory_records_failure_when_collect_fails(monkeypatch):
-    monkeypatch.setattr(slb_collector, "collect_load_balancers", _raise_cloud_error)
-
-    with pytest.raises(RuntimeError, match="云不可达"):
-        ingest_tasks.sync_aliyun_slb_inventory("test", True)
-
-    failures = _failures("aliyun_slb_inventory")
-    assert len(failures) == 1
-    assert failures[0].params == {"account": "test", "prune": True}
-
-
-def _raise_cloud_error(*args, **kwargs):
-    raise RuntimeError("云不可达")
-
-
-# ── 详情层 ───────────────────────────────────────────────────────────
-
-
-def test_detail_task_applies_and_reports_counts(monkeypatch):
-    monkeypatch.setattr(slb_collector, "collect_instance_detail", lambda *args, **kwargs: DETAIL)
-    applied: list = []
-    monkeypatch.setattr(cloud_lb, "apply_aliyun_slb_detail", lambda load_balancer_id, detail: applied.append((load_balancer_id, detail)))
-
-    result = ingest_tasks.sync_aliyun_slb_detail("test", "lb-1")
-
-    assert applied == [("lb-1", DETAIL)]
-    assert result == {"load_balancer_id": "lb-1", "ok": True, "listeners": 1, "server_groups": 1, "rules": 1}
-    assert not _failures()
-
-
-def test_detail_task_swallows_failure_and_records_it(monkeypatch):
-    """chord 的子任务抛异常会让收尾整体不执行：失败只记日志 + 失败记录，返回 ok=False。"""
-    monkeypatch.setattr(slb_collector, "collect_instance_detail", _raise_cloud_error)
-
-    result = ingest_tasks.sync_aliyun_slb_detail("test", "lb-1")
-
-    assert result == {"load_balancer_id": "lb-1", "ok": False, "error": "云不可达"}
-    failures = _failures("aliyun_slb_detail")
-    assert len(failures) == 1
-    assert failures[0].params["load_balancer_id"] == "lb-1"
-
-
-# ── 收尾 ─────────────────────────────────────────────────────────────
-
-
-def test_finalize_refreshes_soft_assets_once(monkeypatch):
-    """详情任务各自不刷软资产（全量归并），收尾统一刷一次。"""
-    reasons: list = []
-    monkeypatch.setattr("configs.refresh.request_soft_asset_sync", lambda reason="": reasons.append(reason))
-
-    summary = ingest_tasks.finalize_aliyun_slb([{"load_balancer_id": "lb-1", "ok": True}, {"load_balancer_id": "lb-2", "ok": False, "error": "云不可达"}])
-
-    assert reasons == ["sync_aliyun_slb"]
-    assert summary == {"total": 2, "failed": 1}
-    # 部分失败已经在各自任务里记过，收尾不再重复记
-    assert not _failures()
-
-
-def test_finalize_records_aggregate_failure_when_every_detail_failed(monkeypatch):
-    monkeypatch.setattr("configs.refresh.request_soft_asset_sync", lambda reason="": None)
-
-    summary = ingest_tasks.finalize_aliyun_slb([{"load_balancer_id": "lb-1", "ok": False, "error": "云不可达"}, {"load_balancer_id": "lb-2", "ok": False, "error": "云超时"}])
-
-    assert summary == {"total": 2, "failed": 2}
-    failures = _failures("aliyun_slb_detail")
-    assert len(failures) == 1
-    assert "全部 2 个实例" in failures[0].error_message
-
-
-# ── 本进程串行（manage.py --sync / --dry-run）────────────────────────
-
-
-def _stub_collectors(monkeypatch) -> None:
-    """把五个采集入口都换成固定产出，只留下库与事务行为可验证。"""
-    monkeypatch.setattr(slb_collector, "collect_load_balancers", lambda account=None: INSTANCES[:1])
-    monkeypatch.setattr(slb_collector, "collect_listeners", lambda account=None: LISTENERS)
-    monkeypatch.setattr(slb_collector, "collect_instance_detail", lambda account=None, load_balancer_id="", listeners=None: DETAIL)
+def _cloud_with_accounts():
+    """一朵云（prod）两条启用凭证 = 两个资源集账号。"""
+    from core.models import IntegrationConfig, IntegrationCredential
+
+    row = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou")
+    IntegrationCredential.objects.create(config=row, name="主账号", access_key_id="ak1", access_key_secret="sk1", is_default=True)
+    IntegrationCredential.objects.create(config=row, name="子公司", access_key_id="ak2", access_key_secret="sk2")
+
+
+def _patch_collectors(monkeypatch, *, instances=None, listeners=None, groups=None, group_backends=None, instance_backends=None, detail=None, certificates=None, acls=None):
+    """把采集器函数换成假实现（任务内是调用时导入，按模块属性替换）。"""
+    slb = "ingest.collectors.aliyun.slb"
+    monkeypatch.setattr(f"{slb}.collect_instances", lambda account: [INSTANCE] if instances is None else instances)
+    monkeypatch.setattr(f"{slb}.collect_listeners", lambda account: [LISTENER] if listeners is None else listeners)
+    monkeypatch.setattr(f"{slb}.collect_server_groups", lambda account, lb_id: [GROUP] if groups is None else groups)
+    monkeypatch.setattr(f"{slb}.collect_group_backends", lambda account, group_type, group_id: [BACKEND] if group_backends is None else group_backends)
+    monkeypatch.setattr(f"{slb}.collect_instance_backends", lambda account, lb_id: [BACKEND] if instance_backends is None else instance_backends)
+    monkeypatch.setattr(f"{slb}.collect_listener_detail", lambda account, lb_id, port, protocol: DETAIL if detail is None else detail)
     monkeypatch.setattr(
-        slb_collector, "collect_acls", lambda account=None: [{"profile_id": "acl-1", "name": "white-list", "profile_type": "acl", "payload": {"entries": ["1.1.1.1/32"]}}]
+        f"{slb}.collect_instance_health_rules",
+        lambda account, lb_id, listeners: {
+            "backend_health": {"i-1:8080": "abnormal"},
+            "rules": [{"rule_id": "rule-1", "listener_port": "443", "listener_protocol": "https", "domain": "www.example.com", "url": "/api", "server_group_id": "rsp-1"}],
+        },
     )
-    monkeypatch.setattr(slb_collector, "collect_server_certificates", lambda account=None: [])
+    monkeypatch.setattr(f"{slb}.collect_certificates", lambda account: [{"profile_id": "cert-1", "name": "wild"}] if certificates is None else certificates)
+    monkeypatch.setattr(f"{slb}.collect_acls", lambda account: [{"profile_id": "acl-1", "name": "office"}] if acls is None else acls)
 
 
-def test_inline_sync_writes_everything_and_refreshes_once(monkeypatch):
-    _stub_collectors(monkeypatch)
-    reasons: list = []
-    monkeypatch.setattr("configs.refresh.request_soft_asset_sync", lambda reason="": reasons.append(reason))
-
-    stats = ingest_tasks.run_aliyun_slb_sync()
-
-    assert stats == {"instances": 1, "created": 1, "updated": 0, "deleted": 0}
-    assert reasons == ["sync_aliyun_slb"]
-    # 清单层写身份行，详情层补协议参数与关联组名
-    listener = AliyunLbListener.objects.get()
-    assert (listener.port, listener.server_group_id, listener.server_group_name) == ("443", "rsp-1", "web-group")
-    assert AliyunProtocol.objects.get().scheduler == "wrr"
-    assert AliyunLbRule.objects.count() == 1
-    assert AliyunProfile.objects.count() == 1
+# 入口拆发
 
 
-def test_inline_dry_run_rolls_back_and_refreshes_nothing(monkeypatch):
-    """试算：事务回滚、不刷软资产、也不投递任何子任务。"""
-    _stub_collectors(monkeypatch)
-    reasons: list = []
-    monkeypatch.setattr("configs.refresh.request_soft_asset_sync", lambda reason="": reasons.append(reason))
-    for task in (ingest_tasks.sync_aliyun_slb_acls, ingest_tasks.sync_aliyun_slb_certificates, ingest_tasks.sync_aliyun_slb_inventory, ingest_tasks.finalize_aliyun_slb):
-        monkeypatch.setattr(task, "delay", _forbidden("delay"))
+def test_entry_dispatches_list_tasks_per_account(monkeypatch):
+    _cloud_with_accounts()
+    tasks = (
+        ingest_tasks.collect_aliyun_slb_instances,
+        ingest_tasks.collect_aliyun_slb_certificates,
+        ingest_tasks.collect_aliyun_slb_acls,
+    )
+    with patch.object(tasks[0], "delay") as p1, patch.object(tasks[1], "delay") as p2, patch.object(tasks[2], "delay") as p3:
+        result = ingest_tasks.sync_aliyun_slb(None, False)
 
-    stats = ingest_tasks.run_aliyun_slb_sync(dry_run=True)
+    # 两账号 × 3 类账号级清单任务 = 6 次投递，入口本身不采集
+    assert [call.args[0] for call in p1.call_args_list] == ["prod/主账号", "prod/子公司"]
+    for patched in (p1, p2, p3):
+        assert patched.call_count == 2
+        assert patched.call_args_list[0].args == ("prod/主账号", False)
+    assert result["accounts"] == ["prod/主账号", "prod/子公司"] and result["tasks"] == 6
 
-    assert stats == {"instances": 1, "dry_run": True}
-    assert reasons == []
+
+def test_entry_account_filter_targets_single_account(monkeypatch):
+    _cloud_with_accounts()
+    with patch.object(ingest_tasks.collect_aliyun_slb_instances, "delay") as instances_delay, patch.object(ingest_tasks.collect_aliyun_slb_certificates, "delay"):
+        ingest_tasks.sync_aliyun_slb("prod/子公司", False)
+
+    instances_delay.assert_called_once_with("prod/子公司", False)
+
+
+def test_entry_without_accounts_records_failure():
+    with pytest.raises(RuntimeError, match="没有可用账号"):
+        ingest_tasks.sync_aliyun_slb(None, False)
+
+    assert Task.objects.filter(task_type="aliyun_slb_sync", status="failed").exists()
+
+
+# 账号级清单任务
+
+
+def test_instances_task_applies_and_dispatches_followups(monkeypatch):
+    _cloud_with_accounts()
+    _patch_collectors(monkeypatch)
+    with (
+        patch.object(ingest_tasks.collect_aliyun_slb_listeners, "delay") as listeners_delay,
+        patch.object(ingest_tasks.collect_aliyun_slb_server_groups, "delay") as groups_delay,
+        patch.object(ingest_tasks.collect_aliyun_slb_instance_backends, "delay") as backends_delay,
+        patch.object(ingest_tasks.collect_aliyun_slb_instance_health_rules, "delay") as health_delay,
+    ):
+        result = ingest_tasks.collect_aliyun_slb_instances("prod/主账号", False)
+
+    assert result["instances"] == 1
+    assert AliyunLoadBalancer.objects.filter(account="prod/主账号", load_balancer_id="lb-1").exists()
+    # 监听清单一次拉全；服务器组 / 默认后端 / 健康与规则逐实例投递
+    listeners_delay.assert_called_once_with("prod/主账号", False)
+    groups_delay.assert_called_once_with("prod/主账号", "lb-1")
+    backends_delay.assert_called_once_with("prod/主账号", "lb-1")
+    health_delay.assert_called_once_with("prod/主账号", "lb-1")
+
+
+def test_instances_task_prunes_within_account_scope(monkeypatch):
+    _cloud_with_accounts()
+    AliyunLoadBalancer.objects.create(account="prod/主账号", load_balancer_id="lb-old", region_id="cn-hangzhou")
+    AliyunLoadBalancer.objects.create(account="prod/主账号", load_balancer_id="lb-other-region", region_id="cn-shanghai")
+    AliyunLoadBalancer.objects.create(account="prod/子公司", load_balancer_id="lb-other")
+    _patch_collectors(monkeypatch, instances=[INSTANCE])
+    with (
+        patch.object(ingest_tasks.collect_aliyun_slb_listeners, "delay"),
+        patch.object(ingest_tasks.collect_aliyun_slb_server_groups, "delay"),
+        patch.object(ingest_tasks.collect_aliyun_slb_instance_backends, "delay"),
+        patch.object(ingest_tasks.collect_aliyun_slb_instance_health_rules, "delay"),
+    ):
+        ingest_tasks.collect_aliyun_slb_instances("prod/主账号", True)
+
+    # prune 只删本账号、本轮地域下未出现的实例；其它地域与别账号资源不动
+    assert not AliyunLoadBalancer.objects.filter(load_balancer_id="lb-old").exists()
+    assert AliyunLoadBalancer.objects.filter(load_balancer_id="lb-other").exists()
+
+
+def test_instances_task_failure_records_failed_task(monkeypatch):
+    _cloud_with_accounts()
+
+    def boom(account):
+        raise RuntimeError("云不可达")
+
+    monkeypatch.setattr("ingest.collectors.aliyun.slb.collect_instances", boom)
+    with pytest.raises(RuntimeError, match="云不可达"):
+        ingest_tasks.collect_aliyun_slb_instances("prod/主账号", False)
+
+    assert Task.objects.filter(task_type="aliyun_slb_instances", status="failed").exists()
+
+
+def test_listeners_task_stores_rows_and_dispatches_listener_detail(monkeypatch):
+    _cloud_with_accounts()
+    AliyunLoadBalancer.objects.create(account="prod/主账号", load_balancer_id="lb-1")
+    _patch_collectors(monkeypatch)
+    with patch.object(ingest_tasks.collect_aliyun_slb_listener_detail, "delay") as listener_delay:
+        result = ingest_tasks.collect_aliyun_slb_listeners("prod/主账号", False)
+
+    assert result == {"account": "prod/主账号", "stored": 1, "skipped": 0}
+    assert AliyunLbListener.objects.filter(load_balancer__load_balancer_id="lb-1", port="443", protocol="HTTPS").exists()
+    listener_delay.assert_called_once_with("prod/主账号", "lb-1", "443", "HTTPS")
+
+
+def test_listeners_task_skips_listeners_without_instance_row(monkeypatch):
+    _cloud_with_accounts()
+    _patch_collectors(monkeypatch, instances=[])  # 实例行还没落（并发）
+    with patch.object(ingest_tasks.collect_aliyun_slb_listener_detail, "delay") as listener_delay:
+        result = ingest_tasks.collect_aliyun_slb_listeners("prod/主账号", False)
+
+    # 实例行不存在 → 跳过并计数，不投详情
+    assert result == {"account": "prod/主账号", "stored": 0, "skipped": 1}
+    listener_delay.assert_not_called()
+
+
+# 逐实例 / 逐组 / 逐监听详情任务
+
+
+def test_server_groups_task_stores_groups_and_dispatches_group_detail(monkeypatch):
+    _cloud_with_accounts()
+    AliyunLoadBalancer.objects.create(account="prod/主账号", load_balancer_id="lb-1")
+    _patch_collectors(monkeypatch)
+    with patch.object(ingest_tasks.collect_aliyun_slb_group_detail, "delay") as group_delay:
+        result = ingest_tasks.collect_aliyun_slb_server_groups("prod/主账号", "lb-1")
+
+    assert result["server_groups"] == 1
+    group = AliyunLbServerGroup.objects.get(load_balancer__load_balancer_id="lb-1", server_group_id="rsp-1")
+    assert (group.name, group.group_type) == ("web-group", "vserver")
+    group_delay.assert_called_once_with("prod/主账号", "lb-1", "rsp-1", "vserver")
+
+
+def test_server_groups_task_failure_records_failed_task(monkeypatch):
+    _cloud_with_accounts()
+
+    def boom(account, lb_id):
+        raise RuntimeError("组接口不可用")
+
+    monkeypatch.setattr("ingest.collectors.aliyun.slb.collect_server_groups", boom)
+    with pytest.raises(RuntimeError, match="组接口不可用"):
+        ingest_tasks.collect_aliyun_slb_server_groups("prod/主账号", "lb-1")
+
+    assert Task.objects.filter(task_type="aliyun_slb_server_groups", status="failed").exists()
+
+
+def test_group_detail_task_writes_backends(monkeypatch):
+    _cloud_with_accounts()
+    lb = AliyunLoadBalancer.objects.create(account="prod/主账号", load_balancer_id="lb-1")
+    AliyunLbServerGroup.objects.create(load_balancer=lb, server_group_id="rsp-1", name="web-group")
+    _patch_collectors(monkeypatch)
+
+    result = ingest_tasks.collect_aliyun_slb_group_detail("prod/主账号", "lb-1", "rsp-1", "vserver")
+
+    assert result["backends"] == 1
+    backend = AliyunLbServerGroup.objects.get(server_group_id="rsp-1").backends.get()
+    assert (backend.server_id, backend.port, backend.is_backup) == ("i-1", "8080", False)
+
+
+def test_group_detail_task_failure_records_failed_task(monkeypatch):
+    _cloud_with_accounts()
+
+    def boom(account, group_type, group_id):
+        raise RuntimeError("组属性不可用")
+
+    monkeypatch.setattr("ingest.collectors.aliyun.slb.collect_group_backends", boom)
+    with pytest.raises(RuntimeError, match="组属性不可用"):
+        ingest_tasks.collect_aliyun_slb_group_detail("prod/主账号", "lb-1", "rsp-1", "vserver")
+
+    assert Task.objects.filter(task_type="aliyun_slb_group_detail", status="failed").exists()
+
+
+def test_instance_backends_task_writes_default_backends(monkeypatch):
+    _cloud_with_accounts()
+    AliyunLoadBalancer.objects.create(account="prod/主账号", load_balancer_id="lb-1")
+    _patch_collectors(monkeypatch)
+
+    result = ingest_tasks.collect_aliyun_slb_instance_backends("prod/主账号", "lb-1")
+
+    assert result["default_backends"] == 1
+    backend = AliyunLbDefaultBackend.objects.get(load_balancer__load_balancer_id="lb-1")
+    assert (backend.server_id, backend.port) == ("i-1", "8080")
+
+
+def test_instance_backends_task_failure_records_failed_task(monkeypatch):
+    _cloud_with_accounts()
+
+    def boom(account, lb_id):
+        raise RuntimeError("实例属性不可用")
+
+    monkeypatch.setattr("ingest.collectors.aliyun.slb.collect_instance_backends", boom)
+    with pytest.raises(RuntimeError, match="实例属性不可用"):
+        ingest_tasks.collect_aliyun_slb_instance_backends("prod/主账号", "lb-1")
+
+    assert Task.objects.filter(task_type="aliyun_slb_instance_backends", status="failed").exists()
+
+
+def test_listener_detail_task_updates_listener_and_protocol(monkeypatch):
+    _cloud_with_accounts()
+    lb = AliyunLoadBalancer.objects.create(account="prod/主账号", load_balancer_id="lb-1")
+    AliyunLbListener.objects.create(load_balancer=lb, port="443", protocol="HTTPS")
+    _patch_collectors(monkeypatch)
+
+    result = ingest_tasks.collect_aliyun_slb_listener_detail("prod/主账号", "lb-1", "443", "HTTPS")
+
+    assert result["applied"] is True
+    listener = AliyunLbListener.objects.get(load_balancer__load_balancer_id="lb-1", port="443", protocol="HTTPS")
+    assert (listener.backend_port, listener.server_group_id) == ("8080", "rsp-1")
+    protocol = AliyunProtocol.objects.get(listener=listener)
+    assert (protocol.scheduler, protocol.certificate_id, protocol.health_check) == ("wrr", "cert-1", {"HealthCheck": "on"})
+
+
+def test_listener_detail_task_skips_when_listener_missing(monkeypatch):
+    _cloud_with_accounts()
+    _patch_collectors(monkeypatch)
+
+    result = ingest_tasks.collect_aliyun_slb_listener_detail("prod/主账号", "lb-1", "443", "HTTPS")
+
+    assert result["applied"] is False
+
+
+# 修饰对象清单任务
+
+
+def test_profile_task_applies_with_account_scope(monkeypatch):
+    _cloud_with_accounts()
+    _patch_collectors(monkeypatch)
+
+    result = ingest_tasks.collect_aliyun_slb_certificates("prod/主账号", False)
+
+    assert result["certificates"] == 1
+    profile = AliyunProfile.objects.get(account="prod/主账号", profile_id="cert-1")
+    assert profile.profile_type == "server_certificate"
+
+
+def test_profile_task_prunes_within_account_and_type(monkeypatch):
+    _cloud_with_accounts()
+    AliyunProfile.objects.create(account="prod/主账号", profile_id="cert-stale", profile_type="server_certificate")
+    AliyunProfile.objects.create(account="prod/主账号", profile_id="acl-keep", profile_type="acl")
+    _patch_collectors(monkeypatch)
+
+    ingest_tasks.collect_aliyun_slb_certificates("prod/主账号", True)
+
+    assert not AliyunProfile.objects.filter(profile_id="cert-stale").exists()
+    assert AliyunProfile.objects.filter(profile_id="acl-keep").exists()
+
+
+# 全链同步（命令 --sync / --dry-run 共用）
+
+
+def test_full_chain_sync_writes_all_layers(monkeypatch):
+    _cloud_with_accounts()
+    _patch_collectors(monkeypatch)
+
+    result = slb_sync.run_sync(account="prod/主账号", prune=False)
+
+    assert result["instances"] == 1 and result["listeners"] == 1
+    assert result["server_groups"] == 1 and result["backends"] == 1 and result["default_backends"] == 1
+    assert AliyunLoadBalancer.objects.filter(account="prod/主账号").count() == 1
+    assert AliyunProfile.objects.filter(account="prod/主账号").count() == 2
+    listener = AliyunLbListener.objects.get(load_balancer__load_balancer_id="lb-1", port="443", protocol="HTTPS")
+    assert AliyunProtocol.objects.filter(listener=listener, scheduler="wrr").exists()
+    assert AliyunLbDefaultBackend.objects.filter(load_balancer__load_balancer_id="lb-1").exists()
+    # 运行态：健康状态更新到后端行、规则先删后建
+    assert AliyunLbBackendServer.objects.get(server_id="i-1").health_status == "abnormal"
+    assert AliyunLbRule.objects.get(rule_id="rule-1").server_group_id == "rsp-1"
+
+
+def test_full_chain_dry_run_rolls_back(monkeypatch):
+    _cloud_with_accounts()
+    _patch_collectors(monkeypatch)
+
+    result = slb_sync.run_sync(account="prod/主账号", dry_run=True)
+
+    assert result["dry_run"] is True and result["instances"] == 1
     assert not AliyunLoadBalancer.objects.exists()
     assert not AliyunProfile.objects.exists()

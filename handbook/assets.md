@@ -358,17 +358,18 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 
 ## 云平台 SLB（`configs/models/cloud_lb.py`）
 
-云负载均衡按本地 SLB 的结构建模，七张表：
+云负载均衡按本地 SLB 的结构建模，八张表（`account` 是采集来源账号，复合键 ``云/账号``）：
 
 | 表 | 对应本地模型 | 关键字段 |
 |---|---|---|
-| `AliyunLoadBalancer` | `Device`（云侧的「设备」，但**没有** `Device` 行） | 实例 ID、服务地址、VPC / 交换机、地域、状态 |
+| `AliyunLoadBalancer` | `Device`（云侧的「设备」，但**没有** `Device` 行） | 实例 ID（唯一键 = account + ID）、服务地址、VPC / 交换机、地域、状态 |
 | `AliyunLbListener` | `LtmVirtualServer` | 前端端口 + 协议（唯一）、状态、后端端口、关联服务器组（含冗余 `server_group_name`） |
 | `AliyunProtocol` | `LtmProfile` | 1:1 监听：调度、健康检查、会话保持 / Cookie、各类超时、Gzip / XForwardedFor / HTTP2、TLS 策略 / 证书 / ACL 绑定 |
-| `AliyunProfile` | `LtmProfile`（对象本身） | `profile_type`：`acl` / `server_certificate` + `payload` JSON |
+| `AliyunProfile` | `LtmProfile`（对象本身） | 账号级修饰对象，`profile_type`：`acl` / `server_certificate` + `payload` JSON |
 | `AliyunLbServerGroup` | `LtmPool` | 组 ID（全局唯一）、`group_type`：`vserver` / `master_slave` |
-| `AliyunLbBackendServer` | `LtmPoolMember` | 后端 ID / 地址 / 端口、权重、`is_backup`（主备组的备机）、`health_status`（运行态探测） |
-| `AliyunLbRule` | —（本地没有独立的转发规则表） | 规则 ID（全局唯一）、监听端口 / 协议、`domain` / `url` 转发条件、目标组 ID |
+| `AliyunLbBackendServer` | `LtmPoolMember` | 后端 ID / 地址 / 端口、权重、`is_backup`（主备组的备机）、`health_status`（运行态探测，空=未采到） |
+| `AliyunLbRule` | `LtmPoolMember` 展开行 | 七层转发规则：`rule_id`（全局唯一）、监听端口 / 协议、域名 / 路径、目标服务器组 ID |
+| `AliyunLbDefaultBackend` | `LtmPoolMember` | 实例**默认后端服务器组**（`DescribeLoadBalancerAttribute` 的 `BackendServers`），没挂组的监听直接打这组成员 |
 
 几条约定：
 
@@ -378,40 +379,29 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 - **监听拆成「身份 + 协议参数」两张表**：阿里云没有独立的「协议」资源，协议是监听的属性；
   `AliyunLbListener` 只存身份与关联，其余参数进 1:1 的 `AliyunProtocol`。这样「所有 HTTPS
   监听用了哪个 TLS 策略」这类查询不必扫监听表，也不会让监听表无限加列。
-- **`AliyunProfile` 是修饰对象，不是「阿里云的 Profile 资源」**：阿里云没有该资源，
-  它对应本地 `LtmProfile` 的**角色**（可复用、被监听引用的修饰物）。阿里云侧的三种实现是
-  访问控制列表 / 服务器证书，用 `profile_type` 区分、`payload` 装各自内容（TLS 加密策略已随
-  `ListTLSCipherPolicies` 在现场不可用而移除，监听上的策略 ID 仍留在 `AliyunProtocol`）。
-  `load_balancer` 可空：ACL 与证书可跨实例复用，按 `profile_id` 做自然键去重。
+- **`AliyunProfile` 是账号级清单**：ACL / 服务器证书按「一朵云 × 一条凭证」采集，可跨实例复用，不挂实例；唯一键 = (account, profile_id)。
 - **监听冗余 `server_group_name`**：列表页要展示组名，不冗余就变成逐行查组表。
 - **主备服务器组**：阿里云与普通组是两个接口（`DescribeMasterSlaveServerGroups` vs
   `DescribeVServerGroups`），采集侧合并、`group_type` 区分；主 / 备靠 `is_backup`。
-- **转发规则单独一张表**：`DescribeRules` 只能按监听查、且只有 HTTP / HTTPS 监听有，所以采集侧
-  逐监听调用、按实例归属一份多条。规则只存**目标组 ID**，组名由前端用组清单关联——组改名不会
-  把规则行带脏。域名 / 路径是转发条件，云侧键名（`Domain` / `Url`）以现场探活为准，不符时只改
-  采集器那一处。
-- **健康检查是两份数据，别混**：检查**配置**（方式 / URI / 阈值 / 超时）来自监听属性接口，
-  落 `AliyunProtocol.health_check`；后端**当前通不通**来自 `DescribeHealthStatus`，按监听逐个探，
-  落 `AliyunLbBackendServer.health_status`。后者是运行态，每轮同步覆盖；同一后端挂在多个监听下
-  时取最差（`abnormal` > `unavailable` > `normal`），**空串是「没探到」不是「不健康」**。
-- **同步链路**：`ingest/collectors/aliyun/slb.py` 只调 API 出 dict →
-  `configs/services/cloud_lb` 的三个分步入口落库（写入权归 configs）：`apply_aliyun_lb_inventory`
-  （实例 + 监听身份）、`apply_aliyun_slb_detail`（协议参数 / 服务器组 / 规则）、
-  `apply_aliyun_profiles`（账号级 ACL 与证书，FK 留空）；老的全量形状 `apply_aliyun_slb` 是前两者的
-  组合，留给本进程一次跑完的调用方。任务拓扑（清单层 + 按实例 `chord` 扇出 + 收尾刷软资产）见
-  [`integrations.md`](integrations.md)「SLB 同步的任务拓扑」。
-  命令 `python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]`：默认投递 Celery 编排任务，
-  `--sync` / `--dry-run` 走本进程串行。
-  `--prune` 默认关闭且**只在清单任务里生效**：同一张表可能装着多账号 / 多地域资源，按「没出现」删会
-  跨账号误删；空批（全部采集失败）也不会清空。
+- **同步链路（2026-12 重写，按「要不要参数」拆任务）**：beat 投入口 `ingest.sync_aliyun_slb`
+  只拆发——逐云逐账号投**账号级无参数清单任务**（实例 / 监听 / 证书 / ACL，一次翻页拉全存库）；
+  需要参数的再逐个采集——服务器组清单、实例默认后端、后端健康状态与七层转发规则逐实例
+  （`LoadBalancerId`）、组后端逐组（组 ID）、监听协议参数逐监听（实例 + 端口）。健康状态按
+  「后端标识:后端端口」更新**已存在的**后端行（先到时后端行未落则丢弃，下轮补齐），同一后端
+  挂多个监听记最差状态；规则先删后建、只存目标组 ID。监听清单虽无参数，但身份行挂在实例行上，由
+  实例列表任务落库后续投（实例行缺失的监听跳过，下轮补齐）。落库在
+  `configs/services/cloud_lb.py` 的 `apply_aliyun_*`（写入权归 configs），与任务一一对应；
+  链内任务成功不建 Task、失败补失败记录（每任务独立 task_type，断链下轮补齐）；软资产刷新
+  挂在实例 / 监听清单落库后（协议参数、组后端与运行态不影响 VIP 汇流）。命令 `python manage.py sync_aliyun_slb [--account 云/账号] [--prune] [--dry-run]`：
+  `--prune` 按**账号范围**删（不会跨账号误删），默认关闭。
 - **软资产汇流**：监听按所属实例的服务地址折算成 `VIP#port`，与本地 F5 / A10 的
   `LtmVirtualServer` 在同一套归并里合并；`LoadBalancerService.cloud_instances` 记云实例 ID，
   `devices` 只记本地设备主机名（两个字段分开，避免把云实例当设备展示）。
 - **只读接口**：`/api/configs/aliyun-load-balancers/`、`aliyun-lb-listeners/`、
   `aliyun-protocols/`、`aliyun-profiles/`、`aliyun-lb-server-groups/`、
-  `aliyun-lb-backend-servers/`（写入只由同步命令负责）。
-- **前端页** `/config/cloud-lb`：实例是主表，展开行按实例懒加载「监听 + 协议参数」与
-  「服务器组 + 后端」；修饰对象是账号级清单，放页底独立表（可跨实例复用，挂在实例展开里会重复）。
+  `aliyun-lb-backend-servers/`、`aliyun-lb-default-backends/`（写入只由同步链负责）。
+- **前端页** `/config/cloud-lb`：实例是主表（含来源账号列），展开行按实例懒加载
+  「监听 + 协议参数」与「服务器组 + 后端」；修饰对象是账号级清单，放页底独立表（含来源账号列）。
   展开时才拉详情，避免整页 N+1。
 
 ## API 视图（`api/views.py`）

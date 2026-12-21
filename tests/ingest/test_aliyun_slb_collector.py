@@ -1,11 +1,8 @@
-"""阿里云 SLB 采集器的归一形状：清单层分页 / 详情层逐监听 / 账号级修饰对象 / 单接口降级。
+"""阿里云 SLB 采集器：按采集类型拆分的归一形状（分页 / 监听清单 / 组 / 默认后端 / 单监听详情）。
 
-用假的 slb_call 驱动，不触网（真实调用需要云凭据，只在部署环境跑）。假响应按名称表的
-API 动作名（``ApiSpec.action``）分发，并记下每次调用的动作与参数，用来验证「清单层不按实例
-循环」「四层监听不查转发规则」这类形状约束。
+用假的 ``AliyunASAPI`` 驱动，不触网（真实调用需要云凭据，只在部署环境跑）；假对象的 ``call``
+与通道同签名（``call(api_def, **params)`` + RegionId 注入 + 信封同层应答）。
 """
-
-import pytest
 
 from ingest.collectors.aliyun import slb as collector
 
@@ -28,324 +25,296 @@ BALANCER = {
     "CreateTime": "2026-01-02T03:04:05Z",
 }
 
-#: 账号级监听清单的两条：七层一条（有转发规则）、四层一条（没有）
-LISTENER_ENTRIES = [
-    {"ListenerPort": 443, "ListenerProtocol": "https", "Status": "running", "Description": "web", "LoadBalancerId": "lb-xxxx"},
-    {"ListenerPort": 80, "ListenerProtocol": "tcp", "Status": "running", "LoadBalancerId": "lb-xxxx"},
+CERT = {"ServerCertificateId": "cert-1", "ServerCertificateName": "wild", "Fingerprint": "fp", "CommonName": "*.example.com", "Domain": "example.com", "ExpireTime": "2027-01-01"}
+ACL = {"AclId": "acl-1", "AclName": "allow-office", "AddressIPVersion": "ipv4", "AclEntries": {"AclEntry": [{"entry": "10.0.0.0/8"}]}}
+
+HTTP_LISTENER = {
+    "LoadBalancerId": "lb-xxxx",
+    "ListenerPort": 443,
+    "ListenerProtocol": "https",
+    "Status": "running",
+    "BackendServerPort": 8080,
+    "VServerGroupId": "rsp-1",
+    "Description": "web",
+}
+TCP_LISTENER = {"LoadBalancerId": "lb-xxxx", "ListenerPort": 80, "ListenerProtocol": "tcp", "Status": "running"}
+
+BACKEND = {"ServerId": "i-1", "ServerIp": "10.0.0.1", "Port": 8080, "Weight": 100, "Type": "ecs"}
+MS_BACKENDS = [
+    {"ServerId": "i-1", "ServerIp": "10.0.0.1", "Port": 8080, "Weight": 100, "IsBackup": False},
+    {"ServerId": "i-3", "ServerIp": "10.0.0.3", "Port": 8080, "Weight": 100, "IsBackup": True},
+]
+DEFAULT_BACKENDS = [
+    {"ServerId": "i-9", "ServerIp": "10.0.0.9", "Port": 9090, "Weight": 50, "Type": "ecs"},
+    {"ServerId": "i-8", "ServerIp": "10.0.0.8", "Port": 9091, "Weight": 50, "Type": "eni"},
 ]
 
-#: 详情层的输入：清单层落库后读库拿到的监听行（归一键名，协议是库里的存法）
-DETAIL_INPUT = [
-    {"port": "443", "protocol": "HTTPS", "status": "running", "backend_port": "", "description": "web"},
-    {"port": "80", "protocol": "TCP", "status": "running", "backend_port": "", "description": ""},
-]
+HTTPS_DETAIL = {
+    "Status": "running",
+    "BackendServerPort": 8080,
+    "Scheduler": "wrr",
+    "HealthCheck": "on",
+    "HealthCheckType": "http",
+    "HealthCheckUri": "/health",
+    "ServerCertificateId": "cert-1",
+    "TLSCipherPolicy": "tls-1",
+    "VServerGroupId": "rsp-1",
+    "AclId": "acl-1",
+    "AclType": "white",
+    "AclStatus": "on",
+    "IdleTimeout": 15,
+}
 
 
-def _sequence_call(pages: list, calls: list):
-    """按调用顺序返回预置响应（分页测试用）；同一动作的页数用完给空响应，避免死循环。"""
-
-    def call(account, spec, **params):
-        calls.append((spec.action, params))
-        index = sum(1 for name, _ in calls if name == spec.action) - 1
-        return pages[index] if index < len(pages) else {}
-
-    return call
-
-
-def _enable_aliyun(monkeypatch, overrides: dict | None = None, calls: list | None = None):
-    """让采集器认为阿里云已配置并换上假通道（真实凭据不参与，slb_call 已被替换）。"""
-    from core.models import IntegrationConfig, IntegrationCredential
-
-    row = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou")
-    IntegrationCredential.objects.create(config=row, name="采集", access_key_id="ak", access_key_secret="sk", is_default=True)
-    monkeypatch.setattr(collector, "slb_call", _fake_call(overrides, calls))
-
-
-def _fake_call(overrides: dict | None = None, calls: list | None = None):
-    """按 API 动作名分发的假响应；overrides 可替换单个动作的响应（给 Exception 即模拟失败）。"""
-    overrides = overrides or {}
-    calls = calls if calls is not None else []
-
-    def call(account, spec, **params):
-        assert spec.product == "Slb", f"名称表错配：{spec.product}/{spec.action}"
-        name = spec.action
-        calls.append((name, params))
-        if name in overrides:
-            value = overrides[name]
-            if isinstance(value, Exception):
-                raise value
-            return value
-        if name == "DescribeLoadBalancers":
-            return {"LoadBalancers": {"LoadBalancer": [BALANCER]}}
-        if name == "DescribeLoadBalancerListeners":
-            return {"Listeners": {"Listener": LISTENER_ENTRIES}}
-        if name == "DescribeLoadBalancerHTTPSListenerAttribute":
-            return {
-                "Status": "running",
-                "BackendServerPort": 8080,
-                "Scheduler": "wrr",
-                "HealthCheck": "on",
-                "HealthCheckType": "http",
-                "StickySession": "on",
-                "CookieTimeout": 1800,
-                "TLSCipherPolicy": "tls-1",
-                "ServerCertificateId": "cert-1",
-                "AclId": "acl-1",
-                "VServerGroupId": "rsp-1",
-            }
-        if name == "DescribeLoadBalancerTCPListenerAttribute":
-            return {"Status": "running", "Scheduler": "wrr", "HealthCheck": "off", "VServerGroupId": "rsp-1"}
-        if name == "DescribeHealthStatus":
-            # 同一后端在 80 下异常、在 443 下正常：归一时要取最差的那个
-            status = "abnormal" if params.get("ListenerPort") == 80 else "normal"
-            return {"BackendServers": {"BackendServer": [{"ServerId": "i-1", "Port": 8080, "ServerHealthStatus": status}]}}
-        if name == "DescribeRules":
-            # 转发规则只有七层监听有，四层监听走到这里就是采集器的协议过滤漏了
-            assert params.get("ListenerProtocol") in ("http", "https"), f"四层监听不该查转发规则: {params}"
-            return {
-                "Rules": {
-                    "Rule": [
-                        {"RuleId": "rule-1", "RuleName": "web-rule", "Domain": "www.example.com", "Url": "/api", "VServerGroupId": "rsp-1"},
-                        {"RuleId": "rule-2", "RuleName": "default-rule", "Domain": "www.example.com", "Url": "/old", "VServerGroupId": "rsp-ms-1"},
-                    ]
-                }
-            }
-        if name == "DescribeVServerGroups":
-            return {"VServerGroups": {"VServerGroup": [{"ServerGroupId": "rsp-1", "VServerGroupName": "web-group"}]}}
-        if name == "DescribeVServerGroupAttribute":
-            return {
-                "BackendServers": {
-                    "BackendServer": [
-                        {"ServerId": "i-1", "ServerIp": "10.0.0.1", "Port": 8080, "Weight": 100, "Type": "ecs"},
-                    ]
-                }
-            }
-        if name == "DescribeMasterSlaveServerGroups":
-            return {
-                "MasterSlaveServerGroups": {
-                    "MasterSlaveServerGroup": [
-                        {
-                            "MasterSlaveServerGroupId": "rsp-ms-1",
-                            "MasterSlaveServerGroupName": "ha-group",
-                            "MasterSlaveBackendServers": {
-                                "MasterSlaveBackendServer": [
-                                    {"ServerId": "i-1", "ServerIp": "10.0.0.1", "Port": 8080, "Weight": 100, "IsBackup": False},
-                                    {"ServerId": "i-3", "ServerIp": "10.0.0.3", "Port": 8080, "Weight": 100, "IsBackup": True},
-                                ]
-                            },
-                        }
-                    ]
-                }
-            }
-        if name == "DescribeAccessControlLists":
-            return {"Acls": {"Acl": [{"AclId": "acl-1", "AclName": "white-list", "AddressIPVersion": "ipv4", "AclEntries": {"AclEntry": [{"AclEntryIP": "1.1.1.1/32"}]}}]}}
-        if name == "DescribeServerCertificates":
-            return {
-                "ServerCertificates": {
-                    "ServerCertificate": [{"ServerCertificateId": "cert-1", "ServerCertificateName": "wildcard", "CommonName": "*.example.com", "Fingerprint": "aa:bb"}]
-                }
-            }
-        raise AssertionError(f"未预期的 API 动作: {name}")
-
-    return call
+def _responses() -> dict:
+    """API action 名 → 应答体（信封外层由假对象补）。"""
+    return {
+        "DescribeLoadBalancers": {"LoadBalancers": {"LoadBalancer": [BALANCER]}},
+        "DescribeLoadBalancerAttribute": {"BackendServers": {"BackendServer": DEFAULT_BACKENDS}},
+        "DescribeLoadBalancerListeners": {"Listeners": {"Listener": [HTTP_LISTENER, TCP_LISTENER]}},
+        "DescribeServerCertificates": {"ServerCertificates": {"ServerCertificate": [CERT]}},
+        "DescribeAccessControlLists": {"Acls": {"Acl": [ACL]}},
+        "DescribeVServerGroups": {"VServerGroups": {"VServerGroup": [{"ServerGroupId": "rsp-1", "VServerGroupName": "web-group"}]}},
+        "DescribeMasterSlaveServerGroups": {
+            "MasterSlaveServerGroups": {"MasterSlaveServerGroup": [{"MasterSlaveServerGroupId": "rsp-ms-1", "MasterSlaveServerGroupName": "ha-group"}]}
+        },
+        "DescribeVServerGroupAttribute": {"BackendServers": {"BackendServer": [BACKEND]}},
+        "DescribeMasterSlaveServerGroupAttribute": {"MasterSlaveBackendServers": {"MasterSlaveBackendServer": MS_BACKENDS}},
+        "DescribeLoadBalancerHTTPSListenerAttribute": HTTPS_DETAIL,
+        "DescribeLoadBalancerTCPListenerAttribute": {"Status": "running", "Scheduler": "wrr", "HealthCheck": "off", "VServerGroupId": "rsp-1"},
+    }
 
 
-# ── 清单层：账号级一次翻页 ─────────────────────────────────────────────
+def _patch_api(monkeypatch, overrides: dict | None = None):
+    """把采集器里的 AliyunASAPI 换成假类：按 API action 名分发，overrides 可替换单个响应或抛错。
+
+    Returns:
+        ``(calls, FakeASAPI)``——``calls`` 记录 ``(action, params)``，断言出站参数用。
+    """
+    responses = _responses()
+    responses.update(overrides or {})
+    calls: list[tuple[str, dict]] = []
+
+    class FakeASAPI:
+        region = "cn-hangzhou"
+
+        def __init__(self, account: str):
+            self.account = account
+
+        def call(self, api_def, **params):
+            # 与通道同约定：RegionId 注入、信封与产品字段同层
+            params.setdefault("RegionId", self.region)
+            calls.append((api_def.action, params))
+            payload = responses[api_def.action]
+            if isinstance(payload, Exception):
+                raise payload
+            return {"asapiSuccess": True, **payload}
+
+    monkeypatch.setattr(collector, "AliyunASAPI", FakeASAPI)
+    return calls, FakeASAPI
 
 
-def test_collect_load_balancers_only_touches_instance_api(monkeypatch, db):
-    """实例清单只调 DescribeLoadBalancers：监听与服务器组属别的任务，不在这里顺手带。"""
-    calls: list = []
-    _enable_aliyun(monkeypatch, calls=calls)
+# 账号级清单（无参数，一次拉全）
 
-    instances = collector.collect_load_balancers()
 
-    assert [name for name, _ in calls] == ["DescribeLoadBalancers"]
+def test_collect_instances_normalizes_fields(monkeypatch):
+    calls, _ = _patch_api(monkeypatch)
+    instances = collector.collect_instances("prod/主账号")
+
     assert len(instances) == 1
     instance = instances[0]
     assert (instance["load_balancer_id"], instance["address"], instance["spec_type"]) == ("lb-xxxx", "1.2.3.4", "slb.s2.small")
     assert instance["region_id"] == "cn-hangzhou"
+    assert calls and calls[0][1]["RegionId"] == "cn-hangzhou"
 
 
-def test_paged_walks_every_page(monkeypatch, db):
-    """PageNumber 翻页要走到短页为止：只取第一页等于漏掉后面的实例。"""
-    calls: list = []
-    _enable_aliyun(monkeypatch)
-    monkeypatch.setattr(collector, "PAGE_SIZE", 1)
-    pages = [
-        {"LoadBalancers": {"LoadBalancer": [dict(BALANCER, LoadBalancerId="lb-1")]}},
-        {"LoadBalancers": {"LoadBalancer": [dict(BALANCER, LoadBalancerId="lb-2")]}},
+def test_collect_instances_single_call_without_paging(monkeypatch):
+    # 实例清单单次调用返回全量：不带分页参数、不翻页
+    calls: list[tuple[str, dict]] = []
+
+    class OnceAPI:
+        region = "cn-hangzhou"
+
+        def __init__(self, account):
+            self.account = account
+
+        def call(self, api_def, **params):
+            assert api_def.action == "DescribeLoadBalancers"
+            assert "PageNumber" not in params and "PageSize" not in params
+            calls.append((api_def.action, params))
+            return {"asapiSuccess": True, "LoadBalancers": {"LoadBalancer": [BALANCER, dict(BALANCER, LoadBalancerId="lb-2")]}}
+
+    monkeypatch.setattr(collector, "AliyunASAPI", OnceAPI)
+    instances = collector.collect_instances("prod/主账号")
+    assert [item["load_balancer_id"] for item in instances] == ["lb-xxxx", "lb-2"]
+    assert len(calls) == 1
+
+
+def test_collect_listeners_paginates_by_next_token(monkeypatch):
+    class TokenAPI:
+        region = "cn-hangzhou"
+
+        def __init__(self, account):
+            self.pages = [
+                {"asapiSuccess": True, "Listeners": {"Listener": [HTTP_LISTENER]}, "NextToken": "tok"},
+                {"asapiSuccess": True, "Listeners": {"Listener": [TCP_LISTENER]}},
+            ]
+            self.cursor = 0
+
+        def call(self, api_def, **params):
+            assert api_def.action == "DescribeLoadBalancerListeners"
+            # 账号级无参数调用：不传 LoadBalancerId
+            assert "LoadBalancerId" not in params
+            payload = self.pages[self.cursor]
+            self.cursor += 1
+            # 第二次调用应带上 NextToken
+            if self.cursor == 2:
+                assert params.get("NextToken") == "tok"
+            return payload
+
+    monkeypatch.setattr(collector, "AliyunASAPI", TokenAPI)
+    listeners = collector.collect_listeners("prod/主账号")
+    assert [(item["load_balancer_id"], item["port"], item["protocol"], item["server_group_id"]) for item in listeners] == [
+        ("lb-xxxx", "443", "HTTPS", "rsp-1"),
+        ("lb-xxxx", "80", "TCP", ""),
     ]
-    monkeypatch.setattr(collector, "slb_call", _sequence_call(pages, calls))
-
-    instances = collector.collect_load_balancers()
-
-    assert [instance["load_balancer_id"] for instance in instances] == ["lb-1", "lb-2"]
-    # 满页之后还要再翻一次：第三页拿到空响应（短页）才算翻完
-    assert [params["PageNumber"] for _, params in calls] == [1, 2, 3]
 
 
-def test_collect_listeners_walks_next_token_pages(monkeypatch, db):
-    """监听走 MaxResults / NextToken：不带 LoadBalancerId，一次翻完账号级全量。"""
-    calls: list = []
-    _enable_aliyun(monkeypatch)
-    pages = [
-        {"Listeners": {"Listener": [LISTENER_ENTRIES[0]]}, "NextToken": "t2"},
-        {"Listeners": {"Listener": [LISTENER_ENTRIES[1]]}},
+def test_collect_certificates_and_acls_share_profile_shape(monkeypatch):
+    _patch_api(monkeypatch)
+
+    certs = collector.collect_certificates("prod/主账号")
+    assert certs == [
+        {
+            "profile_id": "cert-1",
+            "name": "wild",
+            "profile_type": "server_certificate",
+            "region": "cn-hangzhou",
+            "payload": {"fingerprint": "fp", "common_name": "*.example.com", "domain": "example.com", "expire_time": "2027-01-01"},
+            "description": "wild",
+        }
     ]
-    monkeypatch.setattr(collector, "slb_call", _sequence_call(pages, calls))
 
-    listeners = collector.collect_listeners()
+    acls = collector.collect_acls("prod/主账号")
+    assert acls[0]["profile_id"] == "acl-1" and acls[0]["profile_type"] == "acl" and acls[0]["region"] == "cn-hangzhou"
+    assert acls[0]["payload"]["entries"] == {"AclEntry": [{"entry": "10.0.0.0/8"}]}
 
-    assert [(listener["load_balancer_id"], listener["port"], listener["protocol"]) for listener in listeners] == [
-        ("lb-xxxx", "443", "HTTPS"),
-        ("lb-xxxx", "80", "TCP"),
+
+# 实例级清单（需要 LoadBalancerId）
+
+
+def test_collect_server_groups_lists_identity_only(monkeypatch):
+    calls, _ = _patch_api(monkeypatch)
+
+    groups = collector.collect_server_groups("prod/主账号", "lb-xxxx")
+    assert groups == [
+        {"server_group_id": "rsp-1", "name": "web-group", "group_type": "vserver"},
+        {"server_group_id": "rsp-ms-1", "name": "ha-group", "group_type": "master_slave"},
     ]
-    assert [name for name, _ in calls] == ["DescribeLoadBalancerListeners"] * 2
-    # 第一页不带 NextToken，拿到 token 后第二页才带上；每页都限了 MaxResults
-    assert "NextToken" not in calls[0][1]
-    assert calls[1][1]["NextToken"] == "t2"
-    assert all(params["MaxResults"] == collector.MAX_RESULTS for _, params in calls)
+    # 列表调用带实例参数，后端不在这里采
+    assert calls[0] == ("DescribeVServerGroups", {"LoadBalancerId": "lb-xxxx", "RegionId": "cn-hangzhou"})
 
 
-def test_collect_listeners_drops_unusable_entries(monkeypatch, db):
-    """没有实例 ID 或没有端口的监听无处可挂，直接丢掉（落库时按实例归组）。"""
-    _enable_aliyun(monkeypatch, {"DescribeLoadBalancerListeners": {"Listeners": {"Listener": [{"ListenerPort": 80}, {"ListenerProtocol": "tcp"}]}}})
+def test_collect_instance_backends_reads_attribute(monkeypatch):
+    _patch_api(monkeypatch)
 
-    assert collector.collect_listeners() == []
-
-
-def test_collect_acls_and_certificates_are_account_level(monkeypatch, db):
-    """ACL 与证书是账号级资源：profile 形状里没有 load_balancer_id，也不按实例查。"""
-    calls: list = []
-    _enable_aliyun(monkeypatch, calls=calls)
-
-    acls = collector.collect_acls()
-    certs = collector.collect_server_certificates()
-
-    assert (acls[0]["profile_id"], acls[0]["profile_type"]) == ("acl-1", "acl")
-    assert "load_balancer_id" not in acls[0]
-    assert (certs[0]["profile_id"], certs[0]["profile_type"]) == ("cert-1", "server_certificate")
-    assert certs[0]["payload"]["common_name"] == "*.example.com"
-    assert [name for name, _ in calls] == ["DescribeAccessControlLists", "DescribeServerCertificates"]
+    backends = collector.collect_instance_backends("prod/主账号", "lb-xxxx")
+    assert [(item["server_id"], item["port"], item["weight"]) for item in backends] == [("i-9", "9090", 50), ("i-8", "9091", 50)]
 
 
-# ── 详情层：按实例、按监听 ─────────────────────────────────────────────
+# 逐个详情（需要组 ID / 实例 + 端口）
 
 
-def test_collect_instance_detail_normalizes_listeners_and_groups(monkeypatch, db):
-    _enable_aliyun(monkeypatch)
+def test_collect_group_backends_covers_both_group_types(monkeypatch):
+    _patch_api(monkeypatch)
 
-    detail = collector.collect_instance_detail(None, "lb-xxxx", DETAIL_INPUT)
+    backends = collector.collect_group_backends("prod/主账号", "vserver", "rsp-1")
+    assert backends == [{"server_id": "i-1", "address": "10.0.0.1", "port": "8080", "weight": 100, "server_type": "ecs", "is_backup": False}]
 
-    https, tcp = detail["listeners"]
-    assert (https["port"], https["protocol"], https["backend_port"]) == ("443", "HTTPS", "8080")
-    assert https["certificate_id"] == "cert-1"
-    assert https["server_group_id"] == "rsp-1"
-    assert https["cookie_timeout"] == 1800
-    assert tcp["health_check"] == {"HealthCheck": "off"}
+    ms_backends = collector.collect_group_backends("prod/主账号", "master_slave", "rsp-ms-1")
+    assert [item["is_backup"] for item in ms_backends] == [False, True]
 
-    groups = {group["server_group_id"]: group for group in detail["server_groups"]}
-    assert groups["rsp-1"]["group_type"] == "vserver"
-    assert groups["rsp-1"]["backends"][0]["server_id"] == "i-1"
-    assert groups["rsp-ms-1"]["group_type"] == "master_slave"
-    assert [backend["is_backup"] for backend in groups["rsp-ms-1"]["backends"]] == [False, True]
 
-    # 健康状态按监听探测，同一后端多监听冲突时取最差
+def test_collect_group_backends_failure_raises_for_task(monkeypatch):
+    _patch_api(monkeypatch, {"DescribeVServerGroupAttribute": RuntimeError("denied")})
+
+    try:
+        collector.collect_group_backends("prod/主账号", "vserver", "rsp-1")
+    except RuntimeError as exc:
+        assert "denied" in str(exc)
+    else:
+        raise AssertionError("应上抛由任务侧补失败记录")
+
+
+def test_collect_listener_detail_merges_listener_and_protocol_fields(monkeypatch):
+    _patch_api(monkeypatch)
+
+    detail = collector.collect_listener_detail("prod/主账号", "lb-xxxx", "443", "https")
+    assert detail["status"] == "running"
+    assert detail["server_group_id"] == "rsp-1"
+    assert detail["scheduler"] == "wrr"
+    assert detail["health_check"] == {"HealthCheck": "on", "HealthCheckType": "http", "HealthCheckUri": "/health"}
+    assert detail["certificate_id"] == "cert-1" and detail["tls_cipher_policy_id"] == "tls-1"
+    assert detail["acl_id"] == "acl-1" and detail["acl_status"] == "on"
+    assert detail["idle_timeout"] == 15
+
+
+def test_collect_listener_detail_unknown_protocol_and_failure(monkeypatch):
+    _patch_api(monkeypatch, {"DescribeLoadBalancerTCPListenerAttribute": RuntimeError("denied")})
+
+    # 未知协议给空 dict；单监听失败也不上抛（身份行已落库，详情下轮再补）
+    assert collector.collect_listener_detail("prod/主账号", "lb-xxxx", "8080", "SCTP") == {}
+    assert collector.collect_listener_detail("prod/主账号", "lb-xxxx", "80", "tcp") == {}
+
+
+HEALTH_BACKENDS = {
+    "BackendServers": {"BackendServer": [{"ServerId": "i-1", "Port": 8080, "ServerHealthStatus": "abnormal"}, {"ServerId": "i-2", "Port": 8080, "ServerHealthStatus": "normal"}]}
+}
+RULES = {"Rules": {"Rule": [{"RuleId": "rule-1", "RuleName": "api", "Domain": "www.example.com", "Url": "/api", "VServerGroupId": "rsp-1"}]}}
+
+
+def test_collect_instance_health_rules_aggregates_worst_status(monkeypatch):
+    """健康状态按监听逐个查、同一后端跨监听记最差；规则只对七层监听查并按 RuleId 去重。"""
+    listeners = [{"port": "443", "protocol": "https"}, {"port": "8443", "protocol": "https"}, {"port": "80", "protocol": "tcp"}]
+
+    class FakeASAPI:
+        region = "cn-hangzhou"
+
+        def __init__(self, account: str):
+            self.account = account
+
+        def call(self, api_def, **params):
+            if api_def.action == "DescribeHealthStatus":
+                assert params["ListenerPort"] in (443, 8443)
+                # 第二个监听同一后端 i-1 状态更差（abnormal > normal）
+                if params["ListenerPort"] == 443:
+                    return {"BackendServers": {"BackendServer": [{"ServerId": "i-1", "Port": 8080, "ServerHealthStatus": "normal"}]}}
+                return {"BackendServers": {"BackendServer": [{"ServerId": "i-1", "Port": 8080, "ServerHealthStatus": "abnormal"}]}}
+            assert api_def.action == "DescribeRules" and params["ListenerProtocol"] == "https"
+            return RULES
+
+    monkeypatch.setattr(collector, "AliyunASAPI", FakeASAPI)
+    detail = collector.collect_instance_health_rules("prod/主账号", "lb-xxxx", listeners)
+
     assert detail["backend_health"] == {"i-1:8080": "abnormal"}
-
-    # 转发规则只从七层监听采到，端口 / 协议按发起查询的监听补齐
-    assert [(rule["rule_id"], rule["domain"], rule["url"], rule["server_group_id"]) for rule in detail["rules"]] == [
-        ("rule-1", "www.example.com", "/api", "rsp-1"),
-        ("rule-2", "www.example.com", "/old", "rsp-ms-1"),
-    ]
-    assert {rule["listener_port"] for rule in detail["rules"]} == {"443"}
+    assert [rule["rule_id"] for rule in detail["rules"]] == ["rule-1"]
+    assert (detail["rules"][0]["listener_port"], detail["rules"][0]["server_group_id"]) == ("443", "rsp-1")
 
 
-def test_detail_without_listeners_skips_per_listener_apis(monkeypatch, db):
-    """没有监听就没有可查的对象：健康与规则接口一次都不该调。"""
-    calls: list = []
-    _enable_aliyun(monkeypatch, calls=calls)
+def test_health_status_failure_leaves_it_empty(monkeypatch):
+    """单监听健康接口失败只留空，不拖垮实例的运行态采集（与 develop 版同一口径）。"""
+    listeners = [{"port": "443", "protocol": "https"}]
 
-    detail = collector.collect_instance_detail(None, "lb-xxxx", [])
+    class FakeASAPI:
+        region = "cn-hangzhou"
 
-    assert detail["listeners"] == []
-    assert detail["backend_health"] == {}
-    assert detail["rules"] == []
-    assert "DescribeHealthStatus" not in [name for name, _ in calls]
-    assert "DescribeRules" not in [name for name, _ in calls]
+        def __init__(self, account: str):
+            self.account = account
 
+        def call(self, api_def, **params):
+            raise RuntimeError("网关超时")
 
-def test_rules_failure_does_not_break_detail(monkeypatch, db):
-    """转发规则拿不到（比如专有云网关没放行该动作）时，监听与服务器组照常返回。"""
-    _enable_aliyun(monkeypatch, {"DescribeRules": RuntimeError("denied")})
+    monkeypatch.setattr(collector, "AliyunASAPI", FakeASAPI)
+    detail = collector.collect_instance_health_rules("prod/主账号", "lb-xxxx", listeners)
 
-    detail = collector.collect_instance_detail(None, "lb-xxxx", DETAIL_INPUT)
-
-    assert detail["rules"] == []
-    assert detail["listeners"]
-
-
-def test_health_status_failure_leaves_it_empty(monkeypatch, db):
-    """健康探测失败不等于后端不健康：状态留空，监听与服务器组照常返回。"""
-    _enable_aliyun(monkeypatch, {"DescribeHealthStatus": RuntimeError("denied")})
-
-    detail = collector.collect_instance_detail(None, "lb-xxxx", DETAIL_INPUT)
-
-    assert detail["backend_health"] == {}
-    assert detail["server_groups"]
-
-
-def test_listener_attribute_failure_keeps_identity_fields(monkeypatch, db):
-    """属性接口挂掉时仍保留监听端口与协议，只是附加字段为空。"""
-    _enable_aliyun(monkeypatch, {"DescribeLoadBalancerHTTPSListenerAttribute": RuntimeError("denied")})
-
-    detail = collector.collect_instance_detail(None, "lb-xxxx", DETAIL_INPUT)
-
-    https = detail["listeners"][0]
-    assert (https["port"], https["protocol"], https["scheduler"]) == ("443", "HTTPS", "")
-    # 属性整块没失败（TCP 那条还在），健康与规则继续按补完的监听查
-    assert detail["backend_health"] == {"i-1:8080": "abnormal"}
-
-
-def test_server_group_failure_does_not_break_detail(monkeypatch, db):
-    _enable_aliyun(monkeypatch, {"DescribeVServerGroups": RuntimeError("denied")})
-
-    detail = collector.collect_instance_detail(None, "lb-xxxx", DETAIL_INPUT)
-
-    assert detail["server_groups"] == []
-    assert detail["listeners"]
-
-
-def test_backend_attribute_failure_leaves_group_without_backends(monkeypatch, db):
-    """单个组的后端查不到只影响那个组：组行照常返回，后端列表为空。"""
-    _enable_aliyun(monkeypatch, {"DescribeVServerGroupAttribute": RuntimeError("denied")})
-
-    groups = {group["server_group_id"]: group for group in collector.collect_instance_detail(None, "lb-xxxx", DETAIL_INPUT)["server_groups"]}
-
-    assert groups["rsp-1"]["backends"] == []
-    assert groups["rsp-ms-1"]["backends"]
-
-
-# ── 账号解析 ─────────────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    "collect",
-    [collector.collect_load_balancers, collector.collect_listeners, collector.collect_acls, collector.collect_server_certificates, collector.collect_instance_detail],
-)
-def test_collect_requires_configured_account(db, collect):
-    with pytest.raises(RuntimeError, match="阿里云未配置"):
-        collect()
-
-
-def test_resolve_account_rejects_unknown_account(db):
-    """显式指定的账号必须在配置里且 AK/SK 齐全：写错名字要当场报，别拿空 AK 去打云。"""
-    from core.models import IntegrationConfig, IntegrationCredential
-
-    row = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou")
-    IntegrationCredential.objects.create(config=row, name="采集", access_key_id="ak", access_key_secret="sk", is_default=True)
-
-    assert collector.resolve_account() == ("prod", "cn-hangzhou")
-    with pytest.raises(RuntimeError, match="凭据不全"):
-        collector.resolve_account("不存在的账号")
+    assert detail == {"backend_health": {}, "rules": []}

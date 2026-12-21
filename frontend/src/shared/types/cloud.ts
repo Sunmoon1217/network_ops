@@ -8,9 +8,10 @@
  * 全部只读：写入由后端 manage.py sync_aliyun_slb / sync_aliyun_vpc 负责。
  */
 
-/** 云 SLB 实例（云侧的「设备」） */
+/** 云 SLB 实例（云侧的「设备」）；account 是采集来源账号（云/账号） */
 export interface AliyunLoadBalancer {
   id: number
+  account: string
   load_balancer_id: string
   load_balancer_name: string
   load_balancer_status: string
@@ -75,14 +76,13 @@ export interface AliyunProtocol {
   updated_at: string
 }
 
-/** 修饰对象类型：访问控制列表 / 服务器证书 */
+/** 修饰对象类型：访问控制列表 / 服务器证书（账号级清单） */
 export type AliyunProfileType = 'acl' | 'server_certificate'
 
-/** 实例级修饰对象（可被多个实例复用） */
+/** 账号级修饰对象（证书 / ACL，按 account+profile_id 唯一，可跨实例复用） */
 export interface AliyunProfile {
   id: number
-  load_balancer: number | null
-  load_balancer_id: string
+  account: string
   profile_id: string
   name: string
   profile_type: AliyunProfileType
@@ -134,6 +134,20 @@ export interface AliyunLbRule {
   domain: string
   url: string
   server_group_id: string
+  created_at: string
+  updated_at: string
+}
+
+/** 实例默认后端服务器组（没挂组的监听直接打这组成员） */
+export interface AliyunLbDefaultBackend {
+  id: number
+  load_balancer: number
+  load_balancer_id: string
+  server_id: string
+  address: string
+  port: string
+  weight: number | null
+  server_type: string
   created_at: string
   updated_at: string
 }

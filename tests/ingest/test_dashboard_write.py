@@ -10,6 +10,7 @@ from django.utils import timezone
 from core.models import Task
 from ingest import tasks as ingest_tasks
 from ingest.models import CollectionRun, DashboardMetric, ItsmCase
+from ingest.tasks import dashboard as dashboard_tasks
 
 
 def test_write_task_name_matches_settings():
@@ -18,14 +19,14 @@ def test_write_task_name_matches_settings():
 
 def test_resolve_payload_a_returns_as_is():
     payload = {"source": "zabbix"}
-    assert ingest_tasks._resolve_payload(payload) is payload
+    assert dashboard_tasks._resolve_payload(payload) is payload
 
 
 def test_resolve_payload_c_reads_redis_key():
     client = MagicMock()
     client.get.return_value = json.dumps({"source": "autotask"})
-    with patch.object(ingest_tasks, "_dashboard_redis", return_value=client):
-        result = ingest_tasks._resolve_payload({"__redis_key__": "dashboard:batch:x"})
+    with patch.object(dashboard_tasks, "_dashboard_redis", return_value=client):
+        result = dashboard_tasks._resolve_payload({"__redis_key__": "dashboard:batch:x"})
     assert result == {"source": "autotask"}
     client.delete.assert_called_once_with("dashboard:batch:x")
 
@@ -33,8 +34,8 @@ def test_resolve_payload_c_reads_redis_key():
 def test_resolve_payload_c_missing_key_fails_loud():
     client = MagicMock()
     client.get.return_value = None
-    with patch.object(ingest_tasks, "_dashboard_redis", return_value=client), pytest.raises(ValueError, match="已过期或丢失"):
-        ingest_tasks._resolve_payload({"__redis_key__": "dashboard:batch:x"})
+    with patch.object(dashboard_tasks, "_dashboard_redis", return_value=client), pytest.raises(ValueError, match="已过期或丢失"):
+        dashboard_tasks._resolve_payload({"__redis_key__": "dashboard:batch:x"})
 
 
 @pytest.mark.django_db(transaction=True)
@@ -109,7 +110,7 @@ def test_write_payload_resolve_failure_records_task():
     """payload 解析失败（Redis key 过期）也要进任务表，而不是只在 Celery 里红一次。"""
     client = MagicMock()
     client.get.return_value = None
-    with patch.object(ingest_tasks, "_dashboard_redis", return_value=client), pytest.raises(ValueError, match="已过期或丢失"):
+    with patch.object(dashboard_tasks, "_dashboard_redis", return_value=client), pytest.raises(ValueError, match="已过期或丢失"):
         ingest_tasks.write_dashboard({"__redis_key__": "dashboard:batch:missing"})
 
     task = Task.objects.get(task_type=settings.DASHBOARD_WRITE_TASK_TYPE)

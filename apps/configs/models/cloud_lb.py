@@ -9,9 +9,14 @@ from django.db import models
 
 
 class AliyunLoadBalancer(models.Model):
-    """阿里云 SLB 实例：监听与服务器组的归属（云侧的「设备」）。"""
+    """阿里云 SLB 实例：监听与服务器组的归属（云侧的「设备」）。
 
-    load_balancer_id = models.CharField(max_length=64, unique=True, verbose_name="实例 ID")
+    ``account`` 是采集来源账号（复合键 ``云/账号``：一朵云一个实例行，云内凭证子表的
+    每条 AK/SK 是一个资源集账号）；唯一键带上 account，让按账号 prune 有落点。
+    """
+
+    account = models.CharField(max_length=128, default="", verbose_name="采集账号")
+    load_balancer_id = models.CharField(max_length=64, verbose_name="实例 ID")
     load_balancer_name = models.CharField(max_length=128, blank=True, default="", verbose_name="名称")
     load_balancer_status = models.CharField(max_length=32, blank=True, default="", verbose_name="实例状态")
     business_status = models.CharField(max_length=32, blank=True, default="", verbose_name="业务状态")
@@ -34,7 +39,8 @@ class AliyunLoadBalancer(models.Model):
     class Meta:
         verbose_name = "阿里云负载均衡"
         verbose_name_plural = verbose_name
-        ordering = ("load_balancer_id",)
+        ordering = ("account", "load_balancer_id")
+        constraints = (models.UniqueConstraint(fields=("account", "load_balancer_id"), name="uni_aliyun_lb_account_instance"),)
 
     def __str__(self):
         return f"{self.load_balancer_name or self.load_balancer_id}"
@@ -45,18 +51,17 @@ class AliyunProfile(models.Model):
 
     与本地 ``LtmProfile`` 同构：``profile_type`` 是类型，``payload`` 装各自专有内容
     （ACL 条目 / 证书指纹与域名），不为每类再开一张表。
-    ``load_balancer`` 可空且同步侧一律留空：ACL 与证书是账号级资源，跨实例复用。
-
-    曾有 ``tls_cipher`` 一类（阿里云 ``ListTLSCipherPolicies``），因现场环境该动作不可用而
-    移除；监听上的策略 ID 在 ``AliyunProtocol.tls_cipher_policy_id``，来自监听属性接口。
+    ``account`` 是采集来源账号（复合键 ``云/账号``）：证书 / ACL 是**账号级清单**
+    （同账号同地域共享、可跨实例复用），不挂实例，按 (account, profile_id) 做自然键。
     """
 
     ACL = "acl"
     SERVER_CERTIFICATE = "server_certificate"
     PROFILE_TYPE_CHOICES = ((ACL, "访问控制列表"), (SERVER_CERTIFICATE, "服务器证书"))
 
-    load_balancer = models.ForeignKey(AliyunLoadBalancer, on_delete=models.CASCADE, null=True, blank=True, related_name="profiles", verbose_name="所属实例")
-    profile_id = models.CharField(max_length=128, unique=True, verbose_name="对象 ID")
+    account = models.CharField(max_length=128, default="", verbose_name="采集账号")
+    region = models.CharField(max_length=32, blank=True, default="", verbose_name="地域")
+    profile_id = models.CharField(max_length=128, verbose_name="对象 ID")
     name = models.CharField(max_length=128, blank=True, default="", verbose_name="名称")
     profile_type = models.CharField(max_length=20, choices=PROFILE_TYPE_CHOICES, verbose_name="类型")
     payload = models.JSONField(default=dict, blank=True, verbose_name="对象内容")
@@ -69,6 +74,7 @@ class AliyunProfile(models.Model):
         verbose_name = "阿里云 SLB 修饰对象"
         verbose_name_plural = verbose_name
         ordering = ("profile_type", "name", "profile_id")
+        constraints = (models.UniqueConstraint(fields=("account", "profile_id"), name="uni_aliyun_profile_account_id"),)
 
     def __str__(self):
         return f"{self.get_profile_type_display()} {self.name or self.profile_id}"
@@ -202,8 +208,8 @@ class AliyunLbBackendServer(models.Model):
     class Meta:
         verbose_name = "阿里云 SLB 后端服务器"
         verbose_name_plural = verbose_name
-        constraints = (models.UniqueConstraint(fields=["server_group", "server_id", "port"], name="uni_aliyun_lb_backend_group_server_port"),)
         ordering = ("server_group", "server_id", "port")
+        constraints = (models.UniqueConstraint(fields=["server_group", "server_id", "port"], name="uni_aliyun_lb_backend_group_server_port"),)
 
     def __str__(self):
         return f"{self.server_id}:{self.port}"
@@ -236,3 +242,30 @@ class AliyunLbRule(models.Model):
 
     def __str__(self):
         return f"{self.rule_id} {self.domain}{self.url}"
+
+
+class AliyunLbDefaultBackend(models.Model):
+    """实例的默认后端服务器组（「实例有个单独的 BackendServers 属性」）：
+
+    没有挂 VServerGroup / 主备组的监听直接把流量打到这组成员上（``DescribeLoadBalancerAttribute``
+    的 ``BackendServers``）。与 ``AliyunLbBackendServer`` 同构但没有 ``is_backup``，归属是实例不是组。
+    """
+
+    load_balancer = models.ForeignKey(AliyunLoadBalancer, on_delete=models.CASCADE, related_name="default_backends", verbose_name="所属实例")
+    server_id = models.CharField(max_length=128, verbose_name="后端 ID")
+    address = models.CharField(max_length=64, blank=True, default="", verbose_name="后端地址")
+    port = models.CharField(max_length=15, blank=True, default="", verbose_name="后端端口")
+    weight = models.IntegerField(null=True, blank=True, verbose_name="权重")
+    server_type = models.CharField(max_length=16, blank=True, default="", verbose_name="后端类型")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "阿里云 SLB 默认后端"
+        verbose_name_plural = verbose_name
+        constraints = (models.UniqueConstraint(fields=("load_balancer", "server_id", "port"), name="uni_aliyun_lb_default_backend_instance_server_port"),)
+        ordering = ("load_balancer", "server_id", "port")
+
+    def __str__(self):
+        return f"{self.server_id}:{self.port}"

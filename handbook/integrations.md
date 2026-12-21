@@ -44,6 +44,13 @@ apps/core/integrations/
 `enabled` 四个字段；消费方一律看 `enabled`，未配置时抛 `ImproperlyConfigured`
 （Dify 推送接口据此返回 503）。变量与配置项清单见 [`settings.md`](settings.md)。
 
+**阿里云的账号口径（2026-12 起）**：一朵云 = 一个实例行（`system=aliyun, instance=<云名>`，
+region / endpoints 挂行上），云内**凭证子表的每条启用 AK/SK 是一个资源集账号**（主账号 /
+子账号 / 子公司各覆盖一套资源）。SLB / VPC 采集按「云 × 账号」循环：账号清单用
+`load_aliyun_accounts()`（返回项带复合键 `key = "云/账号"`），单账号解析用
+`resolve_aliyun_account(key)`（只传云名回落到该云默认凭证，兼容旧口径）。
+`load_aliyun_config()` 仍返回「每实例行一套默认凭证」的旧形状，供 Zabbix 式单账号消费方。
+
 另有 `alarm_push`（告警推送，2026-12 新增）：告警转发下游的接收地址（`base_url`）与可选
 Token（默认凭证），读取层 `load_alarm_push_config` / `aload_alarm_push_config` 已就绪，
 转发链路（富化后推送）尚未实现——告警接收见 `/api/analysis/alarms/webhook/<source>/`。
@@ -214,30 +221,36 @@ def ready(self):
 云资源缓存表（`AliyunVPC` / `AliyunVSwitch` / `AliyunLoadBalancer`）在 assets，见
 [`assets.md`](assets.md)「云资源缓存」：通道与数据分属两个域。
 
-### SLB 同步的任务拓扑（`ingest.tasks`）
+### SLB 同步的任务拓扑（`ingest/tasks/aliyun_slb.py`，业务在 `ingest/services/slb_sync.py`）
 
-同步是外部调用密集、纯 I/O 等待的活。旧实现一条任务串行跑完「清单 + 每实例逐监听查属性 / 健康 /
-规则」，50 个实例就是上千次往返、单任务几十分钟，驻留内存还是一份全量账号数据。现在按**调用口径**
-拆开——账号级能一次翻页拿全量的一律一次拿完，只能按实例 / 按监听查的才扇出：
+同步是外部调用密集、纯 I/O 等待的活。按「要不要参数」拆任务：账号级能一次拉全的一律一次拉完，
+只能按实例 / 按组 / 按监听查的才逐个拆出去；入口只拆发，链内任务自行衔接下一跳：
 
 | 任务 | 名字 | 口径 |
 |------|------|------|
-| `sync_aliyun_slb` | `ingest.sync_aliyun_slb` | beat / 命令投递的编排入口：只投下面三个清单层任务，自己不碰外部接口、不等子任务 |
-| `sync_aliyun_slb_acls` / `sync_aliyun_slb_certificates` | `ingest.sync_aliyun_slb_{acls,certificates}` | 账号级一次翻页 → `apply_aliyun_profiles`（不挂实例） |
-| `sync_aliyun_slb_inventory` | `ingest.sync_aliyun_slb_inventory` | 实例 + 监听清单落库，再按**本轮采集到的实例 ID** 用 `chord` 扇出详情任务 |
-| `sync_aliyun_slb_detail` | `ingest.sync_aliyun_slb_detail` | 单实例的监听属性 / 服务器组 / 后端健康 / 转发规则；监听清单从库里读 |
-| `finalize_aliyun_slb` | `ingest.finalize_aliyun_slb` | `chord` 收尾：刷一次软资产 |
+| `sync_aliyun_slb` | `ingest.sync_aliyun_slb` | beat / 命令投递的编排入口：逐账号投三个账号级清单任务，自己不碰外部接口 |
+| `collect_aliyun_slb_instances` | `ingest.collect_aliyun_slb_instances` | 实例清单一次拉全落库（prune 限本账号本轮地域）→ 续投监听清单 + 逐实例四类任务 |
+| `collect_aliyun_slb_listeners` | `ingest.collect_aliyun_slb_listeners` | 监听清单 `NextToken` 翻页一次拉全（不带 `LoadBalancerId`），逐监听投协议参数任务 |
+| `collect_aliyun_slb_certificates` / `collect_aliyun_slb_acls` | `ingest.collect_aliyun_slb_{certificates,acls}` | 账号级修饰对象翻页拉全 → `apply_aliyun_profiles`（按 account+profile_id 唯一，不挂实例） |
+| `collect_aliyun_slb_server_groups` | `ingest.collect_aliyun_slb_server_groups` | 单实例的普通组 + 主备组两个列表接口，组身份行落库 → 逐组投后端任务 |
+| `collect_aliyun_slb_group_detail` | `ingest.collect_aliyun_slb_group_detail` | 单服务器组的后端成员（组属性接口），先删后建 |
+| `collect_aliyun_slb_instance_backends` | `ingest.collect_aliyun_slb_instance_backends` | 单实例默认后端（`DescribeLoadBalancerAttribute` 的 `BackendServers`），先删后建 |
+| `collect_aliyun_slb_instance_health_rules` | `ingest.collect_aliyun_slb_instance_health_rules` | 单实例运行态：后端健康状态（逐监听查、同后端取最差）+ 七层转发规则；监听清单从库里读 |
+| `collect_aliyun_slb_listener_detail` | `ingest.collect_aliyun_slb_listener_detail` | 单监听协议参数（四协议属性接口），更新监听行 + upsert 协议块 |
 
-- **为什么能用 `chord`**：result backend 是 Redis，收尾回调有落点。改成各自独立任务各自刷，会把
-  `sync_soft_assets` 的全量归并跑 N 次。
-- **详情任务不抛异常**：`chord` 的子任务抛出去收尾就不执行了，一个实例的接口不可用不该让整批的
-  软资产刷新停摆；失败只记日志 + 失败记录并返回 `ok=False`，收尾只在**全部**失败时补一条汇总记录。
-- **`prune` 只在清单任务生效**：只有它看得到本账号的完整实例集合，详情任务看到的是子集，按
-  「没出现」删会误删。扇出同理用本轮清单的 ID，不用全表——同一张表可能装着别的账号 / 地域的实例。
-- 本进程串行版本 `run_aliyun_slb_sync` 保留给 `manage.py sync_aliyun_slb --sync` / `--dry-run`：
-  试算靠事务回滚，既不刷软资产也不投递任何子任务。
-- 监听清单走账号级 `DescribeLoadBalancerListeners` 的 `MaxResults` / `NextToken` 翻页，**不带
-  `LoadBalancerId`**：旧实现逐实例查监听，是串行等待的主要来源之一。
+- **业务与任务分两层**：采集 → 落库的组合步骤全部在 `ingest/services/slb_sync.py`（`sync_*` 函数，
+  不 import celery），任务体只做投递衔接与失败口径；本进程全链 `slb_sync.run_sync` 保留给
+  `manage.py sync_aliyun_slb --sync` / `--dry-run`（试算靠事务回滚，不刷软资产也不投子任务），
+  与拆分链共用同一批 `sync_*` 步骤。
+- **失败口径**：链内任务成功不建 Task，失败才补失败记录（`record_failed_task`，每任务独立
+  task_type）；任务失败即断链（后续不投），下一轮同步补齐——监听行缺失跳过、健康状态匹配不到
+  后端行丢弃，都是这个口径。
+- **`prune` 只在实例清单任务生效**：只有它看得到本账号的完整实例集合，其余任务看到的是子集，
+  按「没出现」删会误删；prune 范围 = 本账号 × 本轮出现过的地域。
+- **软资产刷新**：挂在实例 / 监听清单落库后（`request_soft_asset_sync`，事务提交后全量归并）。
+- **账号口径**：一朵云 = 一个实例行，云内每条启用 AK/SK 凭证是一个资源集账号（`account = 云/账号`
+  复合键）；入口按 `load_aliyun_accounts()` 缺省**全部账号**循环拆发，单账号用
+  `resolve_aliyun_account(key)`。实例与修饰对象按 `(account, 资源 ID)` 唯一。
 
 
 ## 与「被管设备连接」的边界

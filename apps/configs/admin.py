@@ -10,6 +10,7 @@ from django.contrib import admin
 from configs.models import (
     AddressBook,
     AliyunLbBackendServer,
+    AliyunLbDefaultBackend,
     AliyunLbListener,
     AliyunLbRule,
     AliyunLbServerGroup,
@@ -614,9 +615,9 @@ class ArpMacAdmin(admin.ModelAdmin):
 # 云平台 SLB 配置行：大 JSON（health_check）不进列表
 @admin.register(AliyunLoadBalancer)
 class AliyunLoadBalancerAdmin(admin.ModelAdmin):
-    list_display = ("load_balancer_id", "load_balancer_name", "load_balancer_status", "address", "address_type", "vpc_id", "region_id")
-    list_filter = ("load_balancer_status", "address_type", "network_type", "region_id")
-    search_fields = ("load_balancer_id", "load_balancer_name", "address", "vpc_id")
+    list_display = ("load_balancer_id", "load_balancer_name", "load_balancer_status", "address", "address_type", "vpc_id", "region_id", "account")
+    list_filter = ("load_balancer_status", "address_type", "network_type", "region_id", "account")
+    search_fields = ("load_balancer_id", "load_balancer_name", "address", "vpc_id", "account")
 
 
 @admin.register(AliyunLbListener)
@@ -641,11 +642,10 @@ class AliyunProtocolAdmin(admin.ModelAdmin):
 
 @admin.register(AliyunProfile)
 class AliyunProfileAdmin(admin.ModelAdmin):
-    list_display = ("profile_id", "name", "profile_type", "load_balancer")
-    list_filter = ("profile_type", ("load_balancer", admin.RelatedOnlyFieldListFilter))
-    autocomplete_fields = ("load_balancer",)
-    search_fields = ("profile_id", "name", "load_balancer__load_balancer_id")
-    list_select_related = ("load_balancer",)
+    # 账号级清单：证书 / ACL 按账号采集（复合键 云/账号），不挂实例
+    list_display = ("profile_id", "name", "profile_type", "account")
+    list_filter = ("profile_type", "account")
+    search_fields = ("profile_id", "name", "account")
 
 
 @admin.register(AliyunLbServerGroup)
@@ -672,4 +672,12 @@ class AliyunLbRuleAdmin(admin.ModelAdmin):
     list_filter = ("listener_protocol", ("load_balancer", admin.RelatedOnlyFieldListFilter))
     autocomplete_fields = ("load_balancer",)
     search_fields = ("rule_id", "rule_name", "domain", "url", "server_group_id")
+
+@admin.register(AliyunLbDefaultBackend)
+class AliyunLbDefaultBackendAdmin(admin.ModelAdmin):
+    # 默认后端服务器组：没挂组的监听直接打这组成员
+    list_display = ("server_id", "address", "port", "weight", "server_type", "load_balancer")
+    list_filter = ("server_type", ("load_balancer", admin.RelatedOnlyFieldListFilter))
+    autocomplete_fields = ("load_balancer",)
+    search_fields = ("server_id", "address", "load_balancer__load_balancer_id")
     list_select_related = ("load_balancer",)

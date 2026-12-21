@@ -1,102 +1,86 @@
-"""阿里云 SLB 采集：只调 API、归一成可 JSON 序列化的 dict，不碰数据库。
+"""阿里云 SLB 采集：按采集类型拆分的薄函数，只调 API、归一成可 JSON 序列化的 dict，不碰数据库。
 
-**分两层采集**，因为两者的调用形状根本不同：
-
-- 清单层（实例 / 监听 / ACL / 证书）走分页接口**一次拿账号级全量**——``DescribeLoadBalancerListeners``
-  的 ``LoadBalancerId`` 是可选的，不带它就一次翻完全账号监听，省掉「每实例一次」的那一轮；
-- 详情层（服务器组 / 监听属性 / 后端健康 / 转发规则）只能按实例、甚至按监听查，所以按实例扇出。
-
-调用的 API 只引用 core 的名称表（``aliyunapi.slb.*``），本模块不 import 产品 SDK；
-出站通道与名称表见 handbook/integrations.md「阿里云通道」。落库在
-``configs.services.cloud_lb``（写入权归 configs），投递拓扑见 ``ingest.tasks`` 的阿里云 SLB 段。
-调用的接口与归一形状（listeners / server_groups 的字段来源）见 handbook/assets.md「云平台 SLB」。
+按「要不要参数」分两层，与 ``ingest.tasks.aliyun_slb`` 的拆分任务一一对应：实例 / 监听清单 /
+证书 / ACL 是**账号级列表**（不传资源参数）；监听与证书 / ACL 分页拉全，实例单次调用返回全量
+（不翻页）。服务器组清单与实例默认后端、后端健康状态与转发规则要 ``LoadBalancerId``（逐实例），
+组后端要组 ID（逐组）、监听协议参数要实例 + 端口（逐监听）。
+``account`` 是复合键 ``云/账号``（一朵云 = ``core.IntegrationConfig`` 一个实例行，云内凭证子表
+每条 AK/SK 是一个资源集账号）。出站统一走 ``AliyunASAPI``，API 定义在 ``core.integrations.aliyun.client``
+的 ``aliyunapi`` 名称表（不引用产品 SDK）；落库在 ``configs.services.cloud_lb``。
+接口清单与分页参数见 handbook/assets.md「云平台 SLB」。
 """
 
 from __future__ import annotations
 
 from logging import getLogger
-from typing import Any
 
-from core.integrations.aliyun import ApiSpec, aliyunapi, slb_call
+from core.integrations.aliyun.client import AliyunASAPI, aliyunapi
 
 logger = getLogger(__name__)
 
-#: PageNumber 分页每页条数（DescribeLoadBalancers / ACL / 服务器证书）
-PAGE_SIZE = 100
+#: 证书 / ACL 清单接口的每页条数——不能超过 API 上限（50），超限会被钳制，
+#: 按「整页才算满页」的翻页判定会提前停
+ACL_PAGE_SIZE = 50
 
-#: NextToken 分页每页条数（DescribeLoadBalancerListeners 是账号级接口，走 MaxResults / NextToken）
-MAX_RESULTS = 500
+#: NextToken 分页接口的单页条数（DescribeLoadBalancerListeners 取值 1~100）
+MAX_RESULTS = 100
 
-#: 协议 → 属性查询 API；四层与七层的健康检查字段不通用
-_LISTENER_APIS: dict[str, ApiSpec] = {
-    "tcp": aliyunapi.slb.tcp_listener,
-    "udp": aliyunapi.slb.udp_listener,
-    "http": aliyunapi.slb.http_listener,
-    "https": aliyunapi.slb.https_listener,
+#: 协议 → 监听详情 API（四层与七层的健康检查字段不通用）
+LISTENER_DETAIL_APIS = {
+    "TCP": aliyunapi.slb.tcp_listener,
+    "UDP": aliyunapi.slb.udp_listener,
+    "HTTP": aliyunapi.slb.http_listener,
+    "HTTPS": aliyunapi.slb.https_listener,
 }
+
+#: 健康状态接口认的协议集合（与监听详情一致：tcp / udp / http / https）
+_HEALTH_PROTOCOLS = ("tcp", "udp", "http", "https")
+
+#: 七层协议（只有这两种监听有转发规则）
+_LAYER7_PROTOCOLS = ("http", "https")
+
+#: 健康状态归并时的「最差优先」排序：同一后端挂在多个监听下记最差的一个
+_HEALTH_RANK = {"normal": 0, "unavailable": 1, "abnormal": 2}
 
 #: 每个协议参与归一的健康检查字段
 _HTTP_HEALTH_KEYS = ("HealthCheck", "HealthCheckType", "HealthCheckUri", "HealthCheckDomain", "HealthCheckHttpCode")
 _L4_HEALTH_KEYS = ("HealthCheck", "HealthCheckType", "HealthCheckConnectPort", "HealthCheckConnectTimeout", "HealthyThreshold", "UnhealthyThreshold")
 
-#: 只有七层监听有转发规则（按域名 / 路径分流），四层没有
-_LAYER7_PROTOCOLS = ("http", "https")
+
+def _items(payload: dict, container: str, key: str) -> list[dict]:
+    """取 ``{container: {key: [...]}}`` 嵌套列表；``container`` 直接是数组的形状也兼容。"""
+    raw = payload.get(container)
+    if isinstance(raw, list):
+        return [entry for entry in raw if isinstance(entry, dict)]
+    if isinstance(raw, dict):
+        inner = raw.get(key) or []
+        return [entry for entry in inner if isinstance(entry, dict)]
+    return []
 
 
-#: ``DescribeHealthStatus`` 的 ServerHealthStatus 取值排序；后端挂在多个监听下时取最差的那个
-_HEALTH_RANK = {"normal": 0, "unavailable": 1, "abnormal": 2}
-
-
-def resolve_account(account: str | None = None) -> tuple[str, str]:
-    """解析出可用的账号名与 region；``account`` 未给时取第一个凭据齐全的账号。
-
-    Args:
-        account: 账号名（``IntegrationConfig.instance``）。显式给了就**必须**是配置里凭据齐全的
-            账号——写错的账号名会在这里直接报错，而不是拿着空 AK 去打云拿一个看不懂的签名错误。
-
-    Returns:
-        ``(account, region)``——region 供实例行在云侧未返回 ``RegionId`` 时兜底。
-
-    Raises:
-        RuntimeError: 阿里云未配置，或指定账号不存在 / 凭据不全。
-    """
-    from core.integrations.config import load_aliyun_config
-
-    cfg = load_aliyun_config()
-    if not cfg["enabled"]:
-        raise RuntimeError("阿里云未配置：请在后台「外部连接配置」中填写 region 与至少一套 AK/SK")
-    accounts = cfg["accounts"]
-    account = account or next((name for name, cred in accounts.items() if cred["access_key_id"] and cred["access_key_secret"]), "")
-    cred = accounts.get(account) or {}
-    if not (cred.get("access_key_id") and cred.get("access_key_secret")):
-        raise RuntimeError(f"阿里云账号 {account or '(空)'} 未配置或凭据不全：请在后台「外部连接配置」为该 instance 填写完整 AK/SK")
-    return account, cfg["region"]
-
-
-def _paged(account: str, spec: ApiSpec, group_key: str, item_key: str, **params: Any) -> list[dict]:
-    """按 PageNumber / PageSize 翻页取全量（实例 / ACL / 服务器证书三个清单接口同构）。"""
+def _page_items(api: AliyunASAPI, api_def, container: str, key: str, *, page_size: int, **extra) -> list[dict]:
+    """PageNumber / PageSize 翻页的列表（证书 / ACL 清单）。"""
     items: list[dict] = []
     page = 1
     while True:
-        payload = slb_call(account, spec, PageNumber=page, PageSize=PAGE_SIZE, **params)
-        batch = (payload.get(group_key) or {}).get(item_key) or []
+        payload = api.call(api_def, PageNumber=page, PageSize=page_size, **extra)
+        batch = _items(payload, container, key)
         items.extend(batch)
-        if len(batch) < PAGE_SIZE:
+        if len(batch) < page_size:
             return items
         page += 1
 
 
-def _token_paged(account: str, spec: ApiSpec, group_key: str, item_key: str, **params: Any) -> list[dict]:
-    """按 MaxResults / NextToken 翻页取全量（监听接口没有 PageNumber，只认 NextToken）。"""
+def _token_items(api: AliyunASAPI, api_def, container: str, key: str, *, page_size: int = MAX_RESULTS, **extra) -> list[dict]:
+    """MaxResults + NextToken 翻页的列表（监听清单）。"""
     items: list[dict] = []
     token = ""
     while True:
-        call_params: dict[str, Any] = {**params, "MaxResults": MAX_RESULTS}
+        params = {**extra, "MaxResults": page_size}
         if token:
-            call_params["NextToken"] = token
-        payload = slb_call(account, spec, **call_params)
-        items.extend((payload.get(group_key) or {}).get(item_key) or [])
-        # 无 NextToken 即最后一页；只按 token 判结束，不按条数（账号级接口末页可能正好给满）
+            params["NextToken"] = token
+        payload = api.call(api_def, **params)
+        items.extend(_items(payload, container, key))
         token = str(payload.get("NextToken") or "")
         if not token:
             return items
@@ -104,52 +88,225 @@ def _token_paged(account: str, spec: ApiSpec, group_key: str, item_key: str, **p
 
 def _health_check(attribute: dict, protocol: str) -> dict:
     """两种协议的臃肿健康检查字段归一成同一形状（只留非空项）。"""
-    keys = _HTTP_HEALTH_KEYS if protocol.lower() in ("http", "https") else _L4_HEALTH_KEYS
+    keys = _HTTP_HEALTH_KEYS if protocol.upper() in ("HTTP", "HTTPS") else _L4_HEALTH_KEYS
     return {key: attribute[key] for key in keys if attribute.get(key) is not None}
 
 
-def _listener_attribute(account: str, load_balancer_id: str, protocol: str, port: str) -> dict:
-    """单个监听的属性；未知协议或单次失败返回空 dict（不拖垮整个实例）。"""
-    api = _LISTENER_APIS.get(protocol.lower())
-    if api is None:
-        return {}
-    try:
-        return slb_call(account, api, LoadBalancerId=load_balancer_id, ListenerPort=int(port))
-    except Exception as exc:
-        logger.warning("SLB 监听属性采集失败 %s %s:%s - %s", load_balancer_id, protocol, port, exc)
-        return {}
-
-
-def _listener_from_api(entry: dict, load_balancer_id: str = "") -> dict:
-    """监听清单归一：只含 ``DescribeLoadBalancerListeners`` 给的字段。
-
-    ``load_balancer_id`` 在账号级翻页时由应答自带，按实例查时由调用方补。
-    """
+def _backend(backend: dict) -> dict:
+    """后端成员归一（组后端与实例默认后端同一形状）。"""
     return {
-        "load_balancer_id": load_balancer_id or str(entry.get("LoadBalancerId") or ""),
-        "port": str(entry.get("ListenerPort") or ""),
-        "protocol": str(entry.get("ListenerProtocol") or "").upper(),
-        "status": str(entry.get("Status") or ""),
-        "backend_port": str(entry.get("BackendServerPort") or ""),
-        "description": str(entry.get("Description") or ""),
+        "server_id": str(backend.get("ServerId") or backend.get("ServerIp") or ""),
+        "address": str(backend.get("ServerIp") or ""),
+        "port": str(backend.get("Port") or ""),
+        "weight": backend.get("Weight"),
+        "server_type": str(backend.get("Type") or "ecs"),
+        "is_backup": bool(backend.get("IsBackup")),
     }
 
 
-def _with_attribute(listener: dict, attribute: dict) -> dict:
-    """在监听清单上补属性接口的字段：关联服务器组与全部协议参数（落 ``AliyunProtocol``）。
+# 账号级列表（无参数，一次拉全）
 
-    属性接口拿不到时保留清单里的身份字段、附加字段留空——「没采到」不等于「不配」。
+
+def collect_instances(account: str) -> list[dict]:
+    """账号下全部 SLB 实例：``aliyunapi.slb.list`` 单次调用返回全量（不翻页），归一成实例行 dict
+    （不含监听与服务器组）。
     """
-    protocol = str(listener.get("protocol") or "")
+    api = AliyunASAPI(account)
+    payload = api.call(aliyunapi.slb.list)
+    instances = []
+    for entry in _items(payload, "LoadBalancers", "LoadBalancer"):
+        load_balancer_id = str(entry.get("LoadBalancerId") or "")
+        if not load_balancer_id:
+            continue
+        instances.append(
+            {
+                "load_balancer_id": load_balancer_id,
+                "load_balancer_name": entry.get("LoadBalancerName") or "",
+                "load_balancer_status": entry.get("LoadBalancerStatus") or "",
+                "business_status": entry.get("BusinessStatus") or "",
+                "spec_type": entry.get("LoadBalancerSpec") or "",
+                "address_type": entry.get("AddressType") or "",
+                "region_id": entry.get("RegionId") or api.region,
+                "vpc_id": entry.get("VpcId") or "",
+                "vswitch_id": entry.get("VSwitchId") or "",
+                "network_type": entry.get("NetworkType") or "",
+                "address": entry.get("Address") or "",
+                "address_ip_version": entry.get("AddressIPVersion") or "",
+                "internet_charge_type": entry.get("InternetChargeType") or "",
+                "bandwidth": entry.get("Bandwidth"),
+                "resource_group_id": entry.get("ResourceGroupId") or "",
+                "createtime": entry.get("CreateTime") or "",
+            }
+        )
+    return instances
+
+
+def collect_listeners(account: str) -> list[dict]:
+    """账号下全部监听：``aliyunapi.slb.listeners``（``LoadBalancerId`` 可不填 = 全实例，NextToken
+    翻页一次拉全），归一监听身份行（响应里每条自带 ``LoadBalancerId``）。
+
+    列表应答顺带 VServerGroupId / BackendServerPort 等字段，先带上落库；协议参数（健康检查 /
+    会话保持 / TLS / ACL）以监听详情接口为准，由 ``collect_listener_detail`` 逐个补齐。
+    """
+    api = AliyunASAPI(account)
+    listeners = []
+    for entry in _token_items(api, aliyunapi.slb.listeners, "Listeners", "Listener"):
+        port = str(entry.get("ListenerPort") or "")
+        load_balancer_id = str(entry.get("LoadBalancerId") or "")
+        if not port or not load_balancer_id:
+            continue
+        listeners.append(
+            {
+                "load_balancer_id": load_balancer_id,
+                "port": port,
+                "protocol": str(entry.get("ListenerProtocol") or "").upper(),
+                "status": str(entry.get("Status") or ""),
+                "backend_port": str(entry.get("BackendServerPort") or ""),
+                "server_group_id": str(entry.get("VServerGroupId") or entry.get("MasterSlaveServerGroupId") or ""),
+                "description": str(entry.get("Description") or ""),
+            }
+        )
+    return listeners
+
+
+def collect_certificates(account: str) -> list[dict]:
+    """服务器证书清单：``aliyunapi.slb.server_certificates`` 翻页 → ``AliyunProfile`` 形状。"""
+    api = AliyunASAPI(account)
+    profiles = []
+    for cert in _page_items(api, aliyunapi.slb.server_certificates, "ServerCertificates", "ServerCertificate", page_size=ACL_PAGE_SIZE):
+        cert_id = str(cert.get("ServerCertificateId") or "")
+        if not cert_id:
+            continue
+        profiles.append(
+            {
+                "profile_id": cert_id,
+                "name": str(cert.get("ServerCertificateName") or ""),
+                "profile_type": "server_certificate",
+                "region": api.region,
+                "payload": {
+                    "fingerprint": cert.get("Fingerprint") or "",
+                    "common_name": cert.get("CommonName") or "",
+                    "domain": cert.get("Domain") or "",
+                    "expire_time": cert.get("ExpireTime") or "",
+                },
+                "description": str(cert.get("ServerCertificateName") or ""),
+            }
+        )
+    return profiles
+
+
+def collect_acls(account: str) -> list[dict]:
+    """访问控制列表清单：``aliyunapi.slb.acls`` 翻页 → ``AliyunProfile`` 形状。"""
+    api = AliyunASAPI(account)
+    profiles = []
+    for acl in _page_items(api, aliyunapi.slb.acls, "Acls", "Acl", page_size=ACL_PAGE_SIZE):
+        acl_id = str(acl.get("AclId") or "")
+        if not acl_id:
+            continue
+        profiles.append(
+            {
+                "profile_id": acl_id,
+                "name": str(acl.get("AclName") or ""),
+                "profile_type": "acl",
+                "region": api.region,
+                "payload": {
+                    "address_ip_version": acl.get("AddressIPVersion") or "",
+                    "entries": acl.get("AclEntries") or [],
+                },
+                "description": str(acl.get("AclName") or ""),
+            }
+        )
+    return profiles
+
+
+# 实例级清单（需要 LoadBalancerId）
+
+
+def collect_server_groups(account: str, load_balancer_id: str) -> list[dict]:
+    """实例的服务器组清单：``aliyunapi.slb.vserver_groups`` 与 ``aliyunapi.slb.master_slave_server_groups`` 两个列表
+    接口合并，只归一身份（组 ID / 名称 / 类型）。
+
+    后端成员要按组 ID 逐组查属性接口，由 ``collect_group_backends`` 采集（任务链里是独立的
+    逐组任务）。
+    """
+    api = AliyunASAPI(account)
+    groups: list[dict] = []
+
+    payload = api.call(aliyunapi.slb.vserver_groups, LoadBalancerId=load_balancer_id)
+    for group in _items(payload, "VServerGroups", "VServerGroup"):
+        group_id = str(group.get("ServerGroupId") or "")
+        if not group_id:
+            continue
+        groups.append(
+            {
+                "server_group_id": group_id,
+                "name": str(group.get("VServerGroupName") or ""),
+                "group_type": "vserver",
+            }
+        )
+
+    payload = api.call(aliyunapi.slb.master_slave_server_groups, LoadBalancerId=load_balancer_id)
+    for group in _items(payload, "MasterSlaveServerGroups", "MasterSlaveServerGroup"):
+        group_id = str(group.get("MasterSlaveServerGroupId") or "")
+        if not group_id:
+            continue
+        groups.append(
+            {
+                "server_group_id": group_id,
+                "name": str(group.get("MasterSlaveServerGroupName") or ""),
+                "group_type": "master_slave",
+            }
+        )
+    return groups
+
+
+def collect_instance_backends(account: str, load_balancer_id: str) -> list[dict]:
+    """实例的默认后端服务器组：``aliyunapi.slb.info``（``DescribeLoadBalancerAttribute``）的
+    ``BackendServers``——没挂服务器组的监听直接把流量打到这组成员上。
+    """
+    payload = AliyunASAPI(account).call(aliyunapi.slb.info, LoadBalancerId=load_balancer_id)
+    return [_backend(backend) for backend in _items(payload, "BackendServers", "BackendServer") if backend.get("ServerId") or backend.get("ServerIp")]
+
+
+# 逐个详情（需要组 ID / 实例 + 端口）
+
+
+def collect_group_backends(account: str, group_type: str, group_id: str) -> list[dict]:
+    """单服务器组的后端成员：普通组查 ``aliyunapi.slb.vserver_group_attribute``，主备组查
+    ``aliyunapi.slb.master_slave_server_group_attribute``；失败上抛由任务侧补失败记录。
+    """
+    api = AliyunASAPI(account)
+    if group_type == "master_slave":
+        payload = api.call(aliyunapi.slb.master_slave_server_group_attribute, MasterSlaveServerGroupId=group_id)
+        backend_key = "MasterSlaveBackendServers"
+    else:
+        payload = api.call(aliyunapi.slb.vserver_group_attribute, VServerGroupId=group_id)
+        backend_key = "BackendServers"
+    return [_backend(backend) for backend in _items(payload, backend_key, backend_key.removesuffix("s"))]
+
+
+def collect_listener_detail(account: str, load_balancer_id: str, port: str, protocol: str) -> dict:
+    """单监听详情：按协议查属性接口，归一「监听行更新字段 + AliyunProtocol 协议参数」。
+
+    未知协议或采集失败返回空 dict——监听身份行已在清单阶段落库，详情下轮再补。
+    """
+    proto = protocol.upper()
+    api_def = LISTENER_DETAIL_APIS.get(proto)
+    if api_def is None:
+        return {}
+    try:
+        attribute = AliyunASAPI(account).call(api_def, LoadBalancerId=load_balancer_id, ListenerPort=int(port))
+    except Exception as exc:
+        logger.warning("SLB 监听详情采集失败 %s %s:%s - %s", load_balancer_id, protocol, port, exc)
+        return {}
     return {
-        **listener,
-        # 身份与关联（落 AliyunLbListener）
-        "status": attribute.get("Status") or listener.get("status") or "",
-        "backend_port": str(attribute.get("BackendServerPort") or listener.get("backend_port") or ""),
-        "server_group_id": str(attribute.get("VServerGroupId") or ""),
-        # 协议参数（落 AliyunProtocol）
+        # 监听行更新字段
+        "status": str(attribute.get("Status") or ""),
+        "backend_port": str(attribute.get("BackendServerPort") or ""),
+        "server_group_id": str(attribute.get("VServerGroupId") or attribute.get("MasterSlaveServerGroupId") or ""),
+        # AliyunProtocol 协议参数
         "scheduler": attribute.get("Scheduler") or "",
-        "health_check": _health_check(attribute, protocol),
+        "health_check": _health_check(attribute, proto),
         "sticky_session": attribute.get("StickySession") or "",
         "sticky_session_type": attribute.get("StickySessionType") or "",
         "cookie": attribute.get("Cookie") or "",
@@ -169,57 +326,29 @@ def _with_attribute(listener: dict, attribute: dict) -> dict:
     }
 
 
-def collect_listeners(account: str | None = None) -> list[dict]:
-    """账号级监听清单：一次 NextToken 翻页拿全量，每项带 ``load_balancer_id``。
-
-    ``DescribeLoadBalancerListeners`` 的 ``LoadBalancerId`` 是可选的，不带就返回账号下全部监听，
-    所以清单层**不需要逐实例调用**（旧实现每实例一次，是同步慢的主因之一）。调度 / 健康检查 /
-    证书 / 关联服务器组不在这里，属详情层的属性接口。
-    """
-    account, _ = resolve_account(account)
-    entries = _token_paged(account, aliyunapi.slb.listeners, "Listeners", "Listener")
-    listeners = [_listener_from_api(entry) for entry in entries]
-    return [listener for listener in listeners if listener["load_balancer_id"] and listener["port"]]
-
-
-def _listener_details(account: str, load_balancer_id: str, listeners: list[dict]) -> list[dict]:
-    """逐监听补属性：状态 / 调度 / 健康检查 / 证书 / 关联服务器组都来自属性接口。
-
-    Args:
-        listeners: 该实例的监听清单（清单层落库后读库传入，归一键名）。
-
-    Returns:
-        与入参同序、每项补齐协议参数的 dict；单监听属性失败只 warning，该监听附加字段留空。
-    """
-    details = []
-    for listener in listeners:
-        port = str(listener.get("port") or "")
-        if not port:
-            continue
-        protocol = str(listener.get("protocol") or "").upper()
-        attribute = _listener_attribute(account, load_balancer_id, protocol, port)
-        details.append(_with_attribute({**listener, "load_balancer_id": load_balancer_id, "protocol": protocol}, attribute))
-    return details
+# 实例级运行态：后端健康状态与七层转发规则（逐实例任务，要 LoadBalancerId）
 
 
 def _collect_health_status(account: str, load_balancer_id: str, listeners: list[dict]) -> dict[str, str]:
     """按监听探后端健康状态，归一成 ``后端标识:后端端口 -> 状态``。
 
     这是运行态不是配置：``DescribeHealthStatus`` 只能按监听查，所以逐监听一次调用。单监听
-    失败只 warning（该监听的后端状态留空），不影响其余监听与实例本身。
+    失败只 warning（该监听的后端状态留空），不影响其余监听与实例本身。同一后端挂在多个
+    监听下时按 ``_HEALTH_RANK`` 记最差的一个。
     """
     health: dict[str, str] = {}
+    api = AliyunASAPI(account)
     for listener in listeners:
         port = str(listener.get("port") or "")
         protocol = str(listener.get("protocol") or "").lower()
-        if not port or protocol not in _LISTENER_APIS:
+        if not port or protocol not in _HEALTH_PROTOCOLS:
             continue
         try:
-            payload = slb_call(account, aliyunapi.slb.health_status, LoadBalancerId=load_balancer_id, ListenerPort=int(port), ListenerProtocol=protocol)
+            payload = api.call(aliyunapi.slb.health_status, LoadBalancerId=load_balancer_id, ListenerPort=int(port), ListenerProtocol=protocol)
         except Exception as exc:
             logger.warning("SLB 后端健康状态采集失败 %s %s:%s - %s", load_balancer_id, protocol, port, exc)
             continue
-        for backend in (payload.get("BackendServers") or {}).get("BackendServer") or []:
+        for backend in _items(payload, "BackendServers", "BackendServer"):
             server_id = str(backend.get("ServerId") or backend.get("ServerIp") or "")
             status = str(backend.get("ServerHealthStatus") or "")
             if not server_id or not status:
@@ -238,17 +367,18 @@ def _collect_rules(account: str, load_balancer_id: str, listeners: list[dict]) -
     """
     rules: list[dict] = []
     seen: set[str] = set()
+    api = AliyunASAPI(account)
     for listener in listeners:
         port = str(listener.get("port") or "")
         protocol = str(listener.get("protocol") or "").lower()
         if not port or protocol not in _LAYER7_PROTOCOLS:
             continue
         try:
-            payload = slb_call(account, aliyunapi.slb.rules, LoadBalancerId=load_balancer_id, ListenerPort=int(port), ListenerProtocol=protocol)
+            payload = api.call(aliyunapi.slb.rules, LoadBalancerId=load_balancer_id, ListenerPort=int(port), ListenerProtocol=protocol)
         except Exception as exc:
             logger.warning("SLB 转发规则采集失败 %s %s:%s - %s", load_balancer_id, protocol, port, exc)
             continue
-        for rule in (payload.get("Rules") or {}).get("Rule") or []:
+        for rule in _items(payload, "Rules", "Rule"):
             rule_id = str(rule.get("RuleId") or "")
             if not rule_id or rule_id in seen:
                 continue
@@ -267,201 +397,11 @@ def _collect_rules(account: str, load_balancer_id: str, listeners: list[dict]) -
     return rules
 
 
-def collect_acls(account: str | None = None) -> list[dict]:
-    """账号级访问控制列表清单，归一成 profile 形状（``profile_type=acl``）。
-
-    接口不带 ``LoadBalancerId``（账号级资源），所以独立成一个任务、一次翻页采完，不再每个实例
-    重复拿同一份清单。失败**直接抛出**由任务侧记失败记录——清单层是独立任务，不再需要
-    「吞掉异常保住其余部分」那套兜底。
-    """
-    account, _ = resolve_account(account)
-    profiles = []
-    for acl in _paged(account, aliyunapi.slb.acls, "Acls", "Acl"):
-        acl_id = str(acl.get("AclId") or "")
-        if not acl_id:
-            continue
-        profiles.append(
-            {
-                "profile_id": acl_id,
-                "name": str(acl.get("AclName") or ""),
-                "profile_type": "acl",
-                "payload": {
-                    "address_ip_version": acl.get("AddressIPVersion") or "",
-                    "entries": acl.get("AclEntries") or [],
-                },
-                "description": str(acl.get("AclName") or ""),
-            }
-        )
-    return profiles
-
-
-def collect_server_certificates(account: str | None = None) -> list[dict]:
-    """账号级服务器证书清单，归一成 profile 形状（``profile_type=server_certificate``）。
-
-    TLS 加密策略（``ListTLSCipherPolicies``）不在采集范围内：现场环境该动作不可用。监听上绑定的
-    策略 ID 不受影响，它来自监听属性接口的 ``TLSCipherPolicy``。
-    """
-    account, _ = resolve_account(account)
-    profiles = []
-    for cert in _paged(account, aliyunapi.slb.server_certificates, "ServerCertificates", "ServerCertificate"):
-        cert_id = str(cert.get("ServerCertificateId") or "")
-        if not cert_id:
-            continue
-        profiles.append(
-            {
-                "profile_id": cert_id,
-                "name": str(cert.get("ServerCertificateName") or ""),
-                "profile_type": "server_certificate",
-                "payload": {
-                    "fingerprint": cert.get("Fingerprint") or "",
-                    "common_name": cert.get("CommonName") or "",
-                    "domain": cert.get("Domain") or "",
-                    "expire_time": cert.get("ExpireTime") or "",
-                },
-                "description": str(cert.get("ServerCertificateName") or ""),
-            }
-        )
-    return profiles
-
-
-def _server_group_backends(account: str, group: dict) -> list[dict]:
-    """主备组的后端直接内嵌在组记录里；普通组要单独查属性接口。"""
-    if group.get("MasterSlaveServerGroupId"):
-        return [
-            {
-                "server_id": str(backend.get("ServerId") or backend.get("ServerIp") or ""),
-                "address": str(backend.get("ServerIp") or ""),
-                "port": str(backend.get("Port") or ""),
-                "weight": backend.get("Weight"),
-                "server_type": "ecs",
-                "is_backup": bool(backend.get("IsBackup")),
-            }
-            for backend in (group.get("MasterSlaveBackendServers") or {}).get("MasterSlaveBackendServer") or []
-        ]
-
-    group_id = str(group.get("ServerGroupId") or "")
-    if not group_id:
-        return []
-    try:
-        payload = slb_call(account, aliyunapi.slb.vserver_group_attribute, VServerGroupId=group_id)
-    except Exception as exc:
-        logger.warning("SLB 服务器组后端采集失败 %s - %s", group_id, exc)
-        return []
-    return [
-        {
-            "server_id": str(backend.get("ServerId") or backend.get("ServerIp") or ""),
-            "address": str(backend.get("ServerIp") or ""),
-            "port": str(backend.get("Port") or ""),
-            "weight": backend.get("Weight"),
-            "server_type": str(backend.get("Type") or "ecs"),
-            "is_backup": False,
-        }
-        for backend in (payload.get("BackendServers") or {}).get("BackendServer") or []
-    ]
-
-
-def _collect_server_groups(account: str, load_balancer_id: str) -> list[dict]:
-    """实例的服务器组：普通组（VServerGroup）与主备组（MasterSlave）是两个接口，合并返回。"""
-    groups: list[dict] = []
-
-    payload = slb_call(account, aliyunapi.slb.vserver_groups, LoadBalancerId=load_balancer_id)
-    for group in (payload.get("VServerGroups") or {}).get("VServerGroup") or []:
-        server_group_id = str(group.get("ServerGroupId") or "")
-        if not server_group_id:
-            continue
-        groups.append(
-            {
-                "server_group_id": server_group_id,
-                "name": str(group.get("VServerGroupName") or ""),
-                "group_type": "vserver",
-                "backends": _server_group_backends(account, group),
-            }
-        )
-
-    payload = slb_call(account, aliyunapi.slb.master_slave_server_groups, LoadBalancerId=load_balancer_id)
-    for group in (payload.get("MasterSlaveServerGroups") or {}).get("MasterSlaveServerGroup") or []:
-        server_group_id = str(group.get("MasterSlaveServerGroupId") or "")
-        if not server_group_id:
-            continue
-        groups.append(
-            {
-                "server_group_id": server_group_id,
-                "name": str(group.get("MasterSlaveServerGroupName") or ""),
-                "group_type": "master_slave",
-                "backends": _server_group_backends(account, group),
-            }
-        )
-    return groups
-
-
-def collect_load_balancers(account: str | None = None) -> list[dict]:
-    """账号级实例清单：只含实例级字段，不含监听与服务器组。
-
-    ``account`` 未给时取配置里第一个凭据齐全的账号。监听由 ``collect_listeners`` 一次拿全量，
-    服务器组 / 监听属性 / 健康状态 / 转发规则由 ``collect_instance_detail`` 按实例采集，
-    任务侧按 ``load_balancer_id`` 关联——清单层因此不必逐实例调用。
-    """
-    account, region = resolve_account(account)
-    instances = []
-    for entry in _paged(account, aliyunapi.slb.list, "LoadBalancers", "LoadBalancer"):
-        load_balancer_id = str(entry.get("LoadBalancerId") or "")
-        if not load_balancer_id:
-            continue
-        instances.append(
-            {
-                "load_balancer_id": load_balancer_id,
-                "load_balancer_name": entry.get("LoadBalancerName") or "",
-                "load_balancer_status": entry.get("LoadBalancerStatus") or "",
-                "business_status": entry.get("BusinessStatus") or "",
-                "spec_type": entry.get("LoadBalancerSpec") or "",
-                "address_type": entry.get("AddressType") or "",
-                "region_id": entry.get("RegionId") or region,
-                "vpc_id": entry.get("VpcId") or "",
-                "vswitch_id": entry.get("VSwitchId") or "",
-                "network_type": entry.get("NetworkType") or "",
-                "address": entry.get("Address") or "",
-                "address_ip_version": entry.get("AddressIPVersion") or "",
-                "internet_charge_type": entry.get("InternetChargeType") or "",
-                "bandwidth": entry.get("Bandwidth"),
-                "resource_group_id": entry.get("ResourceGroupId") or "",
-                "createtime": entry.get("CreateTime") or "",
-            }
-        )
-    return instances
-
-
-def collect_instance_detail(account: str | None = None, load_balancer_id: str = "", listeners: list[dict] | None = None) -> dict:
-    """单实例详情：监听属性、服务器组与后端、后端健康状态、转发规则。
-
-    Args:
-        account: 账号名，未给时取配置里第一个凭据齐全的账号。
-        load_balancer_id: 实例 ID，详情接口都以它为入参。
-        listeners: 该实例的监听清单（清单层落库后读库传入，归一键名）。健康状态与转发规则
-            都只能按监听查，没有监听就没有可查的对象。
+def collect_instance_health_rules(account: str, load_balancer_id: str, listeners: list[dict]) -> dict:
+    """单实例的运行态：后端健康状态与七层转发规则（监听清单由调用方从库读传入）。
 
     Returns:
-        ``{"listeners": [...], "server_groups": [...], "backend_health": {...}, "rules": [...]}``。
-        四块各自兜异常：专有云网关没放行某个动作时只 warning、该块留空，不拖垮其余三块。
+        ``{"backend_health": {后端:端口 -> 状态}, "rules": [规则 dict]}``，落库在
+        ``configs.services.cloud_lb.apply_aliyun_instance_health_rules``。
     """
-    account, _ = resolve_account(account)
-    detail: dict = {"listeners": [], "server_groups": [], "backend_health": {}, "rules": []}
-    try:
-        detail["listeners"] = _listener_details(account, load_balancer_id, listeners or [])
-    except Exception as exc:
-        logger.warning("SLB 监听属性采集失败 %s - %s", load_balancer_id, exc)
-    try:
-        detail["server_groups"] = _collect_server_groups(account, load_balancer_id)
-    except Exception as exc:
-        logger.warning("SLB 服务器组采集失败 %s - %s", load_balancer_id, exc)
-
-    # 健康与规则都按监听查：用补完属性的监听（协议以属性接口为准），属性整块失败时退回入参清单
-    probed = detail["listeners"] or list(listeners or [])
-    try:
-        detail["backend_health"] = _collect_health_status(account, load_balancer_id, probed)
-    except Exception as exc:
-        logger.warning("SLB 后端健康状态采集失败 %s - %s", load_balancer_id, exc)
-    try:
-        detail["rules"] = _collect_rules(account, load_balancer_id, probed)
-    except Exception as exc:
-        logger.warning("SLB 转发规则采集失败 %s - %s", load_balancer_id, exc)
-    return detail
+    return {"backend_health": _collect_health_status(account, load_balancer_id, listeners), "rules": _collect_rules(account, load_balancer_id, listeners)}

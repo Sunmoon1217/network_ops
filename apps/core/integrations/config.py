@@ -95,6 +95,58 @@ def load_aliyun_config() -> dict[str, Any]:
     }
 
 
+def load_aliyun_accounts() -> list[dict[str, Any]]:
+    """阿里云多账号清单：一朵云 = 一个 ``system=aliyun`` 实例行，云内每条启用凭证是一个账号。
+
+    凭证子表的 AK/SK 各覆盖一个资源集（主账号 / 子账号），region 与 endpoints 挂云行上；
+    行被禁用、凭证被禁用或 AK/SK 不全的账号不进清单。返回项带复合键 ``key = "云/账号"``，
+    SLB 采集链的任务参数与单账号解析都认它。
+    """
+    from core.models import IntegrationConfig
+
+    rows = list(IntegrationConfig.objects.filter(system="aliyun").prefetch_related("credentials").order_by("instance"))
+    accounts: list[dict[str, Any]] = []
+    for row in rows:
+        if not row.enabled:
+            continue
+        for cred in row.credentials.all():
+            if not cred.enabled or not cred.access_key_id or not cred.access_key_secret:
+                continue
+            accounts.append(
+                {
+                    "key": f"{row.instance}/{cred.name}",
+                    "cloud": row.instance,
+                    "account": cred.name,
+                    "access_key_id": cred.access_key_id,
+                    "access_key_secret": cred.access_key_secret,
+                    "region": row.region,
+                    "endpoints": dict(row.endpoints or {}),
+                    "timeout": row.timeout or 30,
+                    "is_default": cred.is_default,
+                }
+            )
+    return accounts
+
+
+def resolve_aliyun_account(key: str) -> dict[str, Any]:
+    """按复合键 ``"云/账号"`` 解析单个账号；只传云名时回落到该云「默认且启用」的凭证（旧口径）。
+
+    账号不存在或凭据不全抛 ``ImproperlyConfigured``，让任务快速失败而不是采到空数据。
+    """
+    from django.core.exceptions import ImproperlyConfigured
+
+    accounts = load_aliyun_accounts()
+    if "/" in key:
+        for acc in accounts:
+            if acc["key"] == key:
+                return acc
+        raise ImproperlyConfigured(f"阿里云账号 {key} 不存在或凭据不全（后台「外部连接配置」中 system=aliyun 实例行下的凭证）")
+    candidates = [acc for acc in accounts if acc["cloud"] == key]
+    if not candidates:
+        raise ImproperlyConfigured(f"阿里云 {key} 云没有可用账号（启用且 AK/SK 齐全的凭证）")
+    return next((acc for acc in candidates if acc["is_default"]), candidates[0])
+
+
 def load_autotask_config() -> dict[str, Any]:
     """Autotask 连接配置：内网 HTTP 服务，无凭据。"""
     from core.models import IntegrationConfig
