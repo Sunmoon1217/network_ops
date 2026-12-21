@@ -27,13 +27,14 @@ def _cmd_beat() -> str:
 
 def test_beat_entrypoint_runs_all_startup_hooks_in_order():
     text = _beat_sh()
+    sync = text.index("manage.py sync_config")
     seed = text.index("manage.py seed_periodic_tasks")
     refresh = text.index("manage.py refresh_link_cache")
     collect = text.index("manage.py collect_dashboard")
     selfcheck = text.index("PeriodicTask")
     launch = text.index("exec celery -A netops beat")
 
-    assert seed < refresh < collect < selfcheck < launch
+    assert sync < seed < refresh < collect < selfcheck < launch
 
 
 def test_beat_entrypoint_uses_database_scheduler():
@@ -46,6 +47,7 @@ def test_beat_entrypoint_uses_database_scheduler():
 def test_deploy_host_cmd_beat_matches_entrypoint():
     block = _cmd_beat()
 
+    assert "manage.py sync_config" in block
     assert "manage.py seed_periodic_tasks" in block
     assert "manage.py refresh_link_cache" in block
     assert "manage.py collect_dashboard" in block
@@ -62,6 +64,6 @@ def test_startup_hooks_never_block_beat():
     """
     for text in (_beat_sh(), _cmd_beat()):
         lines = text.splitlines()
-        for hook in ("manage.py seed_periodic_tasks", "manage.py refresh_link_cache", "manage.py collect_dashboard", "PeriodicTask"):
+        for hook in ("manage.py sync_config", "manage.py seed_periodic_tasks", "manage.py refresh_link_cache", "manage.py collect_dashboard", "PeriodicTask"):
             index = next(i for i, row in enumerate(lines) if hook in row)
             assert "|| echo" in lines[index] + lines[index + 1], f"{hook} 没有失败兜底，会阻塞 beat 启动"

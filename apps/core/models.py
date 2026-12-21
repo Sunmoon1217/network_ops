@@ -8,7 +8,6 @@ from django.db import models
 from rest_framework.authtoken.models import Token as DRFToken
 
 from core import tasktypes
-from core.runtime import SETTING_KEY_CHOICES
 
 
 class User(AbstractUser):
@@ -448,25 +447,38 @@ class PeriodicTaskCatalog(models.Model):
         return "—"
 
 
-class RuntimeSetting(models.Model):
-    """运行时运营旋钮：跨进程的阈值 / 展示口径，admin 维护、消费方调用时现读。
+class ConfigSetting(models.Model):
+    """系统配置：启动级（env 读取、DB 记录快照）与运行级（消费时读库）统一配置表。
 
-    key 是白名单（``core.runtime.SETTING_DEFAULTS``），未建行回落代码默认值；
-    读取层见 ``core/runtime.py``。只放「改完要立即生效」的运营旋钮——beat 周期、
-    任务名、部署级开关不进这张表（那些是 settings / 契约常量）。
+    key 必须登记在 ``netops.config_schema``；startup 行的 value 只做启动快照、admin 只读；
+    runtime 行由 ``core.config`` 消费时现读（短 TTL 缓存），admin 可改。secret 类 key
+    的明文不落库：密文存 ``secret_value``（可空），``value`` 留空。
     """
 
-    key = models.CharField(max_length=64, choices=SETTING_KEY_CHOICES, unique=True, verbose_name="参数")
-    value = models.JSONField(verbose_name="值")
+    SCOPE_CHOICES = (("startup", "启动级"), ("runtime", "运行级"))
+    SOURCE_CHOICES = (("default", "代码默认"), ("env", "环境变量"), ("admin", "后台维护"))
+
+    key = models.CharField(max_length=128, unique=True, verbose_name="配置键")
+    scope = models.CharField(max_length=16, choices=SCOPE_CHOICES, default="runtime", verbose_name="作用域")
+    value = models.JSONField(null=True, blank=True, verbose_name="值")
+    secret_value = models.TextField(null=True, blank=True, verbose_name="加密值")
+    default_value = models.JSONField(null=True, blank=True, verbose_name="默认值")
+    source = models.CharField(max_length=16, choices=SOURCE_CHOICES, default="default", verbose_name="来源")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 
     class Meta:
-        verbose_name = "运行时参数"
+        verbose_name = "系统配置"
         verbose_name_plural = verbose_name
-        ordering = ("key",)
+        ordering = ("scope", "key")
 
     def __str__(self):
-        return f"{self.key}={self.value}"
+        return f"{self.key} ({self.scope})"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        from core import config
+
+        config.clear_cache(self.key)
 
 
 class Group(DjangoGroup):

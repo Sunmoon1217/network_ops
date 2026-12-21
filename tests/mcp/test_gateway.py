@@ -13,7 +13,6 @@ import json
 
 import pytest
 import redis as redis_module
-from django.test import override_settings
 
 from netops import asgi
 from netops import mcp as gateway
@@ -100,8 +99,8 @@ def test_client_ip(headers, client, expected):
     assert gateway.client_ip(_scope(headers=headers, client=client)) == expected
 
 
-@override_settings(MCP_RATE_LIMIT_PER_MINUTE=2)
 def test_quota_allows_then_429(monkeypatch):
+    monkeypatch.setattr("core.config.get_int", lambda key: 2)
     fake = _patch_redis(monkeypatch, _FakeRedis())
     handled: list[dict] = []
 
@@ -122,8 +121,8 @@ def test_quota_allows_then_429(monkeypatch):
     assert all(ttl == 120 for _, ttl in fake.expires)
 
 
-@override_settings(MCP_RATE_LIMIT_PER_MINUTE=0)
 def test_zero_means_no_limit(monkeypatch):
+    monkeypatch.setattr("core.config.get_int", lambda key: 0)
     fake = _patch_redis(monkeypatch, _FakeRedis())
 
     async def app(scope, receive, send):
@@ -135,9 +134,9 @@ def test_zero_means_no_limit(monkeypatch):
     assert fake.counts == {}  # 0 = 不计数，连 Redis 都不碰
 
 
-@override_settings(MCP_RATE_LIMIT_PER_MINUTE=1)
 def test_redis_failure_fails_open(monkeypatch, caplog):
     """Redis 不可用时放行并留一行告警：护栏不该把出口搞挂。"""
+    monkeypatch.setattr("core.config.get_int", lambda key: 1)
     _patch_redis(monkeypatch, _FakeRedis(fail=True))
 
     async def app(scope, receive, send):

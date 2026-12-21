@@ -87,6 +87,9 @@ do_migrate() {
     echo "==> migrate_if_needed（只跑未应用的迁移，库级命名锁串行化）"
     uv run python manage.py migrate_if_needed
 
+    echo "==> 同步系统配置（默认值播种 + env 首次覆盖插入）"
+    uv run python manage.py sync_config
+
     echo "==> ensure_superuser（库里没有超管时创建 admin 并打印初始密码）"
     uv run python manage.py ensure_superuser
 }
@@ -214,7 +217,8 @@ cmd_consumer() {
 }
 
 cmd_beat() {
-    # 与 docker/entrypoint/beat.sh 一致：先播种调度、刷链路缓存、补投一次采集，再自检调度表并起 DatabaseScheduler。
+    # 与 docker/entrypoint/beat.sh 一致：先同步配置、播种调度、刷链路缓存、补投一次采集，再自检调度表并起 DatabaseScheduler。
+    uv run python manage.py sync_config || echo "警告：系统配置同步失败，beat 继续启动（运行级配置回落默认值）" >&2
     uv run python manage.py seed_periodic_tasks || echo "警告：调度播种失败，beat 继续启动（沿用 DB 现有条目）" >&2
     uv run python manage.py refresh_link_cache || echo "警告：启动时链路缓存刷新失败，beat 继续启动" >&2
     uv run python manage.py collect_dashboard || echo "警告：启动时大屏采集投递失败，beat 继续启动" >&2

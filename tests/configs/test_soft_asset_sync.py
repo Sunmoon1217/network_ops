@@ -13,7 +13,7 @@ from configs.models import ConfigBase, GtmPool, GtmServer, GtmVServer, GtmWideip
 from configs.services.softasset.build import build_domain_drafts, build_lb_drafts, domain_asset_key, lb_asset_key, normalize_fqdn
 from configs.services.softasset.sync import sync_domain_assets, sync_load_balancer_services, sync_soft_assets
 
-#: 内外网判定用的设备分组名（settings.EXTERNAL_GTM_GROUP 默认值）
+#: 内外网判定用的设备分组名（运行级配置 NETOPS_EXTERNAL_GTM_GROUP 默认值）
 EXTERNAL_GROUP_NAME = "外网GTM"
 
 

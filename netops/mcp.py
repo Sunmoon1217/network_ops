@@ -30,6 +30,8 @@ import time
 import redis
 from django.conf import settings
 
+from core import config
+
 logger = logging.getLogger(__name__)
 
 #: MCP 端点的路径前缀。与 ``netops/asgi.py`` 的分发、SDK 的默认路由一致。
@@ -69,7 +71,7 @@ def _over_limit(ip: str) -> bool:
     Redis 故障**放行**（只告警）：限流是护栏不是业务，不该把出口搞挂。窗口用
     ``INCR`` + ``EXPIRE`` 两个命令实现，不用 Lua——允许跨分钟最多宽限一个窗口。
     """
-    limit = settings.MCP_RATE_LIMIT_PER_MINUTE
+    limit = config.get_int("MCP_RATE_LIMIT_PER_MINUTE")
     if limit <= 0:
         return False
 
@@ -111,7 +113,7 @@ async def _guard(scope: dict, send) -> bool:
     ip = client_ip(scope)
     # redis 是同步客户端，丢线程池：事件循环里不许直接阻塞（MCP 一条连接可能挂很久）
     if await asyncio.to_thread(_over_limit, ip):
-        await _send_json(send, 429, f"MCP 调用频率超限（每 IP 每分钟 {settings.MCP_RATE_LIMIT_PER_MINUTE} 次），请稍后重试")
+        await _send_json(send, 429, f"MCP 调用频率超限（每 IP 每分钟 {config.get_int('MCP_RATE_LIMIT_PER_MINUTE')} 次），请稍后重试")
         return False
     return True
 

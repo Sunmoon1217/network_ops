@@ -4,14 +4,13 @@
 查好注入；本模块只做「分组名 → 设备 id 集合」的一次只读查询。
 """
 
-from django.conf import settings
-
 from assets.models import DeviceGroupMember
+from core import config
 
 
 def external_gtm_device_ids() -> set[int]:
-    """外网 GTM 设备 id 集合：设备分组 ``settings.EXTERNAL_GTM_GROUP``（默认「外网GTM」）的成员。
+    """外网 GTM 设备 id 集合：运行级配置 ``NETOPS_EXTERNAL_GTM_GROUP``（默认「外网GTM」）分组的成员。
 
     名单内 = 外网，其余 = 内网；分组未建时为空集（全部按内网）。
     """
-    return set(DeviceGroupMember.objects.filter(group__name=settings.EXTERNAL_GTM_GROUP).values_list("device_id", flat=True))
+    return set(DeviceGroupMember.objects.filter(group__name=config.get_str("NETOPS_EXTERNAL_GTM_GROUP")).values_list("device_id", flat=True))

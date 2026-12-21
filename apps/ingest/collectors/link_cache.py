@@ -24,7 +24,7 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.utils import timezone
 
-from core.runtime import get_setting
+from core import config as runtime_config
 from netops.observability import collect_stage_log
 
 from .link_config import LinkConfig, LinkTarget, load_links_config
@@ -107,7 +107,7 @@ async def build_link_payload(
     窗口小时数是运行时参数：协程里读库要走 ``sync_to_async``（Django 禁止异步上下文
     里同步查库，生产与测试同规矩）。
     """
-    hours = window_hours or await sync_to_async(get_setting)("DASHBOARD_LINK_WINDOW_HOURS")
+    hours = window_hours or await sync_to_async(runtime_config.get_int)("DASHBOARD_LINK_WINDOW_HOURS")
     current = now or timezone.now()
     end = int(current.timestamp())
     start = end - hours * 3600
@@ -163,7 +163,7 @@ def refresh_link_cache(config: LinkConfig | None = None, *, client=None) -> dict
     config = config or load_links_config()
     payload = asyncio.run(build_link_payload(config))
     raw = json.dumps(payload, ensure_ascii=False)
-    (client or _redis_client()).set(settings.DASHBOARD_LINK_CACHE_KEY, raw, ex=get_setting("DASHBOARD_LINK_CACHE_TTL"))
+    (client or _redis_client()).set(settings.DASHBOARD_LINK_CACHE_KEY, raw, ex=runtime_config.get_int("DASHBOARD_LINK_CACHE_TTL"))
     summary = {
         "points": len(payload["points"]),
         "targets": len(payload["targets"]),

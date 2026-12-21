@@ -14,7 +14,7 @@ from analysis.management.commands.access_flow_consumer import Command as Consume
 from analysis.policy_expand import collect_device_flows
 from assets.models import Device
 from configs.models import AddressBook, Policy, Service
-from core.runtime import SETTING_DEFAULTS
+from core.config import SETTING_DEFAULTS
 
 
 def _device(hostname: str) -> Device:

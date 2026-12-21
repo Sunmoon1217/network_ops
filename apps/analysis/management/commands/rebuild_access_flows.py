@@ -8,7 +8,7 @@
 
 默认走 celery + Redis Stream（生产者展开 → 单写者入库），与在线链路一致；
 ``--sync`` 直接调 ``policy_expand.rebuild_device``，用于 broker 不可达、或只想快速
-修一台设备的场景。投递模式受 ``ACCESS_FLOW_DISPATCH`` 开关控制（测试里默认关）。
+修一台设备的场景。投递模式受运行级配置 ``ACCESS_FLOW_DISPATCH`` 开关控制（测试里默认关）。
 """
 
 from django.core.management.base import BaseCommand, CommandError
@@ -52,7 +52,7 @@ class Command(BaseCommand):
 
         for device in devices:
             request_rebuild(device.pk, device.hostname)
-        self.stdout.write(self.style.SUCCESS(f"已投递 {len(devices)} 台设备的重建任务（队列 access_flow，需有 worker 消费；ACCESS_FLOW_DISPATCH=0 时投递为空操作）"))
+        self.stdout.write(self.style.SUCCESS(f"已投递 {len(devices)} 台设备的重建任务（队列 access_flow，需有 worker 消费；系统配置 ACCESS_FLOW_DISPATCH=false 时投递为空操作）"))
 
     def _resolve(self, options) -> list[Device]:
         if options["all"]:

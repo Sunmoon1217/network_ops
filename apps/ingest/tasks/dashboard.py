@@ -11,6 +11,7 @@ from functools import lru_cache
 from celery import shared_task
 from django.conf import settings
 
+from core import config
 from core.integrations.errors import is_integration_error
 from core.integrations.health import ensure_healthy
 from core.tasks import record_failed_task
@@ -32,10 +33,10 @@ def _deliver(payload):
     import json
     from uuid import uuid4
 
-    if not settings.DASHBOARD_PAYLOAD_VIA_REDIS:
+    if not config.get_bool("DASHBOARD_PAYLOAD_VIA_REDIS"):
         return payload
     key = f"dashboard:batch:{uuid4().hex}"
-    _dashboard_redis().set(key, json.dumps(payload), ex=settings.DASHBOARD_PAYLOAD_TTL)
+    _dashboard_redis().set(key, json.dumps(payload), ex=config.get_int("DASHBOARD_PAYLOAD_TTL"))
     return {"__redis_key__": key}
 
 
