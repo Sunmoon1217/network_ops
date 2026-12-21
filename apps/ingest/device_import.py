@@ -386,8 +386,10 @@ def _group_name(group_type, names):
         return names[0]
     parsed = [_parse_device_name(hostname) for hostname in names]
     if all(item is not None for item in parsed) and len(set(parsed)) == 1:
-        zone, device_type = parsed[0]  # type: ignore
-        return f"{zone}-{device_type}"
+        first = parsed[0]
+        if first is not None:
+            zone, device_type = first
+            return f"{zone}-{device_type}"
     return names[0]
 
 

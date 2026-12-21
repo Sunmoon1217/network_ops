@@ -15,6 +15,8 @@ prune 默认关闭；开启后按「账号范围」删（不会跨账号误删�
 链路与字段映射见 handbook/assets.md「云平台 SLB」。
 """
 
+from typing import Any, cast
+
 from django.core.management.base import BaseCommand, CommandError
 
 from core.taskcatalog import entry_disabled
@@ -58,7 +60,7 @@ class Command(BaseCommand):
             else:
                 from ingest.tasks import sync_aliyun_slb
 
-                async_result = sync_aliyun_slb.delay(account, prune)  # type: ignore[attr-defined]
+                async_result = cast(Any, sync_aliyun_slb).delay(account, prune)
                 self.stdout.write(f"已投递入口任务 {async_result.id}（入口只拆发：逐账号投实例 / 证书 / ACL 清单任务）")
         except CommandError:
             raise

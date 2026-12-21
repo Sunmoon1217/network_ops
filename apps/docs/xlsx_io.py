@@ -13,13 +13,8 @@ from xml.etree import ElementTree
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.reader import excel as openpyxl_excel
-
-# is_timedelta_format 运行期真实存在、openpyxl-stubs 没写声明，抑制过检
-from openpyxl.styles.numbers import (
-    BUILTIN_FORMATS,
-    is_date_format,
-    is_timedelta_format,  # pyrefly: ignore
-)
+from openpyxl.styles import numbers as openpyxl_numbers
+from openpyxl.styles.numbers import BUILTIN_FORMATS, is_date_format
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.cell import range_boundaries
 from openpyxl.worksheet.worksheet import Worksheet
@@ -32,6 +27,11 @@ MAX_COL_WIDTH = 60
 SHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 REL_ATTR = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 STYLES_PATH = "xl/styles.xml"
+
+
+def _is_timedelta_format(fmt: str) -> bool:
+    """openpyxl 运行期存在但 openpyxl-stubs 未声明，走 getattr 避免类型检查误报。"""
+    return bool(getattr(openpyxl_numbers, "is_timedelta_format")(fmt))
 
 
 def _cell(value):
@@ -80,10 +80,8 @@ def _merged_ranges_by_name(file) -> dict:
                     continue
                 ranges = []
                 for ref in re.findall(rb'<mergeCell\b[^>]*ref="([A-Z]+\d+:[A-Z]+\d+)"', zf.read(target)):
-                    bounds = range_boundaries(ref.decode())
-                    if bounds:
-                        min_col, min_row, max_col, max_row = bounds
-                        ranges.append((min_row, min_col, max_row, max_col))
+                    min_col, min_row, max_col, max_row = cast(tuple[int, int, int, int], range_boundaries(ref.decode()))
+                    ranges.append((min_row, min_col, max_row, max_col))
                 out[sheet.get("name")] = ranges
         finally:
             zf.close()
@@ -145,7 +143,7 @@ def _lenient_date_formats(styles_bytes: bytes) -> tuple[dict, dict]:
             except (TypeError, ValueError):
                 continue
             code = custom.get(fmt_id) or BUILTIN_FORMATS.get(fmt_id, "")
-            if is_timedelta_format(code):
+            if _is_timedelta_format(code):
                 timedelta_formats[style_id] = fmt_id
             elif is_date_format(code):
                 date_formats[style_id] = fmt_id

@@ -102,14 +102,14 @@ def load_aliyun_accounts() -> list[dict[str, Any]]:
     行被禁用、凭证被禁用或 AK/SK 不全的账号不进清单。返回项带复合键 ``key = "云/账号"``，
     SLB 采集链的任务参数与单账号解析都认它。
     """
-    from core.models import IntegrationConfig
+    from core.models import IntegrationConfig, IntegrationCredential
 
-    rows = list(IntegrationConfig.objects.filter(system="aliyun").prefetch_related("credentials").order_by("instance"))
+    rows = list(IntegrationConfig.objects.filter(system="aliyun").order_by("instance"))
     accounts: list[dict[str, Any]] = []
     for row in rows:
         if not row.enabled:
             continue
-        for cred in row.credentials.all():
+        for cred in IntegrationCredential.objects.filter(config=row):
             if not cred.enabled or not cred.access_key_id or not cred.access_key_secret:
                 continue
             accounts.append(

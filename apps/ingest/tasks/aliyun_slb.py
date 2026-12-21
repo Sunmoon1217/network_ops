@@ -44,6 +44,11 @@ def _handle_failure(exc: Exception, message: str, *args: Any, task_type: str, pa
     return None
 
 
+def _delay(task: Any, *args: Any) -> Any:
+    """投递 Celery 任务（``shared_task`` 的 stub 把任务标成普通函数，没有 ``.delay``）。"""
+    return task.delay(*args)
+
+
 @shared_task(name=settings.ALIYUN_SLB_SYNC_TASK)
 def sync_aliyun_slb(account=None, prune=False):
     """beat 周期 / manage.py 投递的阿里云 SLB 同步入口：只拆发，不在本任务里采集。
@@ -57,9 +62,9 @@ def sync_aliyun_slb(account=None, prune=False):
     try:
         accounts = resolve_accounts(account)
         for acc in accounts:
-            collect_aliyun_slb_instances.delay(acc["key"], prune)  # type: ignore[attr-defined]
-            collect_aliyun_slb_certificates.delay(acc["key"], prune)  # type: ignore[attr-defined]
-            collect_aliyun_slb_acls.delay(acc["key"], prune)  # type: ignore[attr-defined]
+            _delay(collect_aliyun_slb_instances, acc["key"], prune)
+            _delay(collect_aliyun_slb_certificates, acc["key"], prune)
+            _delay(collect_aliyun_slb_acls, acc["key"], prune)
     except Exception as exc:
         failed = _handle_failure(
             exc,
@@ -100,11 +105,11 @@ def collect_aliyun_slb_instances(account: str, prune=False):
         return failed
 
     _trigger_soft_asset_sync()
-    collect_aliyun_slb_listeners.delay(account, prune)  # type: ignore[attr-defined]
+    _delay(collect_aliyun_slb_listeners, account, prune)
     for load_balancer_id in result["load_balancer_ids"]:
-        collect_aliyun_slb_server_groups.delay(account, load_balancer_id)  # type: ignore[attr-defined]
-        collect_aliyun_slb_instance_backends.delay(account, load_balancer_id)  # type: ignore[attr-defined]
-        collect_aliyun_slb_instance_health_rules.delay(account, load_balancer_id)  # type: ignore[attr-defined]
+        _delay(collect_aliyun_slb_server_groups, account, load_balancer_id)
+        _delay(collect_aliyun_slb_instance_backends, account, load_balancer_id)
+        _delay(collect_aliyun_slb_instance_health_rules, account, load_balancer_id)
     logger.info("阿里云 SLB 实例列表完成: account=%s 实例=%s", account, result["instances"])
     return {"account": account, **result}
 
@@ -138,7 +143,7 @@ def collect_aliyun_slb_listeners(account: str, prune=False):
     _trigger_soft_asset_sync()
     # 只给已落库实例的监听投详情任务（实例缺失的等下轮清单补齐后再采）
     for load_balancer_id, port, protocol in result["listener_jobs"]:
-        collect_aliyun_slb_listener_detail.delay(account, load_balancer_id, port, protocol)  # type: ignore[attr-defined]
+        _delay(collect_aliyun_slb_listener_detail, account, load_balancer_id, port, protocol)
     logger.info("阿里云 SLB 监听清单完成: account=%s stored=%s skipped=%s", account, result["stored"], result["skipped"])
     return {"account": account, "stored": result["stored"], "skipped": result["skipped"]}
 
@@ -167,7 +172,7 @@ def collect_aliyun_slb_server_groups(account: str, load_balancer_id: str):
         return failed
 
     for group_id, group_type in result["groups"]:
-        collect_aliyun_slb_group_detail.delay(account, load_balancer_id, group_id, group_type)  # type: ignore[attr-defined]
+        _delay(collect_aliyun_slb_group_detail, account, load_balancer_id, group_id, group_type)
     logger.info("阿里云 SLB 服务器组清单完成: %s 组=%s", load_balancer_id, result["server_groups"])
     return {"account": account, "load_balancer_id": load_balancer_id, "server_groups": result["server_groups"]}
 
