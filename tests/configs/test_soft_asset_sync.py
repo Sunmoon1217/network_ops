@@ -185,7 +185,7 @@ def test_virtual_server_maps_to_load_balancer_asset():
     assert asset.asset_key == "10.1.1.10#443"
     assert (asset.vip, asset.port, asset.protocol, asset.status) == ("10.1.1.10", "443", "tcp", "enabled")
     assert asset.pools == ["pool_web"]
-    assert asset.member_count == 3
+    assert asset.members == ["192.168.1.0#8080", "192.168.1.1#8080", "192.168.1.2#8080"]
     assert asset.profiles == ["http"]
     assert asset.rules == ["irule_1"]
     assert asset.devices == ["slb-a"]
@@ -193,15 +193,15 @@ def test_virtual_server_maps_to_load_balancer_asset():
 
 
 @pytest.mark.django_db
-def test_ha_pair_member_count_is_not_summed():
-    """主备是同一份配置：成员数取单台最大值，不是两台相加"""
+def test_ha_pair_members_are_deduplicated():
+    """主备是同一份配置：成员按地址去重，不会因两台设备而重复"""
     _ltm_service(_device("slb-a", "slb"), "10.1.1.10", "443", members=3)
     _ltm_service(_device("slb-b", "slb"), "10.1.1.10", "443", members=3)
 
     sync_load_balancer_services()
 
     asset = LoadBalancerService.objects.get()
-    assert asset.member_count == 3
+    assert asset.members == ["192.168.1.0#8080", "192.168.1.1#8080", "192.168.1.2#8080"]
     assert asset.devices == ["slb-a", "slb-b"]
 
 

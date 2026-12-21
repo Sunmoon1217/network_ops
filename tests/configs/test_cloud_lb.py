@@ -205,9 +205,9 @@ def test_cloud_listener_merges_into_load_balancer_asset():
     assert (draft.kind, draft.key) == ("lb_service", "1.2.3.4#443")
     assert draft.values["vip"] == "1.2.3.4"
     assert draft.values["protocol"] == "HTTPS"
-    # 关联组名进 pools（与本地 pool 同列），后端数进 member_count
+    # 关联组名进 pools（与本地 pool 同列），后端地址进 members
     assert draft.values["pools"] == ["web-group"]
-    assert draft.values["member_count"] == 2
+    assert draft.values["members"] == ["10.0.0.1#8080", "10.0.0.2#8080"]
     assert draft.values["cloud_instances"] == ["lb-xxxx"]
     assert draft.values["devices"] == []
 
@@ -221,6 +221,7 @@ def test_cloud_asset_is_written_by_soft_asset_sync():
     asset = LoadBalancerService.objects.get()
     assert (asset.asset_key, asset.vip, asset.port) == ("1.2.3.4#443", "1.2.3.4", "443")
     assert asset.cloud_instances == ["lb-xxxx"]
+    assert asset.members == ["10.0.0.1#8080", "10.0.0.2#8080"]
     assert asset.devices == []
 
 
@@ -250,8 +251,8 @@ def test_local_and_cloud_same_vip_merge_into_one_asset():
     assert asset.devices == ["slb-a"]
     assert asset.cloud_instances == ["lb-xxxx"]
     assert asset.pools == ["pool_web", "web-group"]
-    # 两侧成员数取最大值而不是相加（主备 / 同服务不重复计数）
-    assert asset.member_count == 2
+    # 成员并集去重：本地该 VS 未挂成员，只剩云侧两个后端
+    assert asset.members == ["10.0.0.1#8080", "10.0.0.2#8080"]
 
 
 @pytest.mark.django_db

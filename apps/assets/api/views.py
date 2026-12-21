@@ -349,7 +349,7 @@ class LoadBalancerServiceViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = LoadBalancerService.objects.select_related("ci").all()
     serializer_class = LoadBalancerServiceSerializer
     search_fields = ("asset_key", "vip", "port", "ci__ci_id", "ci__name")
-    ordering_fields = ("vip", "port", "member_count", "created_at", "updated_at")
+    ordering_fields = ("vip", "port", "created_at", "updated_at")
 
     def get_queryset(self):
         qs = super().get_queryset()

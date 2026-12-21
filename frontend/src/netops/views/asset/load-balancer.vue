@@ -83,6 +83,7 @@ onMounted(fetchAll)
           <template #default="{ row }">
             <div class="panel">
               <div class="panel-row"><span class="cell-k">关联池：</span>{{ row.pools.join('、') || '—' }}</div>
+              <div class="panel-row"><span class="cell-k">成员：</span>{{ row.members.join('、') || '—' }}</div>
               <div class="panel-row"><span class="cell-k">Profile：</span>{{ row.profiles.join('、') || '—' }}</div>
               <div class="panel-row"><span class="cell-k">iRule：</span>{{ row.rules.join('、') || '—' }}</div>
               <div class="panel-row"><span class="cell-k">部署设备：</span>{{ row.devices.join('、') || '—' }}</div>
@@ -215,7 +216,9 @@ onMounted(fetchAll)
         <DataColumn prop="pools" label="关联池" min-width="160" show-overflow-tooltip>
           <template #default="{ row }">{{ row.pools.join('、') || '—' }}</template>
         </DataColumn>
-        <DataColumn prop="member_count" label="成员数" width="90" />
+        <DataColumn prop="members" label="成员（IP#端口）" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.members.join('、') || '—' }}</template>
+        </DataColumn>
         <DataColumn prop="devices" label="部署设备" min-width="170" show-overflow-tooltip>
           <template #default="{ row }">{{ row.devices.join('、') || '—' }}</template>
         </DataColumn>

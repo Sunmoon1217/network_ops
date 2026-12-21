@@ -49,8 +49,9 @@ class LoadBalancerService(_CIExtension):
     """负载均衡服务资产：归一键是 ``VIP#port``（IPv6 也用 ``#`` 分隔）。
 
     VIP 用 ``CharField`` 而非 ``GenericIPAddressField``：配置里的通配地址 / 非 IP 字面量
-    不应在归并阶段失败。``devices`` 是本地区备主机名，``cloud_instances`` 是云负载均衡
-    实例 ID（两者分开，避免把云实例名当设备主机名展示）。
+    不应在归并阶段失败。``members`` 是成员地址（``地址#端口``，与 ``DomainAsset.vips``
+    同口径）。``devices`` 是本地区备主机名，``cloud_instances`` 是云负载均衡实例 ID
+    （两者分开，避免把云实例名当设备主机名展示）。
     """
 
     EXPECTED_CI_TYPE = CIType.LOAD_BALANCER_SERVICE
@@ -60,7 +61,7 @@ class LoadBalancerService(_CIExtension):
     port = models.CharField(max_length=15, blank=True, default="", verbose_name="端口")
     protocol = models.CharField(max_length=15, blank=True, default="", verbose_name="协议")
     pools = models.JSONField(default=list, blank=True, verbose_name="关联池")
-    member_count = models.PositiveIntegerField(default=0, verbose_name="成员数")
+    members = models.JSONField(default=list, blank=True, verbose_name="成员列表")
     profiles = models.JSONField(default=list, blank=True, verbose_name="Profile 列表")
     rules = models.JSONField(default=list, blank=True, verbose_name="iRule 列表")
     devices = models.JSONField(default=list, blank=True, verbose_name="部署设备")
