@@ -15,7 +15,7 @@ from typing import cast
 
 from django.core.management.base import BaseCommand
 
-from core.runtime import get_setting
+from core import config
 
 logger = getLogger(__name__)
 
@@ -101,7 +101,7 @@ class Command(BaseCommand):
 
         # 判死必须在处理**之前**：超大载荷 OOM 是 SIGKILL，进不了 except
         deliveries = self._deliveries(client, message_id)
-        max_deliveries = get_setting("ACCESS_FLOW_MAX_DELIVERIES")
+        max_deliveries = config.get_int("ACCESS_FLOW_MAX_DELIVERIES")
         if deliveries is not None and deliveries >= max_deliveries:
             client.xack(STREAM, GROUP, message_id)
             client.xdel(STREAM, message_id)

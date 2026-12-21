@@ -18,7 +18,7 @@ from typing import Any, cast
 
 from django.conf import settings
 
-from core.runtime import get_setting
+from core import config
 
 logger = getLogger(__name__)
 
@@ -54,7 +54,7 @@ def get_redis():
 
 def stream_maxlen() -> int:
     """Stream 硬上限：背压阈值是主动限流，这个是爆内存的最后防线。"""
-    return get_setting("ACCESS_FLOW_MAX_QUEUE") * 4
+    return config.get_int("ACCESS_FLOW_MAX_QUEUE") * 4
 
 
 def backlog() -> int:

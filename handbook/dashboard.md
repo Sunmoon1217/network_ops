@@ -29,8 +29,8 @@
 ② 链路缓存链（链路带宽，不落库）
    ingest 链路采集目标表（种子 conf/links.json 不入库、可缺失，admin 可改）
    → ingest.refresh_link_cache               # beat 180s / 管理命令 / beat 启动钩子
-   → Zabbix history.get（窗口 3h 运行时参数，180s 分桶取 max）
-   → SET dashboard:link:series（TTL 运行时参数 600s > 刷新周期）
+   → Zabbix history.get（窗口 3h 运行级配置，180s 分桶取 max）
+   → SET dashboard:link:series（TTL 运行级配置 600s > 刷新周期）
 
 ③ 读接口（免认证）
    GET /api/dashboard/?panel=&group=&name=   # 落库读 + linechart 直读缓存
@@ -74,8 +74,8 @@ Celery 任务 `collect_dashboard(source)`（name=`ingest.collect_dashboard`）�
 
 ### 投递：A / C 两种方案
 
-默认 **A 方案**：payload 随 Celery 消息直投。`DASHBOARD_PAYLOAD_VIA_REDIS=1` 切 **C 方案**：
-payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`=600s），消息只带
+默认 **A 方案**：payload 随 Celery 消息直投。运行级配置 `DASHBOARD_PAYLOAD_VIA_REDIS=true` 切 **C 方案**：
+payload 写 Redis `dashboard:batch:{uuid}`（TTL `DASHBOARD_PAYLOAD_TTL`，默认 600s），消息只带
 `{"__redis_key__": …}`；写库侧 GET 后**立即 DELETE**，key 丢失抛 `ValueError`（loud fail）。
 
 ### 写库（任务入口 `ingest/tasks/dashboard.py: write_dashboard`，实现 `ingest/services/dashboard_writer.py`）
@@ -149,11 +149,11 @@ payload 里多余的键一律忽略：滚动升级期队列中的在途消息仍
 ### 采集与缓存（`collectors/link_cache.py`）
 
 - `build_link_payload`：并发 `queries.link_history(host, ifname)`（`history_type=0`、
-  `limit=600`）；窗口 `DASHBOARD_LINK_WINDOW_HOURS`（运行时参数，默认 3 小时，协程里
+  `limit=600`）；窗口 `DASHBOARD_LINK_WINDOW_HOURS`（运行级配置，默认 3 小时，协程里
   `sync_to_async` 读）；**180 秒分桶**（`BUCKET_SECONDS`），桶内 `[scope][subject]` 取
   多监控项的 **max**（一个 target 命中进出方向多个 item）；窗口外样本丢弃。
 - `refresh_link_cache` 是唯一同步入口（Celery 任务 / 管理命令 / beat 启动钩子共用）：
-  `SET dashboard:link:series`，`ex=DASHBOARD_LINK_CACHE_TTL`（运行时参数，默认 600s，
+  `SET dashboard:link:series`，`ex=DASHBOARD_LINK_CACHE_TTL`（运行级配置，默认 600s，
   **应大于刷新周期**——Zabbix 抖动时旧值还能继续服务）。
 - payload 形状：`{**meta, "window_hours", "refreshed_at", "health"（健康度汇总，见下）,
   "points": [{"time": "HH:MM", "data": {scope: {subject: 峰值}}}]}`。
@@ -175,9 +175,8 @@ payload 里多余的键一律忽略：滚动升级期队列中的在途消息仍
   超阈值采样 x/y」，分档 ≥95% ok / ≥85% warn / 其余 danger）；`Bandwidth.vue`
   总览卡片按 `by_type[slug].health` 显示分类型健康度。
 
-两个运行时参数存 `core.RuntimeSetting`（admin「运行时参数」可改，下一轮刷新生效）：
-窗口 `DASHBOARD_LINK_WINDOW_HOURS=3`、TTL `DASHBOARD_LINK_CACHE_TTL=600`
-（`core/runtime.py`，白名单键、每次现读不缓存）。
+两个运行级参数存 `core.ConfigSetting`（admin「系统配置」可改，短 TTL 缓存后下一轮刷新生效）：
+窗口 `DASHBOARD_LINK_WINDOW_HOURS=3`、TTL `DASHBOARD_LINK_CACHE_TTL=600`（`core/config.py`）。
 
 ### 失败隔离
 

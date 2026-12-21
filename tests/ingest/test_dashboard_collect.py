@@ -43,9 +43,9 @@ def test_task_names_match_settings():
 
 
 @pytest.mark.django_db
-def test_a_delivers_payload_directly(settings):
+def test_a_delivers_payload_directly(settings, monkeypatch):
     """A：payload 原样随消息投递，采集任务不碰业务库；成功心跳不建 Task。"""
-    settings.DASHBOARD_PAYLOAD_VIA_REDIS = False
+    monkeypatch.setattr("core.config.get_bool", lambda key: False)
     with (
         patch("ingest.collectors.dashboard.collect", new=AsyncMock(return_value=PAYLOAD)),
         patch("celery.current_app.send_task") as send,
@@ -58,9 +58,9 @@ def test_a_delivers_payload_directly(settings):
 
 
 @pytest.mark.django_db
-def test_c_delivers_only_redis_key(settings):
+def test_c_delivers_only_redis_key(settings, monkeypatch):
     """C：payload 暂存 Redis，消息里只带 key。（django_db：入口会查外部连接健康门禁）"""
-    settings.DASHBOARD_PAYLOAD_VIA_REDIS = True
+    monkeypatch.setattr("core.config.get_bool", lambda key: True)
     client = MagicMock()
     with (
         patch("ingest.collectors.dashboard.collect", new=AsyncMock(return_value=PAYLOAD)),

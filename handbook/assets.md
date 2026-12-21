@@ -254,8 +254,8 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 2. 按归并键分组、跨设备去重；同一键在各设备上取值不同时，沿用 `groups/common` 的
    `inconsistent` / `conflict_fields` 口径标注，取主机名序第一台的值。域名比较 `lb_mode` / `ttl`，
    服务比较 `protocol` / `status`；池名与 VIP 列表是并集，不判冲突。
-   **域名的内外网判定**：WideIP 来源设备在「外网GTM」设备分组（组名 `NETOPS_EXTERNAL_GTM_GROUP`
-   可配，默认「外网GTM」）内即外网（`external`），其余内网（`internal`）；同一 fqdn+rtype 在
+   **域名的内外网判定**：WideIP 来源设备在「外网GTM」设备分组（组名在后台「系统配置」
+   `NETOPS_EXTERNAL_GTM_GROUP` 可配，默认「外网GTM」）内即外网（`external`），其余内网（`internal`）；同一 fqdn+rtype 在
    内外网设备上各有一份配置时拆成两行。分组未建时全部按内网。
 3. 增量 upsert 到 `ConfigurationItem` + 对应扩展表；配置行不动不删。重复执行幂等：
    取值没变就不写，`ci_id` 始终不变。

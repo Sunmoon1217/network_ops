@@ -13,7 +13,7 @@ from celery import shared_task
 from celery.exceptions import Retry
 from django.conf import settings
 
-from core.runtime import get_setting
+from core import config
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +58,7 @@ def rebuild_access_flows(self, stage_id):
     try:
         # 1) 背压：下游积压就退出重试。绝不在任务里 sleep——那会占死 worker 进程。
         try:
-            waiting = backlog() > get_setting("ACCESS_FLOW_MAX_QUEUE")
+            waiting = backlog() > config.get_int("ACCESS_FLOW_MAX_QUEUE")
         except Exception as exc:
             raise self.retry(exc=exc, countdown=2)
 

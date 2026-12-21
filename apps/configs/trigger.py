@@ -10,12 +10,14 @@ from logging import getLogger
 from django.conf import settings
 from django.db import transaction
 
+from core import config
+
 logger = getLogger(__name__)
 
 
 def request_rebuild(device_id: int, hostname: str = "") -> None:
     """事务提交后建一条「访问流重建」任务（任务页可见；开关关闭时静默跳过）。"""
-    if not settings.ACCESS_FLOW_DISPATCH:
+    if not config.get_bool("ACCESS_FLOW_DISPATCH"):
         return
 
     def _submit() -> None:

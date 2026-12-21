@@ -115,7 +115,7 @@ cd frontend && pnpm install
 （`common.env` 唯一维护点：现场值 + 本机部署拓扑 + `DJANGO_ENV` 档位；`db.env` 自包含数据库层——
 库名 / 账号 / `/run/secrets/*` 凭据路径，db 服务只加载它；
 `gunicorn` 旋钮单独一份，celery 旋钮在 `common`）；`envs/secrets/*` 凭据只读挂载（见 `envs/README.md`）。
-宿主直跑时 `base.py` 自己 `load_dotenv(envs/common.env + envs/db.env)`
+宿主直跑时 `netops/settings/env.py`（`base.py` 导入）自己 `load_dotenv(envs/common.env + envs/db.env)`
 （`override=False`，真实进程环境变量永远优先；`NETOPS_SKIP_DOTENV=1` 全跳过）。
 凭据链 `*_FILE > 同名环境变量 > 默认值`，容器里 `*_FILE` 指向 `/run/secrets/*`、
 宿主 app 在 common.env 写 `envs/secrets/*` 相对路径（同一份文件）。
@@ -128,6 +128,7 @@ uv run python manage.py migrate | createsuperuser | runserver
 uv run python manage.py queue_status          # 队列积压巡检（--json；超阈值退出码 1，可接 cron）
 uv run python manage.py queue_backlog         # 积压明细（--json / --limit）
 uv run python manage.py reparse | import_server_owners   # 见 handbook/ingest.md
+uv run python manage.py sync_config [--dry-run]          # 系统配置播种（默认值 + env 首播覆盖 + 启动快照）
 uv run python manage.py rebuild_internet_soft   # 软资产大表快照重建（beat 周期条目同款）
 uv run python manage.py migrate_links_to_db [--file x.csv]    # 链路种子同步进数据库（json/yaml/csv，幂等）
 uv run python manage.py import_inspection_targets --file x.csv [--prune] [--dry-run]   # 巡检目标批量导入
@@ -168,8 +169,10 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   （复用既有模型 / 接口 / 任务链路优先于新建表、新队列、新外部依赖）。
   **发现更优方案先说明新方案与取舍、取得确认再实施，不直接按原需求闷头做**；定稿的取舍结论一句话记进对应
   handbook（复杂推演不进代码注释）。
-- **settings 分层**：可被环境变量影响的配置**只在 `base.py` 定义一遍**；两个环境文件只放硬差异
-  （`dev.py` 空壳；`prod.py` `DEBUG=False` 硬覆盖 + 5 项守卫）。
+- **settings 分层**：全部配置 key 登记在 `netops/config_schema.py`（纯数据）；启动级 env 读取只在
+  `netops/settings/env.py` 定义一遍，运行级配置存 `core.ConfigSetting`、启动后由 `core.config` 现读
+  （短 TTL 缓存，`migrate` 后跑 `manage.py sync_config` 首次播种 / 刷新启动快照；secret 密文可空）；
+  两个环境文件只放硬差异（`dev.py` 空壳；`prod.py` `DEBUG=False` 硬覆盖 + 5 项守卫）。
   环境旋钮唯一 `DJANGO_ENV`（不设 → dev，白名单 dev/prod，拼错拒启动；`switch-env.sh` 切换），
   `DJANGO_SETTINGS_MODULE` 恒为 `netops.settings`。`base.py` 与两个环境文件**禁止** `from netops.settings import ...` /
   `from . import ...`（半初始化时会炸）。细节：[`handbook/settings.md`](handbook/settings.md)。
@@ -328,7 +331,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `f5_ltm.ttp` 两条备选行，端口必须限纯数字，否则冒号那条会贪婪切开 IPv6 成员。
 - **互联网资产分析读快照**（2026-12）：域名清单来自 `DomainAsset`（归并键
   `fqdn#rtype#scope` 三字段联合唯一；内外网按 WideIP 来源设备是否在「外网GTM」分组判定，
-  组名 `NETOPS_EXTERNAL_GTM_GROUP` 可配），
+  组名在后台「系统配置」`NETOPS_EXTERNAL_GTM_GROUP` 可配），
   全量解析由 beat 条目 `internet-soft-rebuild`（投 `analysis.refresh_internet_soft`，
   手动 `manage.py rebuild_internet_soft`）落 `analysis.InternetSoftRow` 快照；
   `GET /api/analysis/internet-analysis-soft/` 与导出只查快照、不现算，

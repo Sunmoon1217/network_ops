@@ -2,9 +2,8 @@
 
 回收清单（哪些环境变量改由数据库提供，详见 handbook/settings.md「运行时参数」与「外部连接配置」）：
 
-- ``core.RuntimeSetting``（后台「运行时参数」，原同名环境变量）：
-  ``ACCESS_FLOW_MAX_QUEUE`` / ``ACCESS_FLOW_MAX_DELIVERIES`` /
-  ``DASHBOARD_LINK_WINDOW_HOURS`` / ``DASHBOARD_LINK_CACHE_TTL``
+- ``core.ConfigSetting``（后台「系统配置」，全部 env 变量：启动级快照 + 运行级旋钮）：
+  由 ``core.config.sync_configs`` 统一播种（默认值 + env 首次覆盖插入）
 - ``core.IntegrationConfig`` + 默认凭证（后台「外部连接配置」，原 settings 四套 env 配置）：
   - ``ZABBIX_URL`` / ``ZABBIX_TOKEN`` / ``ZABBIX_USER`` / ``ZABBIX_PASSWORD`` / ``ZABBIX_TIMEOUT``
     → ``zabbix/default``
@@ -25,8 +24,8 @@ admin 可见性，不改变运行行为；已有行（含值）一律不动。�
 from django.apps import apps
 from django.core.management.base import BaseCommand
 
+from core.config import sync_configs
 from core.models import IntegrationCredential
-from core.runtime import SETTING_DEFAULTS
 
 #: 外部连接的 (system, instance) 播种清单：库名/账号以外的字段全部取旧代码默认值（空 = 未配置）
 _INTEGRATION_SEEDS = [
@@ -55,11 +54,10 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         created = []
 
-        # 1) 运行时参数：原 ACCESS_FLOW_* / DASHBOARD_LINK_* 同名环境变量
-        for key, value in SETTING_DEFAULTS.items():
-            _, was_created = self._runtime_model().objects.get_or_create(key=key, defaults={"value": value})
-            if was_created:
-                created.append(f"RuntimeSetting:{key}={value}")
+        # 1) 系统配置：默认值播种 + env 覆盖插入（幂等；已有 runtime 行不覆盖）
+        counts = sync_configs()
+        if counts["created"] or counts["updated"]:
+            created.append(f"ConfigSetting: created={counts['created']}, updated={counts['updated']}")
 
         # 2) 外部连接配置 + 默认凭证（值留空，admin 填真实地址与凭据）
         for system, instance, cred_name in _INTEGRATION_SEEDS:
@@ -91,12 +89,6 @@ class Command(BaseCommand):
                 self.stdout.write(f"  - {item}")
         else:
             self.stdout.write("全部默认行已存在，未做改动")
-
-    @staticmethod
-    def _runtime_model():
-        from core.models import RuntimeSetting
-
-        return RuntimeSetting
 
     @staticmethod
     def _config_model():

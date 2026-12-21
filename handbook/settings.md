@@ -5,11 +5,29 @@
 都不静默落 dev）。宿主与容器共用同一份 `envs/common.env`（现场值 + 本机部署拓扑），
 档位切换用 `./scripts/switch-env.sh`（同步改写 common.env 与 `docker/.env`）。
 
+## 配置分层（2026-12）
+
+统一配置表 `core.ConfigSetting`（后台「系统配置」）+ 代码注册表 `netops/config_schema.py`：
+
+- **startup（启动级）**：进程启动时由 `netops/settings/env.py` 从 env / secret 文件解析
+  （启动阶段不能查库）；`sync_config` 把当前启动值镜像进 DB，admin 只读，**不是**启动来源。
+  启动级参数改了要改 env 并重启。
+- **runtime（运行级）**：消费方启动后经 `core.config` 从 DB 现读（短 TTL 5s 进程内缓存），
+  admin 可改，改完最迟一个 TTL 生效。`sync_config` **首次播种**：未建行时用 env 显式值覆盖
+  默认值，已有行不覆盖（保护后台修改）。
+- **secret 类配置**：明文不落库，密文存 `ConfigSetting.secret_value`（Fernet，密钥由
+  `SECRET_KEY` 派生，可为 NULL）；admin 不显示明文。
+- **域配置 / 周期调度**：`IntegrationConfig`、`InspectionConfig`、`django_celery_beat`
+  继续各管各的；周期类 env 只在首次播种时作为种子值。
+
+部署 / 启动顺序：`migrate` → `manage.py sync_config` → 业务进程 / beat 启动钩子。
+`deploy-host.sh migrate` 与容器 `app.sh` 已接入；beat 启动钩子容错执行。
+
 ## 分层依据
 
-1. **可被环境变量影响的配置只在 `base.py` 定义一遍**。环境变量本身就是环境区分机制：
-   同一个 `os.environ.get` / `_env_list` 写一遍，靠各环境注入不同的值即可，
-   不需要每个环境文件重写一遍读取逻辑。
+1. **启动级 env 读取只在 `netops/settings/env.py` 定义一遍**，schema 与默认值集中在
+   `netops/config_schema.py`（纯数据模块，不依赖 Django）；`base.py` 只装配 Django 静态配置。
+   运行级配置不经过 settings，启动后由 `core.config` 从数据库现读。
 2. **环境文件只放「不走环境变量、但必须按环境硬改」的东西**：
    - `dev.py`：空壳，base 即 dev 语义；
    - `prod.py`：`DEBUG=False` 硬覆盖 + 5 项必填守卫。
@@ -27,19 +45,19 @@
 
 ### 策略参数：代码默认 + 按环境区分
 
-`settings/defaults.py` 集中放**确实随环境不同**的策略默认值（目前是 `MCP_ENABLED` 与
-`DJANGO_API_DOCS_REQUIRE_LOGIN`），`base.py` 按 `DJANGO_ENV` 选一套，读取顺序是
-`env > defaults.py > 代码兜底`。`docker/compose.yml` 把 `DJANGO_ENV` 显式注入四个应用进程
-（`docker/.env` 插值，`switch-env.sh` 与 common.env 同步维护），所以生产容器与宿主进程
-一样走 `prod` 档、过同一套守卫。
+**确实随环境不同**的策略默认值集中在 `netops/config_schema.py`（`SettingSpec.env_defaults`：
+`MCP_ENABLED` dev 开 prod 关、`DJANGO_API_DOCS_REQUIRE_LOGIN` dev 关 prod 开、prod 的
+`DEBUG` 硬覆盖），读取顺序是 `env > schema 档位默认 > 兜底`。`docker/compose.yml` 把
+`DJANGO_ENV` 显式注入四个应用进程（`docker/.env` 插值，`switch-env.sh` 与 common.env
+同步维护），所以生产容器与宿主进程一样走 `prod` 档、过同一套守卫。
 
-其余旋钮（AccessFlow 阈值、大屏周期、各 HTTP 超时等）的默认值仍写在 base，
-**通常不用写进 `envs/*.env`**；要现场调整时 export 同名变量或在 env 文件里取消注释即可。
-下表「谁注入」只说明常规来源，不代表必须写进 env 文件。
+所有 env 变量都在 `netops/config_schema.py` 登记；启动级默认值写在 schema 的 `default`，
+运行级默认值在首次 `sync_config` 时播种进 `core.ConfigSetting`。env 文件通常只写现场值
+与拓扑；要现场调整时 export 同名变量或在 env 文件里取消注释即可。
 
 ## 凭据链
 
-统一为 **`<NAME>_FILE` > 同名环境变量 > 默认值**，实现在 `base._env_or_file`：
+统一为 **`<NAME>_FILE` > 同名环境变量 > 默认值**，实现在 `settings/env.py._env_or_file`（`netops.settings` 仍补导出）：
 
 - `*_FILE` 指向的文件优先（Docker secrets 在 compose 下就是 `/run/secrets/<name>` 文件）；
 - 文件存在但读不出来时**直接报错**，不静默回退到默认密码——那只会把「密钥配错了」
@@ -53,7 +71,7 @@
 
 ## 宿主直跑的 `.env` 兜底（`load_dotenv`）
 
-`base.py` 顶部（`BASE_DIR` 之后）做一次环境文件兜底，**真实进程环境永远优先**：
+`settings/env.py` 导入时做一次环境文件兜底，**真实进程环境永远优先**：
 
 1. `NETOPS_SKIP_DOTENV=1` → 全部跳过（`tests/deploy` 用它拿纯净默认值，不吃本机实例）；
 2. `load_dotenv(envs/common.env)` + `load_dotenv(envs/db.env)`——common.env 现场值与拓扑，
@@ -75,7 +93,7 @@
 | `DJANGO_ALLOWED_HOSTS` | `*` | 逗号分隔；浏览器访问的 Host（含宿主映射端口）就是 Django 收到的原样值，Django 校验时剥端口再比对，所以必须放行；prod 必填且不许 `*` |
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | 空 | 正常拓扑留空（Origin 天然等于当前 host）。只在「浏览器看到的来源 ≠ 转给 Django 的 Host」时才需要（外层 LB 改写 Host、TLS 提前终结）；值带 scheme，逗号分隔 |
 | `DJANGO_LOG_LEVEL` | `INFO` | 业务命名空间（`core/ingest/assets/analysis/docs/llmtools/netops`）的日志级别，见下方 `LOGGING` |
-| `DJANGO_API_DOCS_REQUIRE_LOGIN` | dev 开、prod 关 | 控制 `/api/schema/*` 是否收紧成 `IsAuthenticated`；默认值在 `settings/defaults.py`，env 可覆盖 |
+| `DJANGO_API_DOCS_REQUIRE_LOGIN` | dev 关、prod 开 | 控制 `/api/schema/*` 是否收紧成 `IsAuthenticated`；默认值在 `netops/config_schema.py`，env 可覆盖 |
 
 ### 数据库 / Redis
 
@@ -114,12 +132,12 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `ACCESS_FLOW_DISPATCH` | `1` | 投递总开关；测试里 conftest 统一置 False，避免保存策略就往真实 Redis 发消息 |
 | `ACCESS_FLOW_TASK` | `analysis.run_access_flow_rebuild_stage` | 执行阶段任务名的**唯一定义处**：装饰器 `name=` 与 `CELERY_TASK_ROUTES` 的 key 必须与之一致，`tests/analysis/test_access_flow_task.py` 对账 |
 | `ACCESS_FLOW_TASK_TYPE` | `access_flow_rebuild` | core 任务类型注册键：`configs.trigger` 按它 `create_task`（任务页可见），`analysis` 在 `ready()` 注册；与执行任务名分开，`creatable=False` |
 
-背压阈值（`ACCESS_FLOW_MAX_QUEUE`，默认 500）与毒消息判死阈值（`ACCESS_FLOW_MAX_DELIVERIES`，
-默认 20）已迁**运行时参数表**（见下文「运行时运营旋钮」），口径见 [`analysis.md`](analysis.md)。
+投递开关 `ACCESS_FLOW_DISPATCH`、背压阈值 `ACCESS_FLOW_MAX_QUEUE`（默认 500）、毒消息判死阈值
+`ACCESS_FLOW_MAX_DELIVERIES`（默认 20）均为运行级配置（`core.ConfigSetting`，见下文「系统配置」），
+口径见 [`analysis.md`](analysis.md)。
 
 ### 大屏（Dashboard）链路
 
@@ -129,16 +147,15 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 | `DASHBOARD_COLLECT_TASK_TYPE` | `dashboard_collect` | 大屏采集**失败记录**的 core 类型键（成功心跳不建 Task，`creatable=False`） |
 | `DASHBOARD_WRITE_TASK_TYPE` | `dashboard_write` | 大屏写库**失败记录**的 core 类型键（成功心跳不建 Task，`creatable=False`） |
 | `DASHBOARD_LINK_CACHE_TASK_TYPE` | `dashboard_link_cache` | 大屏链路缓存**失败记录**的 core 类型键（成功心跳不建 Task，`creatable=False`） |
-| `DASHBOARD_PAYLOAD_VIA_REDIS` | `0` | `0` = payload 随消息直投（A 方案）；`1` = payload 暂存 Redis、只投 `{"__redis_key__": …}`（C 方案） |
-| `DASHBOARD_PAYLOAD_TTL` | `600` | C 方案下暂存 key 的 TTL（秒） |
 | `DASHBOARD_COLLECT_SECONDS` | `180` | 设备组采集周期（秒）：内置 beat 投递 `ingest.collect_dashboard("zabbix")`，**必须 > 0** |
 | `DASHBOARD_AUTOTASK_SECONDS` | `600` | 工单 / SLB / 巡检采集周期（秒）：投递 `ingest.collect_dashboard("autotask")`，外部系统较慢故默认更长 |
 | `DASHBOARD_LINKS_FILE` | `conf/links.json` | 链路种子文件路径（`manage.py migrate_links_to_db` 与文件加载用，JSON / YAML / CSV 皆可；采集清单权威在数据库链路采集目标表；**文件不入库、缺失时命令跳过**）。容器 `/etc/netops/conf/links.json`、宿主相对 `BASE_DIR` 解析 |
 | `DASHBOARD_LINK_CACHE_KEY` | `dashboard:link:series` | 链路缓存 key（常量，不支持 env 覆盖）；ingest 写、读接口直读 |
 | `DASHBOARD_LINK_REFRESH_SECONDS` | `180` | beat 刷新周期（秒）；管理命令 `refresh_link_cache` 可立即刷新 |
 
-链路折线窗口（`DASHBOARD_LINK_WINDOW_HOURS`，默认 3）与缓存 TTL（`DASHBOARD_LINK_CACHE_TTL`，
-默认 600）已迁**运行时参数表**（见下文「运行时运营旋钮」）。
+大屏 payload 方案 `DASHBOARD_PAYLOAD_VIA_REDIS`（默认 0）、TTL `DASHBOARD_PAYLOAD_TTL`（600）、
+折线窗口 `DASHBOARD_LINK_WINDOW_HOURS`（3）与缓存 TTL `DASHBOARD_LINK_CACHE_TTL`（600）均为
+运行级配置（`core.ConfigSetting`，见下文「系统配置」）。
 
 ### 外部连接健康探活
 
@@ -150,39 +167,59 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 
 ### 软资产内外网判定
 
-| 变量 | 默认 | 说明 |
-|------|------|------|
-| `NETOPS_EXTERNAL_GTM_GROUP` | `外网GTM` | 域名资产内外网判定用的设备分组名：组内设备的 WideIP 归外网（`external`），其余归内网（`internal`）；分组未建时全部内网。同名分组在 admin / 资产页维护，改组名只需改此变量。判定口径见 [`assets.md`](assets.md)「软资产归并」 |
+域名资产内外网判定用的设备分组名已迁**运行级配置**（`NETOPS_EXTERNAL_GTM_GROUP`，默认
+「外网GTM」，见下文「系统配置」）；同名分组在 admin / 资产页维护，判定口径见
+[`assets.md`](assets.md)「软资产归并」。
 
 ### MCP 工具出口（`/mcp`）
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `MCP_ENABLED` | dev 开、prod 关 | `0` = 不 import `llmtools`、不建 MCP 子应用、不装 lifespan 钩子，`/mcp` 明确回 404（**不能**交给 Django，SPA 兜底会返回 `index.html`）。默认值在 `settings/defaults.py`，env 可覆盖。见 [`llmtools.md`](llmtools.md) |
-| `MCP_RATE_LIMIT_PER_MINUTE` | `60` | 匿名出口的护栏：按客户端 IP 的分钟固定窗口，`0` = 不限流；Redis 不可用时**放行**（只告警）。身份口径见 `netops/mcp.py` 模块注释 |
+| `MCP_ENABLED` | dev 开、prod 关 | `0` = 不 import `llmtools`、不建 MCP 子应用、不装 lifespan 钩子，`/mcp` 明确回 404（**不能**交给 Django，SPA 兜底会返回 `index.html`）。默认值在 `netops/config_schema.py`，env 可覆盖。见 [`llmtools.md`](llmtools.md) |
 
-### 运行时运营旋钮：数据库提供（`core.RuntimeSetting`）
+MCP 限流 `MCP_RATE_LIMIT_PER_MINUTE`（默认 60，0 = 不限流，Redis 不可用时放行）为运行级配置，
+见下文「系统配置」。
 
-跨进程的阈值 / 展示口径存 `core.RuntimeSetting`（后台「运行时参数」，admin 维护），
-读取层 `core/runtime.py` 的 `get_setting(key)` **调用时现读、不缓存**——改完下一轮
-调用即生效（app / worker / consumer / beat 全部进程），无需重启。键是白名单
-（`SETTING_DEFAULTS`），未建行或值损坏回落代码默认值；已知键都是整数口径。
+### 系统配置：数据库提供（`core.ConfigSetting`）
+
+统一配置表 `core.ConfigSetting`（后台「系统配置」，admin 维护），key 与全部 env 变量
+一一对应（注册表 `netops/config_schema.py`）。行分两类：
+
+- `startup`：进程启动时从 env / settings 读取（`netops/settings/env.py`），DB 行是
+  `sync_config` 写入的启动快照（admin 只读，改它不生效，需改 env 重启）；
+- `runtime`：消费方启动后经 `core.config` 从 DB 现读（`get_int` / `get_str` / `get_bool`），
+  带 5 秒进程内短 TTL 缓存；admin 可改，保存后把来源置为 `admin`，最迟一个 TTL 生效；
+  未建行 / 值类型非法回落代码默认值，DB 临时不可用用上次缓存兜底。
+
+secret 类配置（`DJANGO_SECRET_KEY`、`DB_PASSWORD`、`REDIS_PASSWORD`）明文不落库：密文存
+`ConfigSetting.secret_value`（Fernet，密钥由 `SECRET_KEY` 派生，可空），`value` 留空；
+admin 不显示明文。
+
+`manage.py sync_config`（`migrate` 之后调用，幂等）负责播种：startup 行刷新当前启动快照；
+runtime 行**首次播种**——未建行时 env 显式值覆盖默认值（来源 `env`），否则写默认值；
+已有行一律不覆盖，保护后台修改。`seed_db_defaults` 也会调用它。
+
+运行级配置清单：
 
 | key | 默认 | 说明 |
 |-----|------|------|
 | `ACCESS_FLOW_MAX_QUEUE` | `500` | 访问流背压阈值（Stream 未投递积压）；Stream maxlen = 4 × 此值。见 [`analysis.md`](analysis.md) |
 | `ACCESS_FLOW_MAX_DELIVERIES` | `20` | 访问流毒消息判死阈值；必须大于监控告警线 `max_deliveries=10` |
+| `ACCESS_FLOW_DISPATCH` | `true` | 访问流重建投递总开关（关掉时策略保存不建重建任务） |
 | `DASHBOARD_LINK_WINDOW_HOURS` | `3` | 大屏链路折线窗口（小时），下一轮缓存刷新生效 |
 | `DASHBOARD_LINK_CACHE_TTL` | `600` | 大屏链路缓存 TTL（秒），应大于刷新周期 |
+| `DASHBOARD_PAYLOAD_VIA_REDIS` | `false` | 大屏 payload 投递方案：false 随消息直投（A），true 暂存 Redis 只投 key（C） |
+| `DASHBOARD_PAYLOAD_TTL` | `600` | C 方案暂存 key 的 TTL（秒） |
+| `MCP_RATE_LIMIT_PER_MINUTE` | `60` | MCP 匿名出口每 IP 每分钟限流（0 = 不限流，Redis 不可用放行） |
+| `NETOPS_EXTERNAL_GTM_GROUP` | `外网GTM` | 域名资产内外网判定用的设备分组名（下一轮软资产重建 / 解析生效） |
 
-只放「改完要立即生效」的运营旋钮；beat 周期、任务名、部署级开关是 settings / 契约
-常量，不进这张表。巡检保留天数同类（页面可改），挂在域内的 `InspectionConfig`。
+只放「改完要最短时间生效」的运行级旋钮；任务名、路由、缓存 key 仍是契约常量，巡检
+保留天数同类挂在域内 `InspectionConfig`，周期调度以 `django_celery_beat` 表为权威。
 
-**回收清单与种子**：回收进数据库的环境变量（原同名 env：`ACCESS_FLOW_MAX_QUEUE` 等 4 个
-运行时参数；Zabbix / 阿里云 / Autotask / Dify 四套连接配置；`INSPECTION_RETENTION_DAYS`）
-的完整清单与旧代码默认值记录在 `apps/core/management/commands/seed_db_defaults.py` 的
-模块注释里；`manage.py seed_db_defaults` 幂等地把这些默认值播种成可编辑的 DB 行
-（只建缺失行，不动已有值；真实地址 / 凭据仍在 admin 填）。
+**回收清单与种子**：`core.ConfigSetting` 覆盖启动级与运行级全部 env（旧 `RuntimeSetting`
+四行由迁移迁入新表）；Zabbix / 阿里云 / Autotask / Dify 四套连接配置与
+`INSPECTION_RETENTION_DAYS` 继续由 `seed_db_defaults` 播种（只建缺失行、不动已有值；
+真实地址 / 凭据仍在 admin 填）。
 
 ### Git 配置仓库（`core/repo.py`）
 
@@ -256,6 +293,6 @@ WARNING 以上，INFO 全被静默丢弃。常驻的 consumer 运行期输出全
 `REST_FRAMEWORK.DEFAULT_SCHEMA_CLASS` 指向 `drf_spectacular.openapi.AutoSchema`；
 `SPECTACULAR_SETTINGS` 的 UI 资源一律 `SIDECAR`（内网不通外网，随 `collectstatic` 进
 `/static/` 由 whitenoise 直出），`SERVE_INCLUDE_SCHEMA=False`；权限取 `API_DOCS_PERMISSION`
-（dev 默认 `AllowAny`、prod 默认 `IsAuthenticated`，见 `settings/defaults.py`；
+（dev 默认 `AllowAny`、prod 默认 `IsAuthenticated`，见 `netops/config_schema.py`；
 env 设 `DJANGO_API_DOCS_REQUIRE_LOGIN` 可覆盖）。
 路由见 [`api.md`](api.md)。

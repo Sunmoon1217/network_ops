@@ -9,7 +9,7 @@ import pytest
 import redis
 from django.conf import settings
 
-from core.runtime import SETTING_DEFAULTS
+from core.config import SETTING_DEFAULTS
 from ingest.collectors import link_cache
 from ingest.collectors.link_config import parse_links_config
 from ingest.collectors.zabbix import queries

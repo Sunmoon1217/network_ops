@@ -3,15 +3,18 @@ from django.contrib import admin
 from django.contrib.auth.models import Group as DjangoGroup
 from rest_framework.authtoken.models import TokenProxy as DrfTokenProxy
 
+from netops.config_schema import SETTINGS
+
 from . import tasktypes
+from .config import _INVALID, _coerce
 from .models import (
     AuthToken,
+    ConfigSetting,
     Group,
     IntegrationConfig,
     IntegrationCredential,
     IntegrationHealth,
     PeriodicTaskCatalog,
-    RuntimeSetting,
     SlsLogstore,
     SlsProject,
     SlsQueryTemplate,
@@ -21,7 +24,6 @@ from .models import (
     User,
     UserPreference,
 )
-from .runtime import SETTING_HELP
 
 admin.site.site_header = "网络运维管理平台"
 admin.site.site_title = "网络运维管理平台"
@@ -393,27 +395,79 @@ class IntegrationHealthAdmin(admin.ModelAdmin):
         return False
 
 
-class RuntimeSettingForm(forms.ModelForm):
-    """旋钮编辑表单：value 的 help_text 随所选 key 给出运维口径说明。"""
+class ConfigSettingForm(forms.ModelForm):
+    """系统配置表单：value 的 help_text 随 key 给出运维口径说明；只允许改运行级非敏感值。"""
 
     class Meta:
-        model = RuntimeSetting
+        model = ConfigSetting
         fields = "__all__"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         key = self.initial.get("key") or getattr(self.instance, "key", "")
-        if key in SETTING_HELP:
-            self.fields["value"].help_text = SETTING_HELP[key]
+        spec = SETTINGS.get(key)
+        if spec is not None and "value" in self.fields:
+            self.fields["value"].help_text = spec.help
+
+    def clean(self):
+        cleaned: dict = super().clean() or {}
+        key = getattr(self.instance, "key", "") or cleaned.get("key", "")
+        spec = SETTINGS.get(key)
+        if spec is not None and cleaned.get("value") is not None:
+            coerced = _coerce(spec, cleaned["value"])
+            if coerced is _INVALID:
+                self.add_error("value", f"值必须是 {spec.type} 类型")
+            else:
+                cleaned["value"] = coerced
+        return cleaned
 
 
-@admin.register(RuntimeSetting)
-class RuntimeSettingAdmin(admin.ModelAdmin):
-    """运行时运营旋钮：消费方调用时现读（不缓存），改完下一轮调用即生效，无需重启。"""
+@admin.register(ConfigSetting)
+class ConfigSettingAdmin(admin.ModelAdmin):
+    """系统配置：启动级只读镜像（改 env 重启才生效），运行级可改（保存后短 TTL 生效）。"""
 
-    form = RuntimeSettingForm
-    list_display = ("key", "value", "updated_at")
+    form = ConfigSettingForm
+    list_display = ("key", "scope", "group", "value_display", "default_display", "source", "updated_at")
+    list_filter = ("scope", "source")
     search_fields = ("key",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_readonly_fields(self, request, obj=None):
+        if obj is None:
+            return tuple(field.name for field in ConfigSetting._meta.fields)
+        spec = SETTINGS.get(obj.key)
+        if obj.scope != "runtime" or (spec is not None and spec.secret):
+            return tuple(field.name for field in ConfigSetting._meta.fields)
+        return ("key", "scope", "default_value", "source", "updated_at")
+
+    @admin.display(description="分组")
+    def group(self, obj):
+        spec = SETTINGS.get(obj.key)
+        return spec.group if spec is not None else "—"
+
+    @admin.display(description="值")
+    def value_display(self, obj):
+        spec = SETTINGS.get(obj.key)
+        if spec is not None and spec.secret:
+            return "******（已加密）" if obj.secret_value else "（空）"
+        return obj.value
+
+    @admin.display(description="默认值")
+    def default_display(self, obj):
+        spec = SETTINGS.get(obj.key)
+        if spec is not None and spec.secret:
+            return "—"
+        return obj.default_value
+
+    def save_model(self, request, obj, form, change):
+        if obj.scope == "runtime":
+            obj.source = "admin"
+        super().save_model(request, obj, form, change)
 
 
 class CatalogEnabledFilter(admin.SimpleListFilter):

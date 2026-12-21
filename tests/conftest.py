@@ -4,14 +4,33 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def access_flow_dispatch_off(settings):
+def clear_config_cache():
+    """每个用例前后清运行级配置缓存，避免短 TTL 缓存把上一个用例的值带进来。"""
+    from core import config
+
+    config.clear_cache()
+    yield
+    config.clear_cache()
+
+
+@pytest.fixture(autouse=True)
+def access_flow_dispatch_off(monkeypatch):
     """测试默认不投递 AccessFlow 重建任务。
 
     PolicySaver 每次保存都会调 ``request_rebuild``；不禁用的话，跑测试时会把消息
     发进本机真实 Redis（dev 环境常常正跑着 compose 的 redis）。需要验证投递行为的
-    测试自己打开开关：``settings.ACCESS_FLOW_DISPATCH = True``。
+    测试自己 monkeypatch ``core.config.get_bool`` 打开开关。
     """
-    settings.ACCESS_FLOW_DISPATCH = False
+    from core import config
+
+    real_get_bool = config.get_bool
+
+    def _get_bool(key: str) -> bool:
+        if key == "ACCESS_FLOW_DISPATCH":
+            return False
+        return real_get_bool(key)
+
+    monkeypatch.setattr(config, "get_bool", _get_bool)
 
 
 @pytest.fixture

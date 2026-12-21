@@ -19,8 +19,8 @@ from django.conf import settings
 
 from analysis.tasks import rebuild_access_flows
 from core import tasktypes
+from core.config import SETTING_DEFAULTS
 from core.models import Stage, Task
-from core.runtime import SETTING_DEFAULTS
 from ingest.tasks import run_collection_stage, run_config_parse_stage
 
 

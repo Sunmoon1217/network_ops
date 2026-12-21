@@ -40,7 +40,7 @@ def test_request_rebuild_creates_task(settings, monkeypatch, django_capture_on_c
     from configs.trigger import request_rebuild
 
     calls = _patch_create(monkeypatch)
-    settings.ACCESS_FLOW_DISPATCH = True
+    monkeypatch.setattr("core.config.get_bool", lambda key: True)
 
     with django_capture_on_commit_callbacks(execute=True):
         request_rebuild(7, "fw-7")
@@ -62,7 +62,7 @@ def test_request_rebuild_creates_visible_task_row(settings, monkeypatch, django_
 
     # 只验证记录，不真跑重建（eager worker 不在本用例范围内）
     monkeypatch.setattr(rebuild_access_flows, "delay", lambda stage_id: SimpleNamespace(id="fake-celery-id"))
-    settings.ACCESS_FLOW_DISPATCH = True
+    monkeypatch.setattr("core.config.get_bool", lambda key: True)
     device = _device("_t_as_task")
 
     with django_capture_on_commit_callbacks(execute=True):
@@ -83,12 +83,12 @@ def test_request_rebuild_respects_settings_switch(settings, monkeypatch, django_
 
     calls = _patch_create(monkeypatch)
 
-    settings.ACCESS_FLOW_DISPATCH = False
+    monkeypatch.setattr("core.config.get_bool", lambda key: False)
     with django_capture_on_commit_callbacks(execute=True):
         request_rebuild(7, "fw-7")
     assert calls == [], "开关关掉时是静默空操作"
 
-    settings.ACCESS_FLOW_DISPATCH = True
+    monkeypatch.setattr("core.config.get_bool", lambda key: True)
     with django_capture_on_commit_callbacks(execute=True):
         request_rebuild(7, "fw-7")
     assert len(calls) == 1
@@ -103,7 +103,7 @@ def test_policy_saver_triggers_rebuild(settings, monkeypatch, django_capture_on_
     from configs.savers.firewall import PolicySaver
 
     calls = _patch_create(monkeypatch)
-    settings.ACCESS_FLOW_DISPATCH = True
+    monkeypatch.setattr("core.config.get_bool", lambda key: True)
 
     device = _device("_t_as_trigger")
     with django_capture_on_commit_callbacks(execute=True):
