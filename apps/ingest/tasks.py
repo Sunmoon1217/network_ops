@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from core.integrations.health import ensure_healthy
 from core.models import Stage
-from core.tasks import create_task, record_failed_task, update_stage_status
+from core.tasks import record_failed_task, update_stage_status
 from ingest.models import InspectionConfig
 
 logger = logging.getLogger(__name__)
@@ -488,6 +488,8 @@ def dispatch_inspection(date_start=None, date_end=None):
     定时触发由 ``inspection_tick`` 传入当天日期与配置的采集时段。
     任务页因此能看到每次巡检的采集 / 写库进度与失败原因。
     """
+    # 调用时导入：测试按源模块属性替换 core.tasks.create_task
+    from core.tasks import create_task
     from ingest.models import InspectionConfig, InspectionTarget
 
     config = InspectionConfig.load()
@@ -556,6 +558,9 @@ def run_inspection_write_stage(self, stage_id):
 @shared_task(name=settings.INSPECTION_PRUNE_TASK)
 def prune_inspection():
     """beat 每日调度：建一条巡检滚存 ``core.Task``（真正的清理在单阶段 handler 里）。"""
+    # 调用时导入：测试按源模块属性替换 core.tasks.create_task
+    from core.tasks import create_task
+
     task = create_task(settings.INSPECTION_PRUNE_TASK_TYPE, target_label="巡检滚存")
     logger.info("巡检滚存任务已创建: task=%s", task.pk)
     return {"task_id": task.pk}
