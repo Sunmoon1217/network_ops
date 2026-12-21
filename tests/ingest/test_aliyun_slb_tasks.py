@@ -80,6 +80,17 @@ def test_entry_dispatches_list_tasks_per_account(monkeypatch):
     assert result["accounts"] == ["prod/主账号", "prod/子公司"] and result["tasks"] == 6
 
 
+def test_sync_stage_logs_start_and_completion(monkeypatch, caplog):
+    _cloud_with_accounts()
+    _patch_collectors(monkeypatch)
+    with caplog.at_level(logging.INFO, logger="netops.observability"):
+        slb_sync.sync_instances("prod/主账号")
+
+    messages = [row.getMessage() for row in caplog.records if row.name == "netops.observability"]
+    assert messages[0] == "阿里云 SLB 实例清单 开始: account=prod/主账号"
+    assert messages[1].startswith("阿里云 SLB 实例清单 完成: account=prod/主账号 ok=1 failed=0 instances=1 elapsed=")
+
+
 def test_entry_account_filter_targets_single_account(monkeypatch):
     _cloud_with_accounts()
     with patch.object(ingest_tasks.collect_aliyun_slb_instances, "delay") as instances_delay, patch.object(ingest_tasks.collect_aliyun_slb_certificates, "delay"):

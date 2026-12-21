@@ -15,6 +15,7 @@ from django.conf import settings
 
 from core.integrations.errors import is_integration_error
 from core.tasks import record_failed_task
+from netops.observability import collect_stage
 
 logger = logging.getLogger(__name__)
 
@@ -60,11 +61,14 @@ def sync_aliyun_slb(account=None, prune=False):
     from ingest.services.slb_sync import resolve_accounts
 
     try:
-        accounts = resolve_accounts(account)
-        for acc in accounts:
-            _delay(collect_aliyun_slb_instances, acc["key"], prune)
-            _delay(collect_aliyun_slb_certificates, acc["key"], prune)
-            _delay(collect_aliyun_slb_acls, acc["key"], prune)
+        with collect_stage("阿里云 SLB 拆发", account=account or "全部", prune=prune) as stage:
+            accounts = resolve_accounts(account)
+            for acc in accounts:
+                _delay(collect_aliyun_slb_instances, acc["key"], prune)
+                _delay(collect_aliyun_slb_certificates, acc["key"], prune)
+                _delay(collect_aliyun_slb_acls, acc["key"], prune)
+            stage.ok = len(accounts)
+            stage.extra["tasks"] = len(accounts) * 3
     except Exception as exc:
         failed = _handle_failure(
             exc,
@@ -78,7 +82,6 @@ def sync_aliyun_slb(account=None, prune=False):
             raise
         return failed
 
-    logger.info("阿里云 SLB 拆发完成: %s 个账号（每账号 3 个列表任务）", len(accounts))
     return {"accounts": [acc["key"] for acc in accounts], "tasks": len(accounts) * 3}
 
 
@@ -110,7 +113,6 @@ def collect_aliyun_slb_instances(account: str, prune=False):
         _delay(collect_aliyun_slb_server_groups, account, load_balancer_id)
         _delay(collect_aliyun_slb_instance_backends, account, load_balancer_id)
         _delay(collect_aliyun_slb_instance_health_rules, account, load_balancer_id)
-    logger.info("阿里云 SLB 实例列表完成: account=%s 实例=%s", account, result["instances"])
     return {"account": account, **result}
 
 
@@ -144,7 +146,6 @@ def collect_aliyun_slb_listeners(account: str, prune=False):
     # 只给已落库实例的监听投详情任务（实例缺失的等下轮清单补齐后再采）
     for load_balancer_id, port, protocol in result["listener_jobs"]:
         _delay(collect_aliyun_slb_listener_detail, account, load_balancer_id, port, protocol)
-    logger.info("阿里云 SLB 监听清单完成: account=%s stored=%s skipped=%s", account, result["stored"], result["skipped"])
     return {"account": account, "stored": result["stored"], "skipped": result["skipped"]}
 
 
@@ -173,7 +174,6 @@ def collect_aliyun_slb_server_groups(account: str, load_balancer_id: str):
 
     for group_id, group_type in result["groups"]:
         _delay(collect_aliyun_slb_group_detail, account, load_balancer_id, group_id, group_type)
-    logger.info("阿里云 SLB 服务器组清单完成: %s 组=%s", load_balancer_id, result["server_groups"])
     return {"account": account, "load_balancer_id": load_balancer_id, "server_groups": result["server_groups"]}
 
 
@@ -198,7 +198,6 @@ def collect_aliyun_slb_group_detail(account: str, load_balancer_id: str, server_
             raise
         return failed
 
-    logger.info("阿里云 SLB 组后端完成: %s 后端=%s", server_group_id, result["backends"])
     return {"account": account, "server_group_id": server_group_id, "backends": result["backends"]}
 
 
@@ -225,7 +224,6 @@ def collect_aliyun_slb_instance_backends(account: str, load_balancer_id: str):
             raise
         return failed
 
-    logger.info("阿里云 SLB 实例默认后端完成: %s 后端=%s", load_balancer_id, result["default_backends"])
     return {"account": account, "load_balancer_id": load_balancer_id, "default_backends": result["default_backends"]}
 
 
@@ -255,7 +253,6 @@ def collect_aliyun_slb_instance_health_rules(account: str, load_balancer_id: str
             raise
         return failed
 
-    logger.info("阿里云 SLB 实例健康与规则完成: %s 健康匹配=%s 规则=%s", load_balancer_id, result["health_matched"], result["rules"])
     return {"account": account, "load_balancer_id": load_balancer_id, **result}
 
 
@@ -321,7 +318,6 @@ def _profiles_task(kind: str, account: str, prune=False) -> dict:
             raise
         return failed
 
-    logger.info("阿里云 SLB %s 完成: account=%s 对象=%s", label, account, result[kind])
     return {"account": account, **result}
 
 

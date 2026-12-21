@@ -14,6 +14,7 @@ from django.db import transaction
 
 from assets.services.cloud_vpc import apply_aliyun_route_tables
 from ingest.collectors.aliyun.vpc import collect_route_tables
+from netops.observability import collect_stage
 
 
 class Command(BaseCommand):
@@ -31,7 +32,10 @@ class Command(BaseCommand):
             raise CommandError(f"阿里云 VPC 路由表采集失败: {exc}") from exc
 
         with transaction.atomic():
-            stats = apply_aliyun_route_tables(tables, prune=options["prune"])
+            with collect_stage("阿里云 VPC 路由表落库", prune=options["prune"], dry_run=options["dry_run"]) as stage:
+                stats = apply_aliyun_route_tables(tables, prune=options["prune"])
+                stage.extra.update({"route_tables": len(tables), "created": stats.created, "updated": stats.updated, "deleted": stats.deleted})
+                stage.ok += 1
             if options["dry_run"]:
                 transaction.set_rollback(True)
                 self.stdout.write(f"[dry-run] 采集到 {len(tables)} 张路由表，未写库")

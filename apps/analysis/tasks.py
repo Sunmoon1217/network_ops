@@ -105,5 +105,4 @@ def refresh_internet_soft():
     from analysis.internet_soft import rebuild_internet_soft
 
     count = rebuild_internet_soft()
-    logger.info("软资产大表快照已重建: %s 行", count)
     return count

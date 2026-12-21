@@ -19,11 +19,17 @@ from configs.refresh import request_soft_asset_sync
 from configs.services import cloud_lb
 from core.integrations.errors import IntegrationConnectionError
 from ingest.collectors.aliyun import slb
+from netops.observability import collect_stage, collect_stage_log
 
 logger = getLogger(__name__)
 
 #: 修饰对象 kind → ``AliyunProfile.profile_type``
 PROFILE_KINDS = {"certificates": "server_certificate", "acls": "acl"}
+
+
+def _profile_count(result: dict) -> dict:
+    """修饰对象清单完成计数：结果键按 ``kind`` 区分（certificates / acls）。"""
+    return {"objects": next((result[key] for key in PROFILE_KINDS if key in result), 0)}
 
 
 def resolve_accounts(account: str | None) -> list[dict]:
@@ -38,6 +44,7 @@ def resolve_accounts(account: str | None) -> list[dict]:
     return accounts
 
 
+@collect_stage_log("阿里云 SLB 实例清单", ctx=("account",), summary=lambda result: {"instances": result["instances"]})
 def sync_instances(account: str, prune: bool = False) -> dict:
     """实例清单采集落库（prune 限本账号本轮地域）。
 
@@ -49,6 +56,7 @@ def sync_instances(account: str, prune: bool = False) -> dict:
     return {"instances": len(items), "load_balancer_ids": [item["load_balancer_id"] for item in items], **stats.as_dict()}
 
 
+@collect_stage_log("阿里云 SLB 修饰对象清单", ctx=("account", "kind"), summary=_profile_count)
 def sync_profiles(kind: str, account: str, prune: bool = False) -> dict:
     """账号级修饰对象（证书 / ACL）采集落库，按 (账号, 类型) upsert 与 prune。
 
@@ -61,6 +69,7 @@ def sync_profiles(kind: str, account: str, prune: bool = False) -> dict:
     return {kind: len(items), **stats.as_dict()}
 
 
+@collect_stage_log("阿里云 SLB 监听清单", ctx=("account",), summary=lambda result: {"stored": result["stored"], "skipped": result["skipped"]})
 def sync_listeners(account: str) -> dict:
     """监听清单采集落库（身份行挂在实例行上，按 ``LoadBalancerId`` 归属）。
 
@@ -76,6 +85,7 @@ def sync_listeners(account: str) -> dict:
     return {**written, "listener_jobs": jobs}
 
 
+@collect_stage_log("阿里云 SLB 服务器组清单", ctx=("account", "load_balancer_id"), summary=lambda result: {"server_groups": result["server_groups"]})
 def sync_server_groups(account: str, load_balancer_id: str) -> dict:
     """单实例的服务器组清单采集落库（先删后建，只落身份行；后端由逐组任务写）。
 
@@ -88,6 +98,7 @@ def sync_server_groups(account: str, load_balancer_id: str) -> dict:
     return {"server_groups": written, "groups": [(group["server_group_id"], group["group_type"]) for group in groups]}
 
 
+@collect_stage_log("阿里云 SLB 组后端", ctx=("account", "group_type", "group_id"), summary=lambda result: {"backends": result["backends"]})
 def sync_group_backends(account: str, group_type: str, group_id: str) -> dict:
     """单服务器组的后端成员采集落库（先删后建；组不存在抛 ``DoesNotExist``）。"""
     backends = slb.collect_group_backends(account, group_type, group_id)
@@ -95,6 +106,7 @@ def sync_group_backends(account: str, group_type: str, group_id: str) -> dict:
     return {"backends": written}
 
 
+@collect_stage_log("阿里云 SLB 实例默认后端", ctx=("account", "load_balancer_id"), summary=lambda result: {"default_backends": result["default_backends"]})
 def sync_instance_backends(account: str, load_balancer_id: str) -> dict:
     """单实例的默认后端采集落库（``DescribeLoadBalancerAttribute`` 的 ``BackendServers``）。"""
     backends = slb.collect_instance_backends(account, load_balancer_id)
@@ -102,6 +114,7 @@ def sync_instance_backends(account: str, load_balancer_id: str) -> dict:
     return {"default_backends": written}
 
 
+@collect_stage_log("阿里云 SLB 实例健康与规则", ctx=("account", "load_balancer_id"), summary=lambda result: {"health_matched": result["health_matched"], "rules": result["rules"]})
 def sync_instance_health_rules(account: str, load_balancer_id: str) -> dict:
     """单实例的运行态（后端健康状态 + 七层转发规则）采集落库：监听清单从库里读。
 
@@ -115,6 +128,7 @@ def sync_instance_health_rules(account: str, load_balancer_id: str) -> dict:
     return apply_aliyun_instance_health_rules(load_balancer_id, detail["backend_health"], detail["rules"])
 
 
+@collect_stage_log("阿里云 SLB 监听详情", ctx=("account", "load_balancer_id", "port", "protocol"), summary=lambda result: {"applied": result["applied"]})
 def sync_listener_detail(account: str, load_balancer_id: str, port: str, protocol: str) -> dict:
     """单监听详情采集落库（监听行更新 + 协议参数 upsert）。
 
@@ -138,37 +152,41 @@ def run_sync(account: str | None = None, prune: bool = False, dry_run: bool = Fa
     ``dry_run`` 整体事务回滚（软资产刷新挂在事务提交后，回滚不会触发）；``account`` 语义同入口任务。
     """
     totals: dict[str, int] = {"accounts": 0, "instances": 0, "created": 0, "updated": 0, "deleted": 0, "listeners": 0, "server_groups": 0, "backends": 0, "default_backends": 0}
-    with transaction.atomic():
-        accounts = resolve_accounts(account)
-        totals["accounts"] = len(accounts)
-        for acc in accounts:
-            key = acc["key"]
-            instances = sync_instances(key, prune=prune)
-            totals["instances"] += instances["instances"]
-            for name in ("created", "updated", "deleted"):
-                totals[name] += instances[name]
-            for kind in PROFILE_KINDS:
-                sync_profiles(kind, key, prune=prune)
+    with collect_stage("阿里云 SLB 全链同步", account=account or "全部", prune=prune, dry_run=dry_run) as sync_stage:
+        with transaction.atomic():
+            accounts = resolve_accounts(account)
+            totals["accounts"] = len(accounts)
+            for acc in accounts:
+                key = acc["key"]
+                with collect_stage("阿里云 SLB 账号同步", account=key) as account_stage:
+                    instances = sync_instances(key, prune=prune)
+                    totals["instances"] += instances["instances"]
+                    for name in ("created", "updated", "deleted"):
+                        totals[name] += instances[name]
+                    for kind in PROFILE_KINDS:
+                        sync_profiles(kind, key, prune=prune)
 
-            listeners = sync_listeners(key)
-            totals["listeners"] += listeners["stored"]
+                    listeners = sync_listeners(key)
+                    totals["listeners"] += listeners["stored"]
 
-            for load_balancer_id in instances["load_balancer_ids"]:
-                groups = sync_server_groups(key, load_balancer_id)
-                totals["server_groups"] += groups["server_groups"]
-                for group_id, group_type in groups["groups"]:
-                    totals["backends"] += sync_group_backends(key, group_type, group_id)["backends"]
-                totals["default_backends"] += sync_instance_backends(key, load_balancer_id)["default_backends"]
-                sync_instance_health_rules(key, load_balancer_id)
+                    for load_balancer_id in instances["load_balancer_ids"]:
+                        groups = sync_server_groups(key, load_balancer_id)
+                        totals["server_groups"] += groups["server_groups"]
+                        for group_id, group_type in groups["groups"]:
+                            totals["backends"] += sync_group_backends(key, group_type, group_id)["backends"]
+                        totals["default_backends"] += sync_instance_backends(key, load_balancer_id)["default_backends"]
+                        sync_instance_health_rules(key, load_balancer_id)
 
-            for load_balancer_id, port, protocol in listeners["listener_jobs"]:
-                sync_listener_detail(key, load_balancer_id, port, protocol)
+                    for load_balancer_id, port, protocol in listeners["listener_jobs"]:
+                        sync_listener_detail(key, load_balancer_id, port, protocol)
+                    account_stage.ok += 1
 
+            if dry_run:
+                transaction.set_rollback(True)
+            else:
+                request_soft_asset_sync("sync_aliyun_slb")
+
+        sync_stage.extra.update({"accounts": totals["accounts"], "instances": totals["instances"], "listeners": totals["listeners"]})
         if dry_run:
-            transaction.set_rollback(True)
-        else:
-            request_soft_asset_sync("sync_aliyun_slb")
-
-    if dry_run:
-        return {"accounts": totals["accounts"], "instances": totals["instances"], "listeners": totals["listeners"], "dry_run": True}
-    return totals
+            return {"accounts": totals["accounts"], "instances": totals["instances"], "listeners": totals["listeners"], "dry_run": True}
+        return totals

@@ -16,6 +16,7 @@ from core.integrations.health import ensure_healthy
 from core.models import Stage
 from core.tasks import update_stage_status
 from ingest.models import InspectionConfig, InspectionTarget
+from netops.observability import collect_stage
 
 from .staging import _update_stage_status
 
@@ -64,14 +65,6 @@ def run_inspection_collect_stage(self, stage_id):
 
     # 两阶段架构：采集阶段只落产物，任务成败由写库阶段判定（含 payload 内部失败）
     _update_stage_status(stage_id, "success", output_data=payload)
-    logger.info(
-        "巡检采集完成: %s ~ %s, targets=%d, samples=%d, run=%s",
-        payload["date_start"],
-        payload["date_end"],
-        len(payload["targets"]),
-        len(payload["samples"]),
-        payload["run"]["status"],
-    )
     return {
         "date_start": payload["date_start"],
         "date_end": payload["date_end"],
@@ -154,14 +147,17 @@ def run_inspection_write_stage(self, stage_id):
         return {}
 
     update_stage_status(stage_id, "running")
-    collect_stage = stage.task.stages.filter(stage_type="inspection_collect").first()
-    payload = collect_stage.output_data if collect_stage and isinstance(collect_stage.output_data, dict) else {}
+    source_stage = stage.task.stages.filter(stage_type="inspection_collect").first()
+    payload = source_stage.output_data if source_stage and isinstance(source_stage.output_data, dict) else {}
     if not payload.get("run"):
         update_stage_status(stage_id, "failed", error_message="巡检采集结果缺失")
         raise ValueError("巡检采集结果缺失")
 
     try:
-        result = write_inspection_payload(payload)
+        with collect_stage("巡检写库", date_start=payload.get("date_start") or "", date_end=payload.get("date_end") or "", stage=stage_id) as written:
+            result = write_inspection_payload(payload)
+            written.extra.update(result)
+            written.ok += 1
     except Exception as exc:
         logger.exception("巡检写库阶段失败: stage=%s", stage_id)
         update_stage_status(stage_id, "failed", error_message=str(exc))
@@ -208,8 +204,12 @@ def run_inspection_prune_stage(self, stage_id):
         return {}
 
     update_stage_status(stage_id, "running")
+    retention_days = InspectionConfig.load().retention_days
     try:
-        summary = prune_inspection_data(InspectionConfig.load().retention_days)
+        with collect_stage("巡检滚存", stage=stage_id, retention_days=retention_days) as cleared:
+            summary = prune_inspection_data(retention_days)
+            cleared.extra.update({key: value for key, value in summary.items() if key != "skipped"})
+            cleared.ok += 1
     except Exception as exc:
         logger.exception("巡检滚存阶段失败: stage=%s", stage_id)
         update_stage_status(stage_id, "failed", error_message=str(exc))

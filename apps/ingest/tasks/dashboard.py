@@ -14,6 +14,7 @@ from django.conf import settings
 from core.integrations.errors import is_integration_error
 from core.integrations.health import ensure_healthy
 from core.tasks import record_failed_task
+from netops.observability import collect_stage
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +145,6 @@ def refresh_link_cache_task():
         _record_link_cache_failure(str(exc))
         raise
 
-    logger.info("链路缓存刷新完成: %s", summary)
     return {"status": "success", **summary}
 
 
@@ -195,7 +195,9 @@ def write_dashboard(delivery):
         _record_dashboard_write_failure("", f"payload 解析失败: {e}")
         raise
     try:
-        apply_dashboard_payload(payload)
+        with collect_stage("大屏写库", source=payload.get("source") or "", batch_at=payload.get("batch_at") or "") as stage:
+            stage.extra["items"] = apply_dashboard_payload(payload)
+            stage.ok += 1
     except Exception as e:
         _record_dashboard_write_failure(payload.get("source") or "", str(e), payload.get("run", {}).get("started_at") or "")
         raise

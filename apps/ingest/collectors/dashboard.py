@@ -25,6 +25,7 @@ from typing import Any, TypedDict
 from django.utils import timezone
 
 from core.integrations.errors import IntegrationConnectionError, is_integration_error
+from netops.observability import collect_stage_log
 
 from .autotask.client import fetch_case, fetch_slb
 from .zabbix import queries
@@ -190,6 +191,11 @@ async def _collect_autotask(sampled_at):
     return metrics, case_rows
 
 
+@collect_stage_log(
+    "大屏采集",
+    ctx=("source",),
+    summary=lambda payload: {"status": payload["run"]["status"], "items": payload["run"]["item_count"]},
+)
 async def collect(source: str) -> DashboardPayload:
     """采集一个数据源 → 纯 payload（绝不碰数据库、绝不 import analysis）。"""
     started = timezone.now()

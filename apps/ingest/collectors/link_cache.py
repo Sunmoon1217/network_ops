@@ -25,6 +25,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from core.runtime import get_setting
+from netops.observability import collect_stage_log
 
 from .link_config import LinkConfig, LinkTarget, load_links_config
 from .zabbix import queries
@@ -149,6 +150,10 @@ async def build_link_payload(
     }
 
 
+@collect_stage_log(
+    "大屏链路缓存采集",
+    summary=lambda summary: {"points": summary["points"], "targets": summary["targets"]},
+)
 def refresh_link_cache(config: LinkConfig | None = None, *, client=None) -> dict[str, Any]:
     """同步入口：采集 → ``SET dashboard:link:series``（带 TTL），返回写入摘要。
 
@@ -164,7 +169,6 @@ def refresh_link_cache(config: LinkConfig | None = None, *, client=None) -> dict
         "targets": len(payload["targets"]),
         "refreshed_at": payload["refreshed_at"],
     }
-    logger.info("链路缓存已刷新: %s", summary)
     return summary
 
 

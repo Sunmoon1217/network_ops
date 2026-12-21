@@ -11,6 +11,7 @@ from __future__ import annotations
 from logging import getLogger
 
 from core.integrations.aliyun import aliyunapi, vpc_call
+from netops.observability import collect_stage
 
 logger = getLogger(__name__)
 
@@ -73,23 +74,26 @@ def collect_route_tables(account: str | None = None) -> list[dict]:
         raise IntegrationConnectionError("阿里云未配置：请在后台「外部连接配置」中填写 region 与至少一套 AK/SK")
     account = account or next((name for name, cred in cfg["accounts"].items() if cred["access_key_id"] and cred["access_key_secret"]), "")
 
-    tables = []
-    for entry in _pages(account):
-        route_table_id = str(entry.get("RouteTableId") or "")
-        if not route_table_id:
-            continue
-        tables.append(
-            {
-                "route_table_id": route_table_id,
-                "route_table_name": str(entry.get("RouteTableName") or ""),
-                "vrouter_id": str(entry.get("VRouterId") or entry.get("RouterId") or ""),
-                "vpc_id": str(entry.get("VpcId") or ""),
-                "route_table_type": str(entry.get("RouteTableType") or ""),
-                "description": str(entry.get("Description") or ""),
-                "resource_group_id": str(entry.get("ResourceGroupId") or ""),
-                "creation_time": entry.get("CreationTime") or "",
-                "vswitch_ids": _vswitch_ids(entry),
-                "routes": _routes(entry),
-            }
-        )
-    return tables
+    with collect_stage("阿里云 VPC 路由表采集", account=account) as stage:
+        tables = []
+        for entry in _pages(account):
+            route_table_id = str(entry.get("RouteTableId") or "")
+            if not route_table_id:
+                continue
+            tables.append(
+                {
+                    "route_table_id": route_table_id,
+                    "route_table_name": str(entry.get("RouteTableName") or ""),
+                    "vrouter_id": str(entry.get("VRouterId") or entry.get("RouterId") or ""),
+                    "vpc_id": str(entry.get("VpcId") or ""),
+                    "route_table_type": str(entry.get("RouteTableType") or ""),
+                    "description": str(entry.get("Description") or ""),
+                    "resource_group_id": str(entry.get("ResourceGroupId") or ""),
+                    "creation_time": entry.get("CreationTime") or "",
+                    "vswitch_ids": _vswitch_ids(entry),
+                    "routes": _routes(entry),
+                }
+            )
+        stage.extra["route_tables"] = len(tables)
+        stage.ok += 1
+        return tables
