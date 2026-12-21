@@ -229,7 +229,13 @@ class ServiceSaver(BaseSaver):
         for name, rows in by_name.items():
             want: dict[tuple[str, str, str], str] = {}
             for row in rows:
-                key = (str(row.get("protocol") or "tcp"), str(row.get("port", "")), str(row.get("port2", "")))
+                protocol = str(row.get("protocol") or "tcp")
+                port, port2 = str(row.get("port", "")), str(row.get("port2", ""))
+                if protocol.lower() == "icmp":
+                    # ICMP 无端口语义：模板会把 ``icmp type N`` 的 type 值抓进 port，
+                    # 落库前清掉，与展开侧（service_parts）口径一致
+                    port = port2 = ""
+                key = (protocol, port, port2)
                 want[key] = str(row.get("description") or "")  # 同自然键后行覆盖前行
 
             existing = {(item.protocol, item.port, item.port2): item for item in Service.objects.filter(device=device, name=name)}
@@ -247,8 +253,10 @@ class ServiceSaver(BaseSaver):
                             description=description,
                         )
                     )
-                elif hit.description != description:
+                elif hit.description != description or hit.placeholder:
+                    # 定义行接管占位行：真 any 定义恰好撞上占位键时顺带清掉标记
                     hit.description = description
+                    hit.placeholder = False
                     to_update.append(hit)
             to_delete = [item for key, item in existing.items() if key not in want]
 
@@ -256,7 +264,7 @@ class ServiceSaver(BaseSaver):
                 Service.objects.bulk_create(to_create, batch_size=500)
                 created += len(to_create)
             if to_update:
-                Service.objects.bulk_update(to_update, ["description"], batch_size=500)
+                Service.objects.bulk_update(to_update, ["description", "placeholder"], batch_size=500)
                 updated += len(to_update)
             if to_delete:
                 Service.objects.filter(pk__in=[item.pk for item in to_delete]).delete()
@@ -374,7 +382,11 @@ class PolicySaver(BaseSaver):
             ids_by_name.setdefault(name, []).append(pk)
         missing = [name for name in service_specs if name not in ids_by_name]
         if missing:
-            Service.objects.bulk_create([Service(device=device, name=name, protocol="any") for name in missing], batch_size=500)
+            # 占位行：协议端口未知（固定 any + 端口空），placeholder=True 标记「解析
+            # 依据是服务名」——访问流展开以名字为键，不与真正的 any 流混键；配置里
+            # 出现定义段时由 ServiceSaver 按自然键差量替换
+            placeholders = [Service(device=device, name=name, protocol="any", placeholder=True) for name in missing]
+            Service.objects.bulk_create(placeholders, batch_size=500)
             ids_by_name = {}
             for pk, name in Service.objects.filter(device=device).values_list("pk", "name"):
                 ids_by_name.setdefault(name, []).append(pk)

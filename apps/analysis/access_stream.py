@@ -158,11 +158,15 @@ def decode_message(fields: dict) -> tuple[int, list[dict]]:
         for context in contexts:
             filled = {**context, "device_id": device_id, "hostname": hostname}
             context_map[f"{device_id}:{filled['policy_pk']}"] = filled
-        # 旧 wire 消息是九元组（没有 action 一位），按 allow 兜底：否则消费侧 key[9]
-        # 直接 IndexError 崩掉 consumer；deny 行由下一次 rebuild 的 sync_device 拆正。
+        # 旧 wire 消息按位补齐到十一元组，否则消费侧 key[10] 直接 IndexError 崩掉
+        # consumer：九元组（无 action 位）按 allow 兜底（deny 行由下一次 rebuild 的
+        # sync_device 拆正）；十元组（中间态，无 service_name 位）在 port2 与 action
+        # 之间插空串——都是"非占位流"的形状，占位行由下一次 rebuild 按新键生成。
         key = tuple(key)
         if len(key) == 9:
             key = (*key, "allow")
+        if len(key) == 10:
+            key = (*key[:9], "", key[9])
         flows.append({"key": key, "contexts": context_map})
     return device_id, flows
 

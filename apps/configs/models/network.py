@@ -450,6 +450,9 @@ class Service(ConfigBase):
     protocol = models.CharField(max_length=10, choices=PROTOCOL_CHOICES, verbose_name="协议")
     port = models.CharField(max_length=255, blank=True, default="", verbose_name="端口")
     port2 = models.CharField(max_length=255, blank=True, default="", verbose_name="结束端口")
+    # 占位记录：策略引用了、但配置里没有定义段的服务（内置服务 / 服务组等），由
+    # PolicySaver 先建、协议端口未知（固定 any + 端口空）；访问流展开以服务名为依据
+    placeholder = models.BooleanField(default=False, verbose_name="占位记录")
     description = models.TextField(blank=True, default="", verbose_name="描述")
 
     class Meta:

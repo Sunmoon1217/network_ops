@@ -65,6 +65,19 @@ def test_services_from_dynamic_group_are_saved():
 
 
 @pytest.mark.django_db
+def test_icmp_service_entry_has_no_port():
+    """``icmp type N`` 条目落成 protocol=icmp 且无端口：type/code 不是端口，不能进 port 字段"""
+    device = Device.objects.create(hostname="_t_tpl_svc_icmp", device_type="firewall")
+
+    created, _ = ServiceSaver().save(device, _parsed('service "icmp-any"\n  icmp type 8\nexit\n'))
+    assert created == 1
+
+    icmp = Service.objects.get(device=device, name="icmp-any")
+    assert icmp.protocol == "icmp"
+    assert (icmp.port, icmp.port2) == ("", "")
+
+
+@pytest.mark.django_db
 def test_interfaces_from_dynamic_group_are_saved():
     """动态组名 interfaces.{{ interface }} 的 {接口名: 内容} 结构要展开成记录"""
     device = Device.objects.create(hostname="_t_tpl_if", device_type="firewall")

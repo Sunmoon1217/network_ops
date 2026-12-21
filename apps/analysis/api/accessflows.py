@@ -24,6 +24,7 @@ class AccessFlowSerializer(serializers.ModelSerializer):
             "protocol",
             "port",
             "port2",
+            "service_name",
             "action",
             "contexts",
             "device_ids",
@@ -35,8 +36,8 @@ class AccessFlowSerializer(serializers.ModelSerializer):
 
 class AccessFlowViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = AccessFlowSerializer
-    search_fields = ("src_ip", "dst_ip", "src_range_end", "dst_range_end", "protocol", "port", "port2")
-    ordering_fields = ("src_ip", "dst_ip", "protocol", "port", "action", "updated_at")
+    search_fields = ("src_ip", "dst_ip", "src_range_end", "dst_range_end", "protocol", "port", "port2", "service_name")
+    ordering_fields = ("src_ip", "dst_ip", "protocol", "port", "service_name", "action", "updated_at")
 
     def get_queryset(self):
         queryset = AccessFlow.objects.all()

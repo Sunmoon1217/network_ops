@@ -51,7 +51,7 @@ def test_encode_decode_roundtrip_preserves_keys_and_contexts():
     assert device_id == device.pk
     assert len(flows) == 1
     flow = flows[0]
-    assert flow["key"] == ("10.0.0.1", 32, "", "10.0.0.2", 32, "", "tcp", "80", "", "allow")
+    assert flow["key"] == ("10.0.0.1", 32, "", "10.0.0.2", 32, "", "tcp", "80", "", "", "allow")
     context = flow["contexts"][f"{device.pk}:{policy.pk}"]
     assert context["device_id"] == device.pk
     assert context["hostname"] == device.hostname
@@ -59,9 +59,9 @@ def test_encode_decode_roundtrip_preserves_keys_and_contexts():
 
 
 def test_decode_legacy_nine_tuple_key_pads_action():
-    """升级前的旧 wire 消息是九元组（无 action 一位）：decode 必须补 allow——
+    """升级前的旧 wire 消息是九元组（无 action 一位）：decode 补 allow 并插 service_name——
 
-    不补的话消费侧 upsert 的 key[9] 直接 IndexError 崩掉 consumer；
+    不补位的话消费侧 upsert 的 key[10] 直接 IndexError 崩掉 consumer；
     deny 混行由下一次 rebuild 的 sync_device 拆正。
     """
     import json
@@ -76,8 +76,8 @@ def test_decode_legacy_nine_tuple_key_pads_action():
     device_id, flows = decode_message(fields)
 
     assert device_id == 7
-    assert flows[0]["key"] == (*legacy_key, "allow")
-    assert len(flows[0]["key"]) == 10
+    assert flows[0]["key"] == (*legacy_key, "", "allow")
+    assert len(flows[0]["key"]) == 11
 
 
 @pytest.mark.django_db

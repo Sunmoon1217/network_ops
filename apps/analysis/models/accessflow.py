@@ -13,7 +13,7 @@ class AccessFlow(models.Model):
     唯一写入口是 access_flow_consumer 单写者），属派生缓存；
     模型、展开、重建链路一并归入分析域，表经 ``analysis.0002_accessflow`` RENAME 迁入。
 
-    键的形状（**十个字段全非空**，一起构成唯一约束）：
+    键的形状（**十一个字段全非空**，一起构成唯一约束）：
 
     - 地址每侧三段：``ip``（GenericIPAddressField，主机地址或网络地址）+ ``prefix``
       （前缀长度：子网=实际值、单 IP=v4 的 32 / v6 的 128、范围与任意=0）+
@@ -24,6 +24,11 @@ class AccessFlow(models.Model):
       ``0.0.0.0/0`` 子网同键——语义本就相同，聚到一行是期望行为。
     - 服务三段：``protocol``（choices，与 ``Service.protocol`` 同一套，空值归 any）+
       ``port`` / ``port2``（范围结束，非范围为空串；icmp 等无端口时两者皆空）。
+    - **服务名一位**：``service_name``（解析依据是服务名的占位流才有值，空串=非占位）——
+      内置（预定义）服务、服务组等在配置里没有定义段、解析不出协议端口的引用，
+      以服务名本身作为解析依据单独成键（protocol 固定 any、端口两段空），**不与
+      真正的 any 流混键**——把「只放行 http」算成「任意服务放行」会放大审计口径。
+      空串是值（与 range_end 同哲学），跨设备同名内置服务同键聚合。
     - **动作一位**：``action``（allow / deny，与 ``Policy.action`` 同一套归一词）——
       同一条五元组访问流被放行策略和拒绝策略命中时是**两条独立的流**（两行），
       「遗漏 / 多开」审计要拿 allow 行对照应放、deny 行对照应拒，混在一行里两种
@@ -75,6 +80,9 @@ class AccessFlow(models.Model):
     protocol = models.CharField(max_length=10, choices=PROTOCOL_CHOICES, verbose_name="协议")
     port = models.CharField(max_length=15, blank=True, default="", verbose_name="起始端口")
     port2 = models.CharField(max_length=15, blank=True, default="", verbose_name="结束端口")
+    # 占位流的解析依据是服务名（内置服务 / 服务组等无定义段的引用）；空串=非占位，
+    # 进唯一约束（空串是值，与 range_end 同哲学——NULL 不参与约束会漏重复行）
+    service_name = models.CharField(max_length=255, blank=True, default="", verbose_name="占位服务名")
     action = models.CharField(max_length=10, choices=ACTION_CHOICES, verbose_name="动作")
 
     contexts = models.JSONField(default=dict, verbose_name="命中上下文")
@@ -98,6 +106,7 @@ class AccessFlow(models.Model):
                     "protocol",
                     "port",
                     "port2",
+                    "service_name",
                     "action",
                 ],
                 name="uni_accessflow_action_key",
@@ -113,6 +122,9 @@ class AccessFlow(models.Model):
         return f"{self.src_ip}/{self.src_prefix} -> {self.dst_ip}/{self.dst_prefix} {self._service_label()}"
 
     def _service_label(self) -> str:
+        # 占位流以服务名为解析依据，直接展示名字（协议位固定 any 无信息量）
+        if self.service_name:
+            return self.service_name
         if self.port:
             label = f"{self.protocol}/{self.port}" + (f"-{self.port2}" if self.port2 else "")
         else:

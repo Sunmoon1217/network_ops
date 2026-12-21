@@ -165,6 +165,36 @@ def test_existing_service_protocol_is_not_clobbered():
 
 
 @pytest.mark.django_db
+def test_placeholder_service_protocol_follows_name():
+    """占位服务直接以服务名作为解析依据：placeholder=True、协议端口未知（any + 空）。
+
+    内置（预定义）服务/服务组在配置里没有定义段、ServiceSaver 补不出——访问流展开
+    以服务名为键（analysis 的 service_name 位），不按名字臆测协议端口；配置里出现
+    定义段时由 ServiceSaver 按自然键差量替换。
+    """
+    device = Device.objects.create(hostname="_t_pol_svc_name", device_type="firewall")
+    parsed = {
+        "rules": [
+            {
+                "rule_id": "1",
+                "action": "permit",
+                "src-ip": ["10.0.0.1"],
+                "dst-ip": ["10.0.0.2"],
+                "service": ["ICMP", "PING", "DNS"],
+            }
+        ]
+    }
+
+    PolicySaver().save(device, parsed)
+
+    rows = {service.name: service for service in Service.objects.filter(device=device)}
+    assert set(rows) == {"ICMP", "PING", "DNS"}
+    for row in rows.values():
+        assert (row.protocol, row.port, row.port2) == ("any", "", "")
+        assert row.placeholder is True
+
+
+@pytest.mark.django_db
 def test_m2m_links_are_replaced_not_accumulated():
     """重新保存时旧关联要被替换：换一套源地址后不能还留着上一次的链接"""
     device = Device.objects.create(hostname="_t_pol_m2m", device_type="firewall")

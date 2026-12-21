@@ -89,11 +89,12 @@ def _key(row: AccessFlow) -> tuple:
         row.protocol,
         row.port,
         row.port2,
+        row.service_name,
         row.action,
     )
 
 
-# 归一化：唯一键的十个字段
+# 归一化：唯一键的十一个字段
 
 
 @pytest.mark.django_db
@@ -108,8 +109,8 @@ def test_host_subnet_range_forms_map_to_expected_key():
 
     keys = {_key(row) for row in AccessFlow.objects.filter(device_ids__contains=[device.pk])}
     # 源=单 IP：前缀取满 32；目的=子网：前缀 24；目的=范围：prefix 0 + range_end 非空
-    assert ("10.0.0.1", 32, "", "10.0.0.0", 24, "", "tcp", "80", "8080", "allow") in keys
-    assert ("10.0.0.1", 32, "", "10.1.1.1", 0, "10.1.1.9", "tcp", "80", "8080", "allow") in keys
+    assert ("10.0.0.1", 32, "", "10.0.0.0", 24, "", "tcp", "80", "8080", "", "allow") in keys
+    assert ("10.0.0.1", 32, "", "10.1.1.1", 0, "10.1.1.9", "tcp", "80", "8080", "", "allow") in keys
 
 
 @pytest.mark.django_db
@@ -174,18 +175,26 @@ def test_duplicate_policies_on_same_device_keep_separate_contexts():
 
 
 def test_service_parts_normalization():
-    """服务三段：icmp 无端口两段皆空、前导零归一、port2 与 port 相同视作单端口"""
+    """服务四段：icmp 无端口两段皆空、前导零归一、port2 与 port 相同视作单端口"""
     plain = Service(device=None, protocol="TCP", port="080", port2="")
-    assert service_parts(plain) == ("tcp", "80", "")
+    assert service_parts(plain) == ("tcp", "80", "", "")
 
     same = Service(device=None, protocol="tcp", port="443", port2="443")
-    assert service_parts(same) == ("tcp", "443", "")
+    assert service_parts(same) == ("tcp", "443", "", "")
 
     span = Service(device=None, protocol="udp", port="8000", port2="8080")
-    assert service_parts(span) == ("udp", "8000", "8080")
+    assert service_parts(span) == ("udp", "8000", "8080", "")
 
     icmp = Service(device=None, protocol="icmp", port="", port2="")
-    assert service_parts(icmp) == ("icmp", "", "")
+    assert service_parts(icmp) == ("icmp", "", "", "")
+
+    # 存量行可能带着模板误抓的 type 值（icmp type 8 → port=8）：出口处归一成无端口
+    icmp_typed = Service(device=None, protocol="icmp", port="8", port2="")
+    assert service_parts(icmp_typed) == ("icmp", "", "", "")
+
+    # 占位行以服务名作为解析依据：名字进键，不与真正的 any 流混键
+    builtin = Service(device=None, name="DNS", protocol="any", placeholder=True)
+    assert service_parts(builtin) == ("any", "", "", "dns")
 
 
 def test_protocol_choices_match_service_model():
@@ -219,7 +228,7 @@ def test_expand_is_cartesian_product_with_single_context():
 @pytest.mark.django_db
 def test_upsert_merges_same_key_across_devices():
     """跨设备同键聚合成一行：contexts 两条、device_ids 两台——聚合审计的前提"""
-    key = ("10.0.0.1", 32, "", "10.0.0.2", 32, "", "tcp", "80", "", "allow")
+    key = ("10.0.0.1", 32, "", "10.0.0.2", 32, "", "tcp", "80", "", "", "allow")
     flows = []
     for index, hostname in enumerate(("_t_af_m1", "_t_af_m2"), start=1):
         device = _device(hostname)
@@ -581,8 +590,8 @@ def test_same_five_tuple_allow_and_deny_land_as_two_rows():
 
 @pytest.mark.django_db
 def test_upsert_separates_actions_into_two_rows():
-    """直接喂 upsert：同九元组、不同 action 的两条 flow → 两行（键含 action 的直接证据）"""
-    base = ("10.0.0.1", 32, "", "10.0.0.2", 32, "", "tcp", "80", "")
+    """直接喂 upsert：同前段键、不同 action 的两条 flow → 两行（键含 action 的直接证据）"""
+    base = ("10.0.0.1", 32, "", "10.0.0.2", 32, "", "tcp", "80", "", "")
     device = _device("_t_af_up_action")
     context = {
         "device_id": device.pk,
@@ -601,3 +610,25 @@ def test_upsert_separates_actions_into_two_rows():
 
     assert upsert_flows(flows) == (2, 0)
     assert AccessFlow.objects.count() == 2
+
+
+@pytest.mark.django_db
+def test_placeholder_service_keyed_by_name_not_any():
+    """占位服务以服务名作为解析依据单独成键：同一条 (源, 目的, 动作) 下，
+    「占位 http」与「真正的 any」是两行——把占位算成 any 会放大审计口径"""
+    device = _device("_t_af_ph")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    real_any = _service(device, "real-any", protocol="any")
+    # 占位行：策略引用了、但配置里没有定义段（PolicySaver 占位的形状）
+    builtin = Service.objects.create(device=device, name="HTTP", protocol="any", placeholder=True)
+
+    _policy(device, "1", src=(src,), dst=(dst,), svc=(real_any,))
+    _policy(device, "2", src=(src,), dst=(dst,), svc=(builtin,), order=1)
+    rebuild_device(device)
+
+    rows = list(AccessFlow.objects.all())
+    assert len(rows) == 2, "占位 http 与真 any 各自成行，不能混聚"
+    by_name = {row.service_name: row for row in rows}
+    assert set(by_name) == {"", "http"}
+    assert by_name[""].protocol == "any"
+    assert by_name["http"].protocol == "any", "占位行协议位是「解析不出协议端口」的忠实表达"

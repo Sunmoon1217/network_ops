@@ -40,7 +40,7 @@ def _seed(device: Device, policy_pk: int, *, src_ip: str = "10.0.0.1", port: str
         "order": 0,
         "enabled": True,
     }
-    key = (src_ip, 32, "", "10.0.0.2", 32, "", "tcp", port, "", "allow")
+    key = (src_ip, 32, "", "10.0.0.2", 32, "", "tcp", port, "", "", "allow")
     upsert_flows([{"key": key, "contexts": {f"{device.pk}:{policy_pk}": context}}])
     return AccessFlow.objects.get(src_ip=src_ip, port=port)
 
