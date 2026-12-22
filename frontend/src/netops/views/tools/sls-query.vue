@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import PageLayout from '@/components/PageLayout.vue'
+import ChartCard from '@/components/ChartCard.vue'
 import DataTable from '@/components/DataTable.vue'
 import DataColumn from '@/components/DataColumn.vue'
+import { timeHistogramOpt } from '@/composables/useEcharts'
 import { TABLE_KEYS } from '@/constants/tableKeys'
 import { fetchAllPages } from '@/utils/fetchAllPages'
 import { querySlsLogs } from '@/api/sls'
+import { useThemeStore } from '@netops/stores/theme'
 import type { SlsLogEntry, SlsLogstore, SlsQueryResult, SlsQueryTemplate } from '@/types'
+
+const themeStore = useThemeStore()
 
 /** 以当前时间为终点，向前取 minutes 分钟 */
 const shortRange = (minutes: number): [Date, Date] => {
@@ -102,6 +107,14 @@ const formatLogTime = (contents: Record<string, string>) => {
   if (!Number.isFinite(epoch)) return raw
   return formatTime(epoch > 1e12 ? epoch / 1000 : epoch)
 }
+
+/** 日志时间分布直方图；主题切换时随 CSS 变量重建 option */
+const histogramOption = computed(() => {
+  void themeStore.isDark
+  const buckets = result.value?.histogram?.buckets ?? []
+  if (!buckets.length) return null
+  return timeHistogramOpt('日志分布', buckets, formatTime)
+})
 
 const loadLogstores = async () => {
   optionsLoading.value = true
@@ -331,7 +344,10 @@ onMounted(loadLogstores)
         <span>本次返回 <b>{{ result.logs.length }}</b> 条</span>
         <span>耗时 <b>{{ result.elapsed_ms }}</b> ms</span>
         <el-tag v-if="!result.completed" type="warning" size="small">结果被条数截断</el-tag>
+        <el-tag v-if="result.histogram && !result.histogram.completed" type="warning" size="small">直方图未完整</el-tag>
       </div>
+
+      <ChartCard v-if="histogramOption" :option="histogramOption" height="180px" class="histogram-card" />
 
       <div v-if="result?.logs.length" class="table-wrapper">
         <DataTable :table-key="TABLE_KEYS.slsQuery" :data="result.logs">
@@ -381,6 +397,7 @@ onMounted(loadLogstores)
 .result-area { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .summary { display: flex; gap: 18px; align-items: center; margin-bottom: 10px; flex-shrink: 0; font-size: 13px; color: var(--el-text-color-regular); }
 .summary b { font-family: monospace; color: var(--el-text-color-primary); }
+.histogram-card { flex-shrink: 0; margin-bottom: 10px; }
 .table-wrapper { flex: 1; min-height: 0; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
 .detail { padding: 4px 0 4px 48px; }
 .detail-row { display: flex; gap: 12px; line-height: 22px; font-size: 12px; }

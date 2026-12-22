@@ -120,3 +120,48 @@ export const lineOpt = (title: string, xData: string[], yData: number[], unit = 
     }],
   })
 }
+
+
+/** 时间分桶柱状图（SLS 直方图）：tooltip 显示区间与条数 */
+export const timeHistogramOpt = (
+  title: string,
+  buckets: { from: number; to: number; count: number }[],
+  formatLabel: (epoch: number) => string,
+) => {
+  const t = chartTheme()
+  return markRaw({
+    title: { text: title, left: 'center', textStyle: { fontSize: 13, fontWeight: 600, color: t.textPrimary } },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      formatter: (params: any) => {
+        const bucket = buckets[params[0]?.dataIndex ?? 0]
+        return bucket ? `${formatLabel(bucket.from)} ~ ${formatLabel(bucket.to)}<br/>日志条数：${bucket.count}` : ''
+      },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.textPrimary },
+    },
+    color: COLORS,
+    grid: { top: 36, bottom: 28, left: 48, right: 16 },
+    xAxis: {
+      type: 'category',
+      data: buckets.map((b) => formatLabel(b.from)),
+      axisLabel: { fontSize: 10, color: t.textSecondary, hideOverlap: true },
+      axisLine: { lineStyle: { color: t.axisLine } },
+      axisTick: { show: false },
+    },
+    yAxis: {
+      type: 'value',
+      minInterval: 1,
+      axisLabel: { fontSize: 10, color: t.textSecondary },
+      splitLine: { lineStyle: { color: t.splitLine } },
+    },
+    series: [{
+      type: 'bar',
+      data: buckets.map((b) => b.count),
+      barMaxWidth: 32,
+      itemStyle: { borderRadius: [3, 3, 0, 0] },
+    }],
+  })
+}

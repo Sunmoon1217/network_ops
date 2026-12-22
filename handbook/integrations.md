@@ -173,7 +173,7 @@ def ready(self):
 |------|------|
 | `client.py` | `ApiSpec`（一个 API 的 `product` / `version` / `action` / `method`）+ `aliyunapi` 名称表（各产品在用动作的集中清单）+ `AliyunASAPI`（ASAPI 网关调用，`timeout` 取配置、`verify=False`，异常统一转 `RuntimeError`） |
 | `products.py` | 各产品调用封装：`ecs_call` / `vpc_call` / `slb_call(account, aliyunapi.<产品>.<动作>, **params)`，只校验名称表项与封装产品是否相符，其余交给 `AliyunASAPI` |
-| `sls.py` | SLS 日志查询（**唯一不走 ASAPI 的路径**）：`query_logs` 走 `aliyun-log-python-sdk` 的 `LogClient`（endpoint 为 `<region>.log.aliyuncs.com`），凭据与账号取自 `core.IntegrationConfig`；单次查询条数不设上限，超过单批上限（`MAX_LIMIT=100`）时按 `offset` 翻页累积（受 SLS offset 上限约束） |
+| `sls.py` | SLS 日志查询（**唯一不走 ASAPI 的路径**）：`query_logs` 走 `aliyun-log-python-sdk` 的 `LogClient`（endpoint 为 `<region>.log.aliyuncs.com`），凭据与账号取自 `core.IntegrationConfig`；单次查询条数不设上限，超过单批上限（`MAX_LIMIT=100`）时按 `offset` 翻页累积（受 SLS offset 上限约束）；`query_histogram` 走 `GetHistograms` 返回时间分桶分布（查询接口顺带返回，失败不影响日志结果） |
 | `response.py` | `unwrap_asapi_payload`：ASAPI 信封解包（见下） |
 
 **现场只有 ASAPI 网关、没有产品 openapi 直连**，所以通道里**没有**产品 endpoint 的

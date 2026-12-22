@@ -5,7 +5,7 @@
 
 import pytest
 
-from core.integrations.aliyun.sls import MAX_LIMIT, query_logs
+from core.integrations.aliyun.sls import MAX_LIMIT, query_histogram, query_logs
 
 
 class _FakeLogItem:
@@ -42,6 +42,40 @@ class _FakeResponse:
         return 12
 
 
+class _FakeHistogramItem:
+    """替身 Histogram 桶。"""
+
+    def __init__(self, from_time: int, to_time: int, count: int):
+        self._from = from_time
+        self._to = to_time
+        self._count = count
+
+    def get_from(self) -> int:
+        return self._from
+
+    def get_to(self) -> int:
+        return self._to
+
+    def get_count(self) -> int:
+        return self._count
+
+
+class _FakeHistogramResponse:
+    """替身 GetHistogramsResponse。"""
+
+    def __init__(self, items: list[_FakeHistogramItem]):
+        self._items = items
+
+    def get_histograms(self) -> list[_FakeHistogramItem]:
+        return self._items
+
+    def get_total_count(self) -> int:
+        return sum(item.get_count() for item in self._items)
+
+    def is_completed(self) -> bool:
+        return True
+
+
 class _FakeLogClient:
     """替身 LogClient：按 offset/line 模拟分页，记录全部请求，不发网络请求。"""
 
@@ -53,6 +87,7 @@ class _FakeLogClient:
         self.access_key_id = access_key_id
         self.access_key_secret = access_key_secret
         self.requests: list = []
+        self.histogram_requests: list = []
         _FakeLogClient.instances.append(self)
 
     def get_logs(self, request):
@@ -62,6 +97,14 @@ class _FakeLogClient:
         count = max(min(line, self.total - offset), 0)
         items = [_FakeLogItem(1_700_000_100 + offset + i, {"level": "ERROR", "msg": f"boom-{offset + i}"}) for i in range(count)]
         return _FakeResponse(items, self.total)
+
+    def get_histograms(self, request):
+        self.histogram_requests.append(request)
+        items = [
+            _FakeHistogramItem(1_700_000_000, 1_700_001_800, 2),
+            _FakeHistogramItem(1_700_001_800, 1_700_003_600, 3),
+        ]
+        return _FakeHistogramResponse(items)
 
 
 @pytest.fixture
@@ -189,3 +232,35 @@ def test_query_logs_prefers_endpoint_override_and_paginates_without_total_cap(fa
     assert result["total"] == total
     assert result["completed"] is True
     assert client.requests[0].get_reverse() is True
+
+
+def test_query_histogram_returns_buckets(fake_config):
+    """直方图请求复用扁平配置与 endpoint 推导，返回时间桶与总数。"""
+    result = query_histogram(
+        account="prod",
+        endpoint="",
+        project="_t_sls_project",
+        logstore="_t_sls_store",
+        from_time=1_700_000_000,
+        to_time=1_700_003_600,
+        query="",
+        topic="",
+    )
+
+    client = fake_config[0]
+    assert client.endpoint == "cn-hangzhou.log.aliyuncs.com"
+    request = client.histogram_requests[0]
+    assert request.get_project() == "_t_sls_project"
+    assert request.get_logstore() == "_t_sls_store"
+    assert request.get_from() == 1_700_000_000
+    assert request.get_to() == 1_700_003_600
+    assert request.get_query() == "*"
+    assert request.get_topic() == ""
+    assert result == {
+        "buckets": [
+            {"from": 1_700_000_000, "to": 1_700_001_800, "count": 2},
+            {"from": 1_700_001_800, "to": 1_700_003_600, "count": 3},
+        ],
+        "total": 5,
+        "completed": True,
+    }

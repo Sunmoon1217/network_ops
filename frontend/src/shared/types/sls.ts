@@ -45,6 +45,20 @@ export interface SlsQueryPayload {
   reverse: boolean
 }
 
+export interface SlsHistogramBucket {
+  /** 桶起止时间（epoch 秒） */
+  from: number
+  to: number
+  /** 桶内日志条数 */
+  count: number
+}
+
+export interface SlsHistogram {
+  buckets: SlsHistogramBucket[]
+  total: number
+  completed: boolean
+}
+
 export interface SlsQueryResult {
   logs: SlsLogEntry[]
   /** 命中的日志总数（可能大于本次返回条数） */
@@ -52,5 +66,7 @@ export interface SlsQueryResult {
   /** 是否已完整返回（false 表示被条数截断） */
   completed: boolean
   elapsed_ms: number
+  /** 日志时间分布直方图（查询失败或未返回时为 null） */
+  histogram?: SlsHistogram | null
   logstore: { id: number; name: string; project: string }
 }
