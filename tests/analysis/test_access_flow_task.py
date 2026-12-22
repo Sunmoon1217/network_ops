@@ -17,7 +17,7 @@ import pytest
 from celery.exceptions import Retry
 from django.conf import settings
 
-from analysis.tasks import rebuild_access_flows
+from analysis.tasks import BackpressureWaitError, DeviceBusyWaitError, rebuild_access_flows
 from core import tasktypes
 from core.config import SETTING_DEFAULTS
 from core.models import Stage, Task
@@ -42,6 +42,21 @@ def test_acks_late_is_scoped_to_rebuild_task_only():
     assert getattr(settings, "CELERY_TASK_ACKS_LATE", None) is None, "不许用全局设置代替任务级"
 
 
+@pytest.fixture(autouse=True)
+def enable_access_flow_dispatch(monkeypatch):
+    """本文件直接跑任务：打开总开关（conftest 默认关掉以防测试真投递）。"""
+    from core import config
+
+    real_get_bool = config.get_bool
+
+    def _get_bool(key: str) -> bool:
+        if key == "ACCESS_FLOW_DISPATCH":
+            return True
+        return real_get_bool(key)
+
+    monkeypatch.setattr(config, "get_bool", _get_bool)
+
+
 @pytest.fixture
 def stage_factory(db):
     """建一条「访问流重建」任务及其唯一阶段。"""
@@ -64,9 +79,11 @@ def test_backpressure_releases_task_via_retry(monkeypatch, stage_factory):
     stage = stage_factory()
     monkeypatch.setattr("analysis.access_stream.backlog", lambda: SETTING_DEFAULTS["ACCESS_FLOW_MAX_QUEUE"] + 1)
 
-    with pytest.raises(Retry):
+    with pytest.raises((Retry, BackpressureWaitError)) as excinfo:
         rebuild_access_flows(stage.pk)
 
+    assert isinstance(excinfo.value, (Retry, BackpressureWaitError))
+    assert "BackpressureWaitError" in repr(excinfo.value)
     stage.refresh_from_db()
     stage.task.refresh_from_db()
     assert stage.status == "running", "重试期间阶段保持运行中"
@@ -85,8 +102,53 @@ def test_busy_lock_releases_task_via_retry(monkeypatch, stage_factory):
 
     monkeypatch.setattr("analysis.access_stream.device_lock", _busy)
 
-    with pytest.raises(Retry):
+    with pytest.raises((Retry, DeviceBusyWaitError)) as excinfo:
         rebuild_access_flows(stage.pk)
+
+    assert isinstance(excinfo.value, (Retry, DeviceBusyWaitError))
+    assert "DeviceBusyWaitError" in repr(excinfo.value)
+
+
+def test_dispatch_switch_off_skips_publish(monkeypatch, stage_factory):
+    """ACCESS_FLOW_DISPATCH=false 时，已排队任务也直接跳过，不投递 Stream。"""
+    stage = stage_factory()
+    called: list = []
+    monkeypatch.setattr("core.config.get_bool", lambda key: False if key == "ACCESS_FLOW_DISPATCH" else True)
+    monkeypatch.setattr("analysis.access_stream.publish", lambda *args, **kwargs: called.append(1) or 0)
+
+    assert rebuild_access_flows(stage.pk) == 0
+    assert called == []
+    stage.refresh_from_db()
+    assert stage.status == "success"
+    assert stage.output_data == {"skipped": "ACCESS_FLOW_DISPATCH=false"}
+
+
+def test_retry_seconds_has_valid_default():
+    assert SETTING_DEFAULTS["ACCESS_FLOW_RETRY_SECONDS"] == 2
+
+
+def test_expected_retry_log_filter_drops_expected_waits_only():
+    """背压 / 设备锁的预期重试不刷 Celery 的 retry 日志；真实异常重试仍保留。"""
+    import logging
+
+    from netops.celery import ExpectedRetryLogFilter
+
+    filt = ExpectedRetryLogFilter()
+
+    def record(message: str) -> logging.LogRecord:
+        return logging.LogRecord("celery.app.trace", logging.INFO, __file__, 1, message, (), None)
+
+    assert not filt.filter(record("Task analysis.run_access_flow_rebuild_stage[1] retry: Retry in 2s: BackpressureWaitError('x')"))
+    assert not filt.filter(record("Task analysis.run_access_flow_rebuild_stage[1] retry: Retry in 2s: DeviceBusyWaitError('x')"))
+    assert filt.filter(record("Task analysis.run_access_flow_rebuild_stage[1] retry: Retry in 2s: ConnectionError('x')"))
+
+
+def test_expected_retry_log_filter_is_installed():
+    import logging
+
+    from netops.celery import ExpectedRetryLogFilter
+
+    assert any(isinstance(existing, ExpectedRetryLogFilter) for existing in logging.getLogger("celery.app.trace").filters)
 
 
 @pytest.mark.django_db

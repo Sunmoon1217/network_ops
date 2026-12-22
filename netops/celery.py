@@ -15,6 +15,29 @@ app.autodiscover_tasks()
 
 logger = logging.getLogger(__name__)
 
+#: 访问流预期等待异常（与 analysis.tasks 中的类名对应）：Celery 的 LOG_RETRY 在 INFO 级逐次打，
+#: 积压期间每个任务每 2 秒一行会刷屏。只压这类预期等待，真实异常重试仍保留。
+_EXPECTED_RETRY_MARKERS = ("BackpressureWaitError", "DeviceBusyWaitError")
+
+
+class ExpectedRetryLogFilter(logging.Filter):
+    """压掉访问流背压 / 设备锁等待的 Celery retry 行。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name != "celery.app.trace":
+            return True
+        message = record.getMessage()
+        return not ("retry:" in message and any(marker in message for marker in _EXPECTED_RETRY_MARKERS))
+
+
+def _install_expected_retry_filter() -> None:
+    trace_logger = logging.getLogger("celery.app.trace")
+    if not any(isinstance(existing, ExpectedRetryLogFilter) for existing in trace_logger.filters):
+        trace_logger.addFilter(ExpectedRetryLogFilter())
+
+
+_install_expected_retry_filter()
+
 
 @worker_process_shutdown.connect
 def _release_integrations(**_: object) -> None:
