@@ -162,10 +162,17 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
 - 发布前登记最新批次 `access_flow:batch:<device_id>`；同设备持 `device_lock` 串行发布；
 - 任务级 `acks_late` + `reject_on_worker_lost`：worker 崩溃/被杀时任务重回队列；
 - **背压**：`backlog() > config.get_int("ACCESS_FLOW_MAX_QUEUE")`（运行级配置，默认 500）就
-  `self.retry(countdown=2)` 让路——
+  `self.retry(countdown=ACCESS_FLOW_RETRY_SECONDS)` 让路——
   **绝不在任务里 sleep**，那会占死 worker 进程，执行队列的进程全被占住就整池瘫痪；
 - **同设备互斥**：`device_lock` 用 `blocking=False`，拿不到立刻重试（等待同样是占死进程）；
-- `max_retries=150` × 2s ≈ 5 分钟上限：队列持续堵塞时必须以可见的 FAILURE 收场，
+- **投递总开关**：`ACCESS_FLOW_DISPATCH=false` 时触发侧不建任务，执行侧也直接 success +
+  `skipped` 不投递 Stream（`manage.py rebuild access-flows --sync` 仍绕过）；
+- **重试间隔**：`ACCESS_FLOW_RETRY_SECONDS`（运行级配置，默认 2 秒）控制背压 / 设备锁 /
+  瞬时异常后的 `self.retry` 间隔；`max_retries=150` 按此间隔累加；
+- **预期等待不刷屏**：Celery 的 `LOG_RETRY` 默认每次重试按 INFO 打一行；背压 / 设备锁重试
+  带 `BackpressureWaitError` / `DeviceBusyWaitError` 标记，`netops/celery.py` 的日志过滤器把它们压掉，
+  只在任务首次进入等待时留一行 `logger.info`，真实异常重试仍照常打印；
+- `max_retries=150` × 重试间隔（默认 2s ≈ 5 分钟）上限：队列持续堵塞时必须以可见的 FAILURE 收场，
   不能无限重试把问题埋掉。
 
 ### 关键参数与坑
