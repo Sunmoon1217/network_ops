@@ -19,6 +19,7 @@ const selectedLogstore = ref<number | null>(null)
 const selectedTemplate = ref<number | null>(null)
 const query = ref('*')
 const timeRange = ref<[Date, Date] | null>(shortRange(60))
+const LIMIT_OPTIONS = [20, 50, 100, 200, 500, 1000]
 const limit = ref(100)
 const reverse = ref(true)
 
@@ -38,11 +39,45 @@ const logstoreGroups = computed(() => {
   return Array.from(groups, ([label, items]) => ({ label, items }))
 })
 
+/** 系统保留字段（__time__ / __source__ 等）不参与表格展示与 CSV 导出 */
+const isVisibleField = (key: string) => !key.startsWith('__')
+
 const contentKeys = computed(() => {
   const keys = new Set<string>()
-  result.value?.logs.forEach((item) => Object.keys(item.contents).forEach((key) => keys.add(key)))
+  result.value?.logs.forEach((item) =>
+    Object.keys(item.contents).forEach((key) => {
+      if (isVisibleField(key)) keys.add(key)
+    }),
+  )
   return Array.from(keys)
 })
+
+/** 字符显示宽度：半角 1、全角 2 */
+const displayWidth = (value: string) => {
+  let width = 0
+  for (const char of value) width += (char.codePointAt(0) ?? 0) > 0xff ? 2 : 1
+  return width
+}
+
+/** 按表头与内容估算列宽（px，限制在 100–360）；用户拖拽过的列宽偏好仍优先 */
+const columnDefs = computed(() => {
+  const logs = result.value?.logs ?? []
+  return contentKeys.value.map((key) => {
+    let max = displayWidth(key)
+    logs.forEach((item) => {
+      const value = item.contents[key]
+      if (value) max = Math.max(max, displayWidth(String(value)))
+    })
+    return { key, minWidth: Math.min(Math.max(max * 8 + 24, 100), 360) }
+  })
+})
+
+/** 展开面板里要显示的字段（同样隐藏 __ 开头的系统字段） */
+const visibleEntries = (contents: Record<string, string>) =>
+  Object.entries(contents).filter(([key]) => isVisibleField(key))
+
+/** SLS 日志字段含 __time__ 时，在最左展示日志时间列 */
+const hasLogTime = computed(() => result.value?.logs.some((item) => '__time__' in item.contents) ?? false)
 
 const shortcuts = [
   { text: '最近 15 分钟', value: () => shortRange(15) },
@@ -56,6 +91,15 @@ const pad = (value: number) => String(value).padStart(2, '0')
 const formatTime = (epoch: number) => {
   const d = new Date(epoch * 1000)
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
+
+/** 把 __time__（epoch 秒字符串）转成可读时间；非数字原样返回 */
+const formatLogTime = (contents: Record<string, string>) => {
+  const raw = contents.__time__
+  if (!raw) return ''
+  const epoch = Number(raw)
+  if (!Number.isFinite(epoch)) return raw
+  return formatTime(epoch > 1e12 ? epoch / 1000 : epoch)
 }
 
 const loadLogstores = async () => {
@@ -121,6 +165,14 @@ const runQuery = async () => {
   }
 }
 
+/** Enter 直接查询，Shift+Enter 换行；输入法组合中的 Enter 不触发查询 */
+const handleQueryKeydown = (event: Event | KeyboardEvent) => {
+  if (!(event instanceof KeyboardEvent)) return
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+  event.preventDefault()
+  if (!loading.value) runQuery()
+}
+
 const resetQuery = () => {
   query.value = '*'
   timeRange.value = shortRange(60)
@@ -148,11 +200,13 @@ const exportCsv = () => {
   const logs = result.value?.logs ?? []
   if (!logs.length) return
   const keys = contentKeys.value
+  const withTime = hasLogTime.value
+  const header = withTime ? ['time', ...keys] : keys
   const rows = logs.map((item: SlsLogEntry) => [
-    formatTime(item.time),
+    ...(withTime ? [formatLogTime(item.contents)] : []),
     ...keys.map((key) => item.contents[key] ?? ''),
   ])
-  const csv = `\uFEFF${[['time', ...keys], ...rows].map((cols) => cols.map(csvCell).join(',')).join('\r\n')}`
+  const csv = `\uFEFF${[header, ...rows].map((cols) => cols.map(csvCell).join(',')).join('\r\n')}`
   downloadBlob(csv, `sls-${fileStamp()}.csv`, 'text/csv;charset=utf-8')
 }
 
@@ -181,60 +235,71 @@ onMounted(loadLogstores)
 
     <div class="query-panel">
       <div class="field-row">
-        <el-select
-          v-model="selectedLogstore"
-          placeholder="选择日志库"
-          filterable
-          :loading="optionsLoading"
-          style="width: 260px"
-        >
-          <el-option-group v-for="group in logstoreGroups" :key="group.label" :label="group.label">
-            <el-option v-for="item in group.items" :key="item.id" :label="item.name" :value="item.id" />
-          </el-option-group>
-        </el-select>
+        <div class="field-item">
+          <span class="field-label">日志库</span>
+          <el-select
+            v-model="selectedLogstore"
+            placeholder="选择日志库"
+            filterable
+            :loading="optionsLoading"
+            style="width: 240px"
+          >
+            <el-option-group v-for="group in logstoreGroups" :key="group.label" :label="group.label">
+              <el-option v-for="item in group.items" :key="item.id" :label="item.name" :value="item.id" />
+            </el-option-group>
+          </el-select>
+        </div>
 
-        <el-select
-          v-model="selectedTemplate"
-          placeholder="查询模板"
-          clearable
-          :disabled="!templates.length"
-          style="width: 180px"
-          @change="applyTemplate"
-        >
-          <el-option v-for="item in templates" :key="item.id" :label="item.name" :value="item.id" />
-        </el-select>
+        <div class="field-item">
+          <span class="field-label">查询模板</span>
+          <el-select
+            v-model="selectedTemplate"
+            placeholder="查询模板"
+            clearable
+            :disabled="!templates.length"
+            style="width: 180px"
+            @change="applyTemplate"
+          >
+            <el-option v-for="item in templates" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </div>
 
-        <el-date-picker
-          v-model="timeRange"
-          type="datetimerange"
-          :shortcuts="shortcuts"
-          range-separator="至"
-          start-placeholder="开始时间"
-          end-placeholder="结束时间"
-          style="width: 360px"
-        />
+        <div class="field-item field-item-time">
+          <span class="field-label">时间范围</span>
+          <el-date-picker
+            v-model="timeRange"
+            type="datetimerange"
+            :shortcuts="shortcuts"
+            range-separator="至"
+            start-placeholder="开始时间"
+            end-placeholder="结束时间"
+            class="time-picker"
+          />
+        </div>
+      </div>
 
-        <el-select v-model="limit" style="width: 110px">
-          <el-option :value="20" label="20 条" />
-          <el-option :value="50" label="50 条" />
-          <el-option :value="100" label="100 条" />
-        </el-select>
-
+      <div class="field-row">
+        <div class="field-item">
+          <span class="field-label">返回条数</span>
+          <el-select v-model="limit" style="width: 120px">
+            <el-option v-for="item in LIMIT_OPTIONS" :key="item" :value="item" :label="item + ' 条'" />
+          </el-select>
+        </div>
         <el-switch v-model="reverse" active-text="倒序" inactive-text="正序" />
+        <div class="action-row">
+          <el-button @click="resetQuery">重置</el-button>
+          <el-button type="primary" :loading="loading" @click="runQuery">查询</el-button>
+        </div>
       </div>
 
       <el-input
         v-model="query"
         type="textarea"
         :rows="3"
-        placeholder="SLS 查询语句，例如：level: ERROR and host: SW01"
+        placeholder="SLS 查询语句，例如：level: ERROR and host: SW01（Enter 查询，Shift+Enter 换行）"
         class="query-input"
+        @keydown="handleQueryKeydown"
       />
-
-      <div class="action-row">
-        <el-button @click="resetQuery">重置</el-button>
-        <el-button type="primary" :loading="loading" @click="runQuery">查询</el-button>
-      </div>
     </div>
 
     <el-alert v-if="error" type="error" :closable="false" class="block-gap">{{ error }}</el-alert>
@@ -256,26 +321,26 @@ onMounted(loadLogstores)
           <DataColumn type="expand" label="">
             <template #default="{ row }">
               <div class="detail">
-                <div v-for="(value, key) in row.contents" :key="key" class="detail-row">
+                <div v-for="([key, value]) in visibleEntries(row.contents)" :key="key" class="detail-row">
                   <span class="detail-key">{{ key }}</span>
                   <span class="detail-value">{{ value }}</span>
                 </div>
               </div>
             </template>
           </DataColumn>
-          <DataColumn prop="time" label="时间" width="180">
-            <template #default="{ row }">{{ formatTime(row.time) }}</template>
+          <DataColumn v-if="hasLogTime" column-key="time" label="时间" width="180">
+            <template #default="{ row }">{{ formatLogTime(row.contents) }}</template>
           </DataColumn>
           <!-- 字段动态成列：列 key 带 content. 前缀，避免与 time 等固定列的偏好键冲突 -->
           <DataColumn
-            v-for="key in contentKeys"
-            :key="key"
-            :column-key="`content.${key}`"
-            :label="key"
-            min-width="140"
+            v-for="col in columnDefs"
+            :key="col.key"
+            :column-key="'content.' + col.key"
+            :label="col.key"
+            :min-width="col.minWidth"
             show-overflow-tooltip
           >
-            <template #default="{ row }">{{ row.contents[key] ?? '' }}</template>
+            <template #default="{ row }">{{ row.contents[col.key] ?? '' }}</template>
           </DataColumn>
         </DataTable>
       </div>
@@ -289,9 +354,13 @@ onMounted(loadLogstores)
 <style scoped>
 .block-gap { margin-bottom: 12px; flex-shrink: 0; }
 .query-panel { background: var(--el-bg-color); border: 1px solid var(--el-border-color-lighter); border-radius: 8px; padding: 14px; margin-bottom: 12px; flex-shrink: 0; }
-.field-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.field-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.field-item { display: flex; align-items: center; gap: 6px; }
+.field-label { flex-shrink: 0; font-size: 13px; color: var(--el-text-color-regular); }
+.field-item-time { flex: 1 1 420px; min-width: 0; }
+.time-picker { flex: 1; min-width: 0; max-width: 480px; }
 .query-input { margin-bottom: 10px; }
-.action-row { display: flex; justify-content: flex-end; gap: 10px; }
+.action-row { display: flex; gap: 10px; margin-left: auto; }
 .result-area { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .summary { display: flex; gap: 18px; align-items: center; margin-bottom: 10px; flex-shrink: 0; font-size: 13px; color: var(--el-text-color-regular); }
 .summary b { font-family: monospace; color: var(--el-text-color-primary); }

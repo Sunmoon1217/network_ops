@@ -4,6 +4,7 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 from rest_framework.test import APIClient
 
+from core.integrations.aliyun.sls import MAX_TOTAL_LIMIT
 from core.models import SlsLogstore, SlsProject, SlsQueryTemplate, User
 
 QUERY_URL = "/api/core/sls/query/"
@@ -95,6 +96,33 @@ def test_query_rejects_inverted_time_range(client, logstore):
 
     assert resp.status_code == 400
     assert "to_time" in resp.json()
+
+
+def test_query_accepts_large_limit_and_rejects_over_cap(client, logstore, monkeypatch):
+    """limit 上限放宽到总条数上限，超过仍返回 400。"""
+    captured = {}
+
+    def fake_query(**kwargs):
+        captured.update(kwargs)
+        return {"logs": [], "total": 0, "completed": True, "elapsed_ms": 1}
+
+    monkeypatch.setattr("core.api.sls.query_logs", fake_query)
+
+    resp = client.post(
+        QUERY_URL,
+        {"logstore": logstore.pk, "from_time": 1_700_000_000, "to_time": 1_700_003_600, "limit": 500},
+        format="json",
+    )
+    assert resp.status_code == 200, resp.content
+    assert captured["limit"] == 500
+
+    resp = client.post(
+        QUERY_URL,
+        {"logstore": logstore.pk, "from_time": 1_700_000_000, "to_time": 1_700_003_600, "limit": MAX_TOTAL_LIMIT + 1},
+        format="json",
+    )
+    assert resp.status_code == 400
+    assert "limit" in resp.json()
 
 
 def test_query_returns_503_when_aliyun_not_configured(client, logstore, monkeypatch):
