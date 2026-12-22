@@ -4,7 +4,6 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 from rest_framework.test import APIClient
 
-from core.integrations.aliyun.sls import MAX_TOTAL_LIMIT
 from core.models import SlsLogstore, SlsProject, SlsQueryTemplate, User
 
 QUERY_URL = "/api/core/sls/query/"
@@ -61,6 +60,10 @@ def test_query_uses_registered_project_and_returns_logs(client, logstore, monkey
         }
 
     monkeypatch.setattr("core.api.sls.query_logs", fake_query)
+    monkeypatch.setattr(
+        "core.api.sls.query_histogram",
+        lambda **kwargs: {"buckets": [{"from": 1_700_000_000, "to": 1_700_003_600, "count": 1}], "total": 1, "completed": True},
+    )
 
     resp = client.post(
         QUERY_URL,
@@ -84,6 +87,7 @@ def test_query_uses_registered_project_and_returns_logs(client, logstore, monkey
     assert captured["reverse"] is False
     body = resp.json()
     assert body["logs"][0]["contents"]["msg"] == "boom"
+    assert body["histogram"]["buckets"][0]["count"] == 1
     assert body["logstore"] == {"id": logstore.pk, "name": "_t_sls_store", "project": "_t_sls_project"}
 
 
@@ -98,8 +102,8 @@ def test_query_rejects_inverted_time_range(client, logstore):
     assert "to_time" in resp.json()
 
 
-def test_query_accepts_large_limit_and_rejects_over_cap(client, logstore, monkeypatch):
-    """limit 上限放宽到总条数上限，超过仍返回 400。"""
+def test_query_accepts_custom_limit(client, logstore, monkeypatch):
+    """limit 接受自定义大值（接口不设总条数上限）。"""
     captured = {}
 
     def fake_query(**kwargs):
@@ -107,22 +111,15 @@ def test_query_accepts_large_limit_and_rejects_over_cap(client, logstore, monkey
         return {"logs": [], "total": 0, "completed": True, "elapsed_ms": 1}
 
     monkeypatch.setattr("core.api.sls.query_logs", fake_query)
+    monkeypatch.setattr("core.api.sls.query_histogram", lambda **kwargs: None)
 
     resp = client.post(
         QUERY_URL,
-        {"logstore": logstore.pk, "from_time": 1_700_000_000, "to_time": 1_700_003_600, "limit": 500},
+        {"logstore": logstore.pk, "from_time": 1_700_000_000, "to_time": 1_700_003_600, "limit": 5000},
         format="json",
     )
     assert resp.status_code == 200, resp.content
-    assert captured["limit"] == 500
-
-    resp = client.post(
-        QUERY_URL,
-        {"logstore": logstore.pk, "from_time": 1_700_000_000, "to_time": 1_700_003_600, "limit": MAX_TOTAL_LIMIT + 1},
-        format="json",
-    )
-    assert resp.status_code == 400
-    assert "limit" in resp.json()
+    assert captured["limit"] == 5000
 
 
 def test_query_returns_503_when_aliyun_not_configured(client, logstore, monkeypatch):
@@ -139,3 +136,32 @@ def test_query_returns_503_when_aliyun_not_configured(client, logstore, monkeypa
 
     assert resp.status_code == 503
     assert "阿里云未配置" in resp.json()["error"]
+
+
+def test_query_returns_logs_when_histogram_fails(client, logstore, monkeypatch):
+    """直方图失败不影响日志查询结果。"""
+    monkeypatch.setattr(
+        "core.api.sls.query_logs",
+        lambda **kwargs: {
+            "logs": [{"time": 1_700_000_100, "contents": {"msg": "boom"}}],
+            "total": 1,
+            "completed": True,
+            "elapsed_ms": 12,
+        },
+    )
+
+    def fail_histogram(**kwargs):
+        raise RuntimeError("histogram boom")
+
+    monkeypatch.setattr("core.api.sls.query_histogram", fail_histogram)
+
+    resp = client.post(
+        QUERY_URL,
+        {"logstore": logstore.pk, "from_time": 1_700_000_000, "to_time": 1_700_003_600},
+        format="json",
+    )
+
+    assert resp.status_code == 200, resp.content
+    body = resp.json()
+    assert body["logs"][0]["contents"]["msg"] == "boom"
+    assert body["histogram"] is None

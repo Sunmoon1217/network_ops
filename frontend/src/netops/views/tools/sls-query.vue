@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import PageLayout from '@/components/PageLayout.vue'
+import ChartCard from '@/components/ChartCard.vue'
 import DataTable from '@/components/DataTable.vue'
 import DataColumn from '@/components/DataColumn.vue'
+import { timeHistogramOpt } from '@/composables/useEcharts'
 import { TABLE_KEYS } from '@/constants/tableKeys'
 import { fetchAllPages } from '@/utils/fetchAllPages'
 import { querySlsLogs } from '@/api/sls'
+import { useThemeStore } from '@netops/stores/theme'
 import type { SlsLogEntry, SlsLogstore, SlsQueryResult, SlsQueryTemplate } from '@/types'
+
+const themeStore = useThemeStore()
 
 /** 以当前时间为终点，向前取 minutes 分钟 */
 const shortRange = (minutes: number): [Date, Date] => {
@@ -21,6 +26,7 @@ const query = ref('*')
 const timeRange = ref<[Date, Date] | null>(shortRange(60))
 const LIMIT_OPTIONS = [20, 50, 100, 200, 500, 1000]
 const limit = ref(100)
+const limitChoice = ref<number | 'custom'>(100)
 const reverse = ref(true)
 
 const optionsLoading = ref(false)
@@ -102,6 +108,14 @@ const formatLogTime = (contents: Record<string, string>) => {
   return formatTime(epoch > 1e12 ? epoch / 1000 : epoch)
 }
 
+/** 日志时间分布直方图；主题切换时随 CSS 变量重建 option */
+const histogramOption = computed(() => {
+  void themeStore.isDark
+  const buckets = result.value?.histogram?.buckets ?? []
+  if (!buckets.length) return null
+  return timeHistogramOpt('日志分布', buckets, formatTime)
+})
+
 const loadLogstores = async () => {
   optionsLoading.value = true
   optionsError.value = ''
@@ -173,9 +187,23 @@ const handleQueryKeydown = (event: Event | KeyboardEvent) => {
   if (!loading.value) runQuery()
 }
 
+/** 点击直方图柱子：时间范围缩放到该桶并重新查询 */
+const zoomToBucket = (params: { dataIndex?: number }) => {
+  if (params.dataIndex === undefined) return
+  const bucket = result.value?.histogram?.buckets[params.dataIndex]
+  if (!bucket) return
+  timeRange.value = [new Date(bucket.from * 1000), new Date(bucket.to * 1000)]
+  runQuery()
+}
+
+const handleLimitChange = (value: number | 'custom') => {
+  if (value !== 'custom') limit.value = value
+}
+
 const resetQuery = () => {
   query.value = '*'
   timeRange.value = shortRange(60)
+  limitChoice.value = 100
   limit.value = 100
   reverse.value = true
   selectedTemplate.value = null
@@ -281,9 +309,20 @@ onMounted(loadLogstores)
       <div class="field-row">
         <div class="field-item">
           <span class="field-label">返回条数</span>
-          <el-select v-model="limit" style="width: 120px">
+          <el-select v-model="limitChoice" style="width: 120px" @change="handleLimitChange">
             <el-option v-for="item in LIMIT_OPTIONS" :key="item" :value="item" :label="item + ' 条'" />
+            <el-option value="custom" label="自定义" />
           </el-select>
+          <el-input-number
+            v-if="limitChoice === 'custom'"
+            v-model="limit"
+            :min="1"
+            :step="50"
+            :precision="0"
+            :value-on-clear="100"
+            controls-position="right"
+            style="width: 130px"
+          />
         </div>
         <el-switch v-model="reverse" active-text="倒序" inactive-text="正序" />
         <div class="action-row">
@@ -314,7 +353,16 @@ onMounted(loadLogstores)
         <span>本次返回 <b>{{ result.logs.length }}</b> 条</span>
         <span>耗时 <b>{{ result.elapsed_ms }}</b> ms</span>
         <el-tag v-if="!result.completed" type="warning" size="small">结果被条数截断</el-tag>
+        <el-tag v-if="result.histogram && !result.histogram.completed" type="warning" size="small">直方图未完整</el-tag>
       </div>
+
+      <ChartCard
+        v-if="histogramOption"
+        :option="histogramOption"
+        height="180px"
+        class="histogram-card"
+        @chart-click="zoomToBucket"
+      />
 
       <div v-if="result?.logs.length" class="table-wrapper">
         <DataTable :table-key="TABLE_KEYS.slsQuery" :data="result.logs">
@@ -364,6 +412,7 @@ onMounted(loadLogstores)
 .result-area { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .summary { display: flex; gap: 18px; align-items: center; margin-bottom: 10px; flex-shrink: 0; font-size: 13px; color: var(--el-text-color-regular); }
 .summary b { font-family: monospace; color: var(--el-text-color-primary); }
+.histogram-card { flex-shrink: 0; margin-bottom: 10px; }
 .table-wrapper { flex: 1; min-height: 0; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
 .detail { padding: 4px 0 4px 48px; }
 .detail-row { display: flex; gap: 12px; line-height: 22px; font-size: 12px; }

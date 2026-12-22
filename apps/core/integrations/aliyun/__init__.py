@@ -8,16 +8,16 @@
 from .client import DEFAULT_METHOD, AliyunASAPI, ApiSpec, aliyunapi
 from .products import ecs_call, slb_call, vpc_call
 from .response import unwrap_asapi_payload
-from .sls import MAX_LIMIT, MAX_TOTAL_LIMIT, query_logs
+from .sls import MAX_LIMIT, query_histogram, query_logs
 
 __all__ = [
     "DEFAULT_METHOD",
     "AliyunASAPI",
     "ApiSpec",
     "MAX_LIMIT",
-    "MAX_TOTAL_LIMIT",
     "aliyunapi",
     "ecs_call",
+    "query_histogram",
     "query_logs",
     "slb_call",
     "unwrap_asapi_payload",

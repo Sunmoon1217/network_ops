@@ -7,15 +7,12 @@
 
 from typing import Any
 
-from aliyun.log import GetLogsRequest, LogClient
+from aliyun.log import GetHistogramsRequest, GetLogsRequest, LogClient
 
 from .client import _config
 
 #: SLS GetLogs 单次返回上限（SDK 的 line 参数上限）
 MAX_LIMIT = 100
-
-#: 单次查询可返回的总条数上限；超过 :data:`MAX_LIMIT` 时按批翻页
-MAX_TOTAL_LIMIT = 1000
 
 
 def query_logs(
@@ -40,7 +37,7 @@ def query_logs(
         from_time: 起始时间（epoch 秒）
         to_time: 结束时间（epoch 秒）
         query: 查询语句，空串按 ``*`` 处理
-        limit: 返回条数，上限 :data:`MAX_TOTAL_LIMIT`（内部按 :data:`MAX_LIMIT` 分批）
+        limit: 返回条数，不设上限（超过 :data:`MAX_LIMIT` 时按批翻页）
         topic: 可选日志主题
         reverse: ``True`` 按时间倒序（新→旧）
 
@@ -55,7 +52,7 @@ def query_logs(
     cfg = _config(account)
     endpoint = endpoint or cfg["endpoints"].get("Sls") or f"{cfg['region']}.log.aliyuncs.com"
     client = LogClient(endpoint, cfg["access_key_id"], cfg["access_key_secret"])
-    target = min(max(limit, 1), MAX_TOTAL_LIMIT)
+    target = max(limit, 1)
     query = query or "*"
 
     logs: list[dict[str, Any]] = []
@@ -92,4 +89,53 @@ def query_logs(
         "total": total,
         "completed": completed and len(logs) >= total,
         "elapsed_ms": elapsed_ms,
+    }
+
+
+def query_histogram(
+    account: str,
+    endpoint: str,
+    project: str,
+    logstore: str,
+    from_time: int,
+    to_time: int,
+    query: str = "*",
+    topic: str | None = None,
+) -> dict[str, Any]:
+    """查询时间范围内按时间分桶的日志条数分布（SLS 直方图）。
+
+    Args:
+        account: 阿里云账号名（``prod`` / ``test``）
+        endpoint: 日志服务 endpoint；为空时按账号的 region 推导
+        project: SLS Project 名称
+        logstore: SLS Logstore 名称
+        from_time: 起始时间（epoch 秒）
+        to_time: 结束时间（epoch 秒）
+        query: 查询语句，空串按 ``*`` 处理
+        topic: 可选日志主题
+
+    Returns:
+        ``{buckets, total, completed}``；``buckets`` 每项为 ``{from, to, count}``。
+
+    Raises:
+        django.core.exceptions.ImproperlyConfigured: 阿里云账号未配置
+        aliyun.log.LogException: SLS 接口报错
+    """
+    cfg = _config(account)
+    endpoint = endpoint or cfg["endpoints"].get("Sls") or f"{cfg['region']}.log.aliyuncs.com"
+    client = LogClient(endpoint, cfg["access_key_id"], cfg["access_key_secret"])
+    request = GetHistogramsRequest(
+        project=project,
+        logstore=logstore,
+        fromTime=from_time,
+        toTime=to_time,
+        topic=topic or None,
+        query=query or "*",
+    )
+    response = client.get_histograms(request)
+    buckets = [{"from": item.get_from(), "to": item.get_to(), "count": item.get_count()} for item in response.get_histograms()]
+    return {
+        "buckets": buckets,
+        "total": response.get_total_count(),
+        "completed": response.is_completed(),
     }
