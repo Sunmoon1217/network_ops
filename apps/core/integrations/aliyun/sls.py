@@ -49,9 +49,8 @@ def query_logs(
         aliyun.log.LogException: SLS 接口报错
     """
     cfg = _config(account)
-    acc = cfg["accounts"][account]
     endpoint = endpoint or cfg["endpoints"].get("Sls") or f"{cfg['region']}.log.aliyuncs.com"
-    client = LogClient(endpoint, acc["access_key_id"], acc["access_key_secret"])
+    client = LogClient(endpoint, cfg["access_key_id"], cfg["access_key_secret"])
     request = GetLogsRequest(
         project=project,
         logstore=logstore,
