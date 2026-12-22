@@ -99,8 +99,8 @@ def test_success_marks_stage_and_task_done(monkeypatch, stage_factory):
     published = []
 
     monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
-    monkeypatch.setattr("analysis.policy_expand.collect_device_flows", lambda _device: ["flow-1", "flow-2"])
-    monkeypatch.setattr("analysis.access_stream.publish", lambda d, flows: published.append((d.pk, flows)))
+    monkeypatch.setattr("analysis.policy_expand.iter_device_flows", lambda _device: ["flow-1", "flow-2"])
+    monkeypatch.setattr("analysis.access_stream.publish", lambda d, flows: published.append((d.pk, list(flows))) or 2)
 
     @contextmanager
     def _free(_device_id, timeout=600):

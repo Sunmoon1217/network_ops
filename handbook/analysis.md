@@ -96,9 +96,9 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
   **不与真正的 any 流混键**——把「只放行 http」算成「任意服务放行」会放大审计口径；
   同名内置服务跨设备同键聚合。占位标记来自 `Service.placeholder`（见 handbook/ingest.md）。
 
-### 同步语义（`sync_device`）
+### 同步语义（`sync_device` / `reset_device`）
 
-`sync_device` = 先合并写入、再删掉该设备不再命中的关系与空快照，整段一个事务：
+`sync_device` = 先合并写入、再删掉该设备不再命中的关系与空快照，整段一个事务（单片消息与 `--sync` 走它）：
 
 - 重放同一批数据时两步都是空操作（**真幂等**，行 pk 不抖动、`created` 不虚高）；
 - 策略改了则是新流/新关系并入，旧关系、无用策略快照与空流行被清掉；
@@ -106,16 +106,22 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 - 关系按 `(flow, policy)` 差量维护：policy 指 `AccessFlowPolicy` 行，设备归属由
   `policy.device_id` 决定（旧 JSON 版本靠 `device_ids` 数组成员与 keep 集合做 diff，已删除）。
 
+`reset_device` 用于**多片批次的首片**：同一事务里删掉该设备旧关系/策略快照（空流行一并清）
+再写入本片；后续片只调 `upsert_flows` 增量合并。多片共用 `batch_id` 与 `seq/last`，
+消费侧首片写成功后才盖 `access_flow:cleared:<device>:<batch>`，后片缺标记抛 `ChunkWaitingError`
+（不 ack 等重投）；`access_flow:batch:<device>` 记最新批次版本，过期批次分片直接跳过。
+
 ## 三、访问流链路
 
 ```
 configs.trigger（配置保存，事务提交后建 core.Task：access_flow_rebuild）
      │
 celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，多进程并行）
-    展开一台设备的策略 ──XADD──> access_flow_stream
+    逐策略流式展开 → 按片 XADD（batch_id/seq/last，policies 单独去重，flows 只带 policy_pk）
                                       │
 access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
-    XREADGROUP → 摘旧上下文 + 合并入库（一个事务）→ 入库成功才 XACK
+    XREADGROUP → 单片/旧格式整机 sync_device；多片首片 reset_device + 后片 upsert_flows
+    → 入库成功才 XACK
 ```
 
 ### 为什么单写者
@@ -130,17 +136,17 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
 ### 恢复语义
 
 `XACK` 在事务提交**之后**：消费者崩溃时消息留在 PEL，重启后由 `XAUTOCLAIM` 接管重投
-（空闲 60s 才接管，避免抢正在处理的批次），而 `handle_message` 幂等（dict 覆盖 + 冗余
-数组按最终状态重算），重放不脏数据。处理失败**不 ack**：留在 PEL 等下一轮收尸，
-失败在日志里持续可见。
+（空闲 60s 才接管，避免抢正在处理的批次），而 `handle_message` 幂等（按 `(flow, policy)`
+差量合并），重放不脏数据。处理失败**不 ack**：留在 PEL 等下一轮收尸，失败在日志里持续可见。
+多片批次里先到且缺首片标记的后片抛 `ChunkWaitingError`，同样不 ack，等前片/重投补齐。
 
 **重投到阈值判死**（运行级配置 `ACCESS_FLOW_MAX_DELIVERIES`，默认 20，后台「系统配置」可改）：处理**之前**查 XPENDING，
 投递次数达标就 `XACK + XDEL` 并打 `critical` 点名设备。原因是超大载荷 OOM 是 SIGKILL，
 进程进不了 `except`，只有处理前检查能断掉「重投 → 打挂 → 重启 → 再重投」死循环
 （2026-10 事故与 2026-11 复发都是这个形态）。判死丢的只是派生缓存快照，需要时
 `manage.py rebuild_access_flows --device <H>` 重建；阈值刻意**大于**监控告警线
-`max_deliveries=10`，先报警留人工处置窗口。生产侧 `publish` 对 ≥5MB 载荷打 warning，
-直接点名内存大户设备。
+`max_deliveries=10`，先报警留人工处置窗口。生产侧 `publish` 对单片 ≥5MB 载荷打 warning，
+直接点名设备并提示检查分片配置。
 
 ### 生产者侧（`tasks.py`）
 
@@ -148,6 +154,11 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
   任务页能看到排队 / 运行 / 失败与原因；Task 成功只代表**已投递到 Stream**，入库仍由
   consumer 完成，重试耗尽才把 Task 收尾为失败；
 - 只做展开与投递，**不写库**；路由到独立队列 `access_flow`；
+- **流式展开 + 分片**：`iter_device_flows` 逐策略产出，不整机合并进内存；`publish` 按
+  `ACCESS_FLOW_CHUNK_ROWS` / `ACCESS_FLOW_CHUNK_BYTES` 切片，每条消息的 `policies` 只带
+  本片用到的策略上下文（按策略去重），`flows` 是 `[[流键, [policy_pk...]], ...]`；
+  设备足够小只有一片时（`seq=0,last=1`）仍走整机 `sync_device` 差量；
+- 发布前登记最新批次 `access_flow:batch:<device_id>`；同设备持 `device_lock` 串行发布；
 - 任务级 `acks_late` + `reject_on_worker_lost`：worker 崩溃/被杀时任务重回队列；
 - **背压**：`backlog() > config.get_int("ACCESS_FLOW_MAX_QUEUE")`（运行级配置，默认 500）就
   `self.retry(countdown=2)` 让路——
@@ -165,7 +176,9 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
 | Stream `maxlen` | `ACCESS_FLOW_MAX_QUEUE * 4` | 背压是主动限流，maxlen 是爆内存的最后防线（值为运行级配置，消费/生产侧每次现读，短 TTL 缓存） |
 | 心跳 TTL | 300s | 每轮循环**开头**盖章（不能等 `XREADGROUP` 成功：读超时走 except 也该盖章，否则持续失败会让心跳停更、把活着的进程判死） |
 | 设备锁 | 600s | 超时后 Redis 自动释放，`release()` 失败只告警 |
-| consumer `--count` | 10 | 单轮内存上界：一条消息 = 一台设备整机快照，最坏几十 MB；处理循环弹出即释放 |
+| consumer `--count` | 10 | 单轮内存上界：分片后一条消息 = 一片（默认 ≤5000 条），远低于整机快照；处理循环弹出即释放 |
+| `ACCESS_FLOW_CHUNK_ROWS` | 5000 | 单片流条目数上限（运行级配置）；超长设备拆成多条小消息，避免 200MB 单条消息 |
+| `ACCESS_FLOW_CHUNK_BYTES` | 4MB | 单片载荷近似字节软上限（运行级配置），与行数共同控片 |
 | `ACCESS_FLOW_MAX_DELIVERIES` | 20 | 毒消息判死阈值（运行级配置），必须大于监控告警线 10 |
 | worker `--max-tasks-per-child` | 50 | 子进程按任务数轮换；大设备展开留下的 RSS 不会归还，长期不轮换会持续上涨 |
 
@@ -173,8 +186,10 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
 maxlen trim 才走——用 XLEN 会把「消化完了但条目还躺着」误判成积压，阈值调低后必然误触发。
 Redis 不可达时 `backlog()` 返回 0（不背压）：真正的失败会在随后的加锁/投递处暴露并转成重试。
 
-**兼容旧 wire 格式**：升级前的消息是九元组（没有 action 一位），消费侧按 `allow` 兜底，
-否则 `key[9]` 直接 IndexError 崩掉 consumer；deny 混行由下一次 rebuild 的 `sync_device` 拆正。
+**兼容旧 wire 格式**：升级前的消息是九元组（没有 action 一位），消费侧按 `allow` 兜底；
+旧整机消息（无 `batch_id/policies`）仍按整机 `sync_device` 处理。**新 wire 仅新 consumer 认识**，
+滚动升级前必须停 worker、清空 `access_flow` 队列与 `access_flow_stream` 再一起上线（否则旧
+consumer 会把新 `flows` 里的 policy_pk 列表当上下文遍历崩掉）。
 
 ### 任务名、任务类型与依赖方向
 
@@ -189,8 +204,9 @@ Redis 不可达时 `backlog()` 返回 0（不背压）：真正的失败会在�
   `tests/analysis/test_access_flow_task.py` 与 `ACCESS_FLOW_TASK` 对账。
 
 **改名 / 改 payload 的部署注意**：Redis 里未消费的旧名消息会 `Unknown task`；旧参数
-（device_id）还可能被误当成 stage_id。升级前停 worker、清空 `access_flow` 队列再滚动
-（2026-09 由 `ingest.rebuild_access_flows` 迁到 analysis 时也是这套动作）。
+（device_id）还可能被误当成 stage_id；wire 格式变更（分片批次/策略去重）同理。升级前停
+worker 与 consumer、清空 `access_flow` 队列与 `access_flow_stream` 再滚动（2026-09 由
+`ingest.rebuild_access_flows` 迁到 analysis 时也是这套动作）。
 
 ### 队列与消费者部署
 

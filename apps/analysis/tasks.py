@@ -52,7 +52,7 @@ def rebuild_access_flows(self, stage_id):
         raise ValueError("访问流重建任务缺少设备目标")
 
     from analysis.access_stream import backlog, device_lock, publish
-    from analysis.policy_expand import collect_device_flows
+    from analysis.policy_expand import iter_device_flows
     from assets.models import Device
 
     try:
@@ -77,8 +77,7 @@ def rebuild_access_flows(self, stage_id):
                 return 0
 
             try:
-                flows = collect_device_flows(device)
-                publish(device, flows)
+                published = publish(device, iter_device_flows(device))
             except Exception as exc:
                 # redis 不可达等瞬时故障：转成重试，acks_late 兜底（进程死了也能重投）
                 raise self.retry(exc=exc, countdown=2)
@@ -90,9 +89,9 @@ def rebuild_access_flows(self, stage_id):
         update_stage_status(stage_id, "failed", error_message=str(exc))
         raise
 
-    logger.info("设备 %s 访问流展开已投递: %s 个组合", device.hostname, len(flows))
-    update_stage_status(stage_id, "success", output_data={"flows": len(flows)})
-    return len(flows)
+    logger.info("设备 %s 访问流展开已投递: %s 个流条目", device.hostname, published)
+    update_stage_status(stage_id, "success", output_data={"flows": published})
+    return published
 
 
 @shared_task(name=settings.INTERNET_SOFT_REBUILD_TASK)

@@ -153,31 +153,11 @@ def _context_of(policy) -> dict[str, Any]:
     }
 
 
-def expand_policy(policy) -> list[dict]:
-    """一条策略 → 笛卡尔积展开结果。
-
-    每个组合带**单条**上下文（本策略的）；同批/跨批的重复组合由 ``upsert_flows``
-    按 ``contexts`` 的键聚合。
-    """
-    sources = _dim_parts(policy.source_addresses.all())
-    destinations = _dim_parts(policy.destination_addresses.all())
-    services = list(dict.fromkeys(service_parts(s) for s in policy.services.all())) or [(ANY, "", "", "")]
-
-    context_key = f"{policy.device_id}:{policy.pk}"
-    context = _context_of(policy)
-    # action 归一进键：模型 choices 管不到「没走序列化器的手工数据」，与端口归一
-    # 同哲学——出口处兜一次底，键值恒为小写 allow/deny
-    action = str(policy.action or "allow").strip().lower() or "allow"
-    if action not in ("allow", "deny"):
-        action = "allow"
-    return [{"key": (*source, *destination, *service, action), "contexts": {context_key: context}} for source, destination, service in product(sources, destinations, services)]
-
-
-def collect_device_flows(device) -> list[dict]:
-    """一台设备的全部策略 → 按唯一键聚合后的展开结果（不含上下文摘除，那是入库的事）。"""
+def _device_policies(device):
+    """一台设备的策略查询集（prefetch 地址组与端口定义，按 order 排序）。"""
     from configs.models import AddressBook, Policy
 
-    policies = (
+    return (
         Policy.objects.filter(device=device)
         .select_related("device")
         .prefetch_related(
@@ -189,15 +169,46 @@ def collect_device_flows(device) -> list[dict]:
         .order_by("order")
     )
 
+
+def iter_policy_flows(policy):
+    """一条策略 → 流式笛卡尔积；逐条产出 ``{"key", "contexts"}``，不整批物化。"""
+    sources = _dim_parts(policy.source_addresses.all())
+    destinations = _dim_parts(policy.destination_addresses.all())
+    services = list(dict.fromkeys(service_parts(s) for s in policy.services.all())) or [(ANY, "", "", "")]
+
+    context_key = f"{policy.device_id}:{policy.pk}"
+    context = _context_of(policy)
+    # action 归一进键：模型 choices 管不到「没走序列化器的手工数据」，与端口归一
+    # 同哲学——出口处兜一次底，键值恒为小写 allow/deny
+    action = str(policy.action or "allow").strip().lower() or "allow"
+    if action not in ("allow", "deny"):
+        action = "allow"
+    for source, destination, service in product(sources, destinations, services):
+        yield {"key": (*source, *destination, *service, action), "contexts": {context_key: context}}
+
+
+def expand_policy(policy) -> list[dict]:
+    """一条策略 → 笛卡尔积展开结果列表（测试 / 小规模调用；流式投递用 iter_policy_flows）。"""
+    return list(iter_policy_flows(policy))
+
+
+def iter_device_flows(device):
+    """一台设备 → 逐策略流式展开的流条目（不整机合并，投递侧按片消费）。"""
+    for policy in _device_policies(device):
+        yield from iter_policy_flows(policy)
+
+
+def collect_device_flows(device) -> list[dict]:
+    """一台设备的全部策略 → 按唯一键聚合后的展开结果（--sync / 重建用）。"""
     # 计时口径：查询 = 主表 + prefetch 取数，展开 = 笛卡尔积 + 聚合（纯 CPU）
     started = time.perf_counter()
-    policy_list = list(policies)
+    policy_list = list(_device_policies(device))
     query_ms = (time.perf_counter() - started) * 1000
 
     merged: dict[ComboKey, dict] = {}
     expand_started = time.perf_counter()
     for policy in policy_list:
-        for flow in expand_policy(policy):
+        for flow in iter_policy_flows(policy):
             key: ComboKey = flow["key"]
             bucket = merged.setdefault(key, {"key": key, "contexts": {}})
             bucket["contexts"].update(flow["contexts"])
@@ -462,14 +473,20 @@ def _prune_empty_flows(flow_ids: Iterable[int]) -> int:
     return deleted
 
 
+def _remove_device_state(device_id: int) -> tuple[int, int]:
+    """删掉一台设备的全部命中关系与策略快照并清理空流行，返回 ``(删除命中数, 删除流数)``。"""
+    candidate_ids = list(AccessFlowHit.objects.filter(policy__device_id=device_id).values_list("flow_id", flat=True).distinct())
+    deleted_hits, _ = AccessFlowHit.objects.filter(policy__device_id=device_id).delete()
+    AccessFlowPolicy.objects.filter(device_id=device_id).delete()
+    deleted_flows = _prune_empty_flows(candidate_ids)
+    return deleted_hits, deleted_flows
+
+
 def remove_device_context(device_id: int) -> int:
     """删掉一台设备的全部命中关系与策略快照，返回受影响行数（空流行一并删除）。"""
     started = time.perf_counter()
-    candidate_ids = list(AccessFlowHit.objects.filter(policy__device_id=device_id).values_list("flow_id", flat=True).distinct())
     with transaction.atomic():
-        deleted_hits, _ = AccessFlowHit.objects.filter(policy__device_id=device_id).delete()
-        AccessFlowPolicy.objects.filter(device_id=device_id).delete()
-        deleted_flows = _prune_empty_flows(candidate_ids)
+        deleted_hits, deleted_flows = _remove_device_state(device_id)
     logger.info(
         "[访问流计时] 摘残留 设备=%d 删除命中=%d 删除流=%d 耗时=%dms",
         device_id,
@@ -478,6 +495,15 @@ def remove_device_context(device_id: int) -> int:
         round((time.perf_counter() - started) * 1000),
     )
     return deleted_hits + deleted_flows
+
+
+def reset_device(device_id: int, flows: list[dict]) -> tuple[int, int]:
+    """多片批次首片：同一事务里清掉该设备旧状态并写入本片（后续片只增量 upsert）。"""
+    merged = _merge_flows(flows)
+    with transaction.atomic():
+        _remove_device_state(device_id)
+        created, updated, _flow_ids, _policy_map = _upsert_merged(merged)
+    return (created, updated)
 
 
 def _delete_stale_device_hits(

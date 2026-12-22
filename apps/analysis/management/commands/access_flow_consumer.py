@@ -97,7 +97,7 @@ class Command(BaseCommand):
         self.stdout.flush()
 
     def _process(self, client, message_id, fields) -> None:
-        from analysis.access_stream import GROUP, STREAM, as_str, handle_message
+        from analysis.access_stream import GROUP, STREAM, ChunkWaitingError, as_str, handle_message
 
         # 判死必须在处理**之前**：超大载荷 OOM 是 SIGKILL，进不了 except
         deliveries = self._deliveries(client, message_id)
@@ -120,10 +120,13 @@ class Command(BaseCommand):
 
         try:
             started = time.perf_counter()
-            created, updated = handle_message(fields)
+            created, updated = handle_message(fields, client=client)
             elapsed_ms = round((time.perf_counter() - started) * 1000)
             client.xack(STREAM, GROUP, message_id)
             logger.info("已入库 %s: +%s ~%s 耗时=%dms", as_str(message_id), created, updated, elapsed_ms)
+        except ChunkWaitingError as exc:
+            # 多片批次前片还没入库：不 ack，等 XAUTOCLAIM 重投（或前片重试成功后处理）
+            logger.info("访问流分片暂缓（不 ack，等待重投）: %s %s", as_str(message_id), exc)
         except Exception:
             # 不 ack：消息留在 PEL，等 XAUTOCLAIM 重投；持续失败靠日志暴露
             logger.exception("处理访问流消息失败（不 ack，等待重投）: %s", as_str(message_id))
