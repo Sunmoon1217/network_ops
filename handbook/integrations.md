@@ -201,7 +201,7 @@ def ready(self):
   不能指望 `do_action_with_exception` 兜住传输以外的失败。
 - **信封**：业务失败也回 HTTP 200，错误信息在 `asapiSuccess=false` + `code` / `message` 里。
   `unwrap_asapi_payload` 对此**抛错**而不是返回空 dict——否则采集会把「调用失败」读成「云上
-  没资源」，`sync_aliyun_slb --prune` 会据此误删资产表。信封字段缺失时放行（不同网关版本
+  没资源」，`sync_aliyun slb --prune` 会据此误删资产表。信封字段缺失时放行（不同网关版本
   信封不一致，不能因为少个字段就拒掉正常应答）。
 - **参数**：网关侧没有产品 SDK 的 RepeatList 展平，参数值必须是标量或已按阿里云口径展平的键
   （`Tag.1.Key`）；`RegionId` 未显式传时由通道按配置注入。
@@ -243,7 +243,7 @@ def ready(self):
 
 - **业务与任务分两层**：采集 → 落库的组合步骤全部在 `ingest/services/slb_sync.py`（`sync_*` 函数，
   不 import celery），任务体只做投递衔接与失败口径；本进程全链 `slb_sync.run_sync` 保留给
-  `manage.py sync_aliyun_slb --sync` / `--dry-run`（试算靠事务回滚，不刷软资产也不投子任务），
+  `manage.py sync_aliyun slb --sync` / `--dry-run`（试算靠事务回滚，不刷软资产也不投子任务），
   与拆分链共用同一批 `sync_*` 步骤。
 - **失败口径**：链内任务成功不建 Task，失败才补失败记录（`record_failed_task`，每任务独立
   task_type）；任务失败即断链（后续不投），下一轮同步补齐——监听行缺失跳过、健康状态匹配不到

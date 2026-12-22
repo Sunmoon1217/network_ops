@@ -158,7 +158,7 @@ core/
 ├── permissions.py    IsOperatorOrReadOnly
 ├── api/              auth / preferences / tasks / stages
 │                    + integrations（只读列实例与健康状态）
-└── management/       ensure_superuser / migrate_if_needed / queue_*
+└── management/       ensure_superuser / migrate_if_needed / queue
 ```
 
 **零业务依赖，零 assets 依赖。** core 不知道 Zabbix 是什么——
@@ -255,7 +255,7 @@ def register_providers():
 ```
 
 **调度者（2026-11-16 补）**：用 **Celery beat 周期任务**触发——`core/taskcatalog.py` 清单里的
-`integration-health` 条目（默认每 5 分钟）经 `seed_periodic_tasks` 播种进 DB，beat 逐 provider
+`integration-health` 条目（默认每 5 分钟）经 `seed periodic` 播种进 DB，beat 逐 provider
 `acquire()` 成功即记 ok、异常记 down + error。beat 进程本就不建 client（见 §「释放钩子」），
 探测在 worker 里执行，与实例亲和检查同一套循环亲和逻辑（provider 内判定，core 不懂事件循环）。
 

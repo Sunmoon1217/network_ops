@@ -9,7 +9,7 @@ import type { BacklogMessageBrief, BacklogStatus, CeleryStatus, CeleryTaskInfo, 
 
 // ---------------------------------------------------------------------------
 // 运行监控：Redis 服务状态（INFO）+ Celery worker/任务（inspect）+ 队列积压
-// （queue_status / queue_backlog），30s 轮询。全部只读——取消任务在「任务列表」、
+// （manage.py queue / queue backlog），30s 轮询。全部只读——取消任务在「任务列表」、
 // 背压是生产者自己的事，本页绝不干预。
 // ---------------------------------------------------------------------------
 

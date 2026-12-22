@@ -1,4 +1,4 @@
-"""积压明细（analysis.monitor.queue.collect_backlog + manage.py queue_backlog）：
+"""积压明细（analysis.monitor.queue.collect_backlog + manage.py queue backlog）：
 
 与 test_queue_monitor 的「数量 + 告警」互补，这里对账「积压了哪些」的三段清单：
 队列排队消息（broker JSON + base64 解码）、Stream PEL（重投排序、点名设备）、
@@ -164,7 +164,7 @@ def test_command_renders_three_sections(monkeypatch, capsys):
         last_delivered="1-0",
     )
     monkeypatch.setattr("analysis.monitor.queue.get_redis", lambda: client)
-    call_command("queue_backlog")
+    call_command("queue", "backlog")
     out = capsys.readouterr().out
     assert "ingest.tasks.x" in out  # 队列消息解码
     assert "已重投 11 次" in out  # PEL 点名
@@ -174,7 +174,7 @@ def test_command_renders_three_sections(monkeypatch, capsys):
 @pytest.mark.django_db
 def test_command_json_output(monkeypatch, capsys):
     monkeypatch.setattr("analysis.monitor.queue.get_redis", lambda: FakeRedis())
-    call_command("queue_backlog", "--json", "--limit", "3")
+    call_command("queue", "backlog", "--json", "--limit", "3")
     payload = json.loads(capsys.readouterr().out.strip())
     assert payload["limit"] == 3
     assert payload["stream"] == {"pending": [], "undelivered": []}
@@ -187,5 +187,5 @@ def test_command_renders_redis_outage(monkeypatch, capsys):
             raise ConnectionError("redis down")
 
     monkeypatch.setattr("analysis.monitor.queue.get_redis", lambda: Broken())
-    call_command("queue_backlog")  # 不抛异常，如实降级
+    call_command("queue", "backlog")  # 不抛异常，如实降级
     assert "Redis 不可达" in capsys.readouterr().out

@@ -25,12 +25,11 @@ DOMAIN_APPS = {"assets", "configs", "ingest", "egest", "analysis", "docs"}
 ASSETS_UPPER_DOMAINS = {"configs", "ingest", "egest", "analysis", "docs"}
 
 #: 跨域运维工具例外：与 ``layering.md``「例外与豁免」同源。
-#: ``queue_*`` 两个巡检命令读的是 analysis 的访问流指标，而那是 platform 级的队列巡检
+#: ``queue`` 巡检命令读的是 analysis 的访问流指标，而那是 platform 级的队列巡检
 #: （AGENTS.md 约定「运维命令统一放 core」）——采集逻辑与 API / 前端卡片同源，
 #: 复制一份到 core 会让同一份口径裂成两处实现。精确到 (文件, 模块) 而不是整个目录。
 OPERATIONAL_EXCEPTIONS: set[tuple[str, str]] = {
-    ("apps/core/management/commands/queue_status.py", "analysis.monitor.queue"),
-    ("apps/core/management/commands/queue_backlog.py", "analysis.monitor.queue"),
+    ("apps/core/management/commands/queue.py", "analysis.monitor.queue"),
 }
 
 

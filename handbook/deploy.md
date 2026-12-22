@@ -161,9 +161,9 @@ queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysi
 
 **beat 的启动钩子**（`docker/entrypoint/beat.sh`，`scripts/deploy-host.sh` 的 `cmd_beat` 同构）：
 
-1. `python manage.py seed_periodic_tasks` —— 播种周期任务（失败只警告、不阻塞启动）；
-2. `python manage.py refresh_link_cache` —— **同步**刷一次链路缓存（失败只警告、不阻塞启动）；
-3. `python manage.py collect_dashboard` —— **投递**一次设备组 + Autotask 采集（异步，worker 消费）。
+1. `python manage.py seed periodic` —— 播种周期任务（失败只警告、不阻塞启动）；
+2. `python manage.py dashboard links` —— **同步**刷一次链路缓存（失败只警告、不阻塞启动）；
+3. `python manage.py dashboard collect` —— **投递**一次设备组 + Autotask 采集（异步，worker 消费）。
    为什么必须补这一次：Celery 的 interval 条目在**首次加入时**把 `last_run_at` 记为「加入时刻」
    （`celery.beat.Entry`），第一次发送要等满一个周期。Autotask 默认 600s，不补投的话 beat 起来
    后前 10 分钟大屏没有工单 / SLB / 巡检数据——这不是调度没生效。
@@ -177,7 +177,7 @@ queue_monitor 的监控队列名从 `CELERY_TASK_ROUTES` 自动推导（`analysi
    --pidfile=/tmp/celerybeat.pid`。
 
 **调度持久化在 DB（django_celery_beat）**：settings 不再存 `CELERY_BEAT_SCHEDULE` 种子——
-周期条目清单在 `core/taskcatalog.py`，由 `seed_periodic_tasks` 播种进 `PeriodicTask` 表
+周期条目清单在 `core/taskcatalog.py`，由 `seed periodic` 播种进 `PeriodicTask` 表
 （**只在缺失时创建**，之后调度完全以 DB 为准；已存在条目的间隔与开关不会被播种还原，
 调整环境旋钮后可用 `--update-schedule` 强制把间隔刷回 settings 当前值；唯一例外是
 `task` 名——任务迁 app / 改名后播种会按清单对齐旧条目，否则 beat 继续投旧任务名，
@@ -250,7 +250,7 @@ worker / worker-fast / consumer 只是 `app: service_started`；beat 等 `code-i
 `tests/deploy/test_env_composition.py` 守。
 链路清单已迁数据库（`ingest` 链路采集目标表）；`DASHBOARD_LINKS_FILE` 只指种子文件，
 全容器部署写在 `common.env`（`/etc/netops/conf/links.json`），宿主 app 用默认的 `conf/links.json`
-（相对 `BASE_DIR`）——`manage.py migrate_links_to_db` 用它做首次同步，之后 admin 维护。
+（相对 `BASE_DIR`）——`manage.py import_seed links` 用它做首次同步，之后 admin 维护。
 
 命令已在 `docker/entrypoint/*.sh` 里拼好，compose 里没有需要 `$$` 转义的 shell 字符串；`$$` 只出现在
 healthcheck 的 `CMD-SHELL` 里（要留给容器内的 `sh` 展开）。

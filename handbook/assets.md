@@ -351,7 +351,7 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 - **写入权归 assets**（见 `design/layering.md`「跨域写入」）。
 - **路由表**：`AliyunVRouterTable` 一张表装系统 / 自定义路由表，条目内嵌在 `routes` JSON
   （目标网段、条目类型、下一跳类型 / ID / 地址、状态），与 `AliyunVSwitch.route_table` 同一取舍。
-  命令 `python manage.py sync_aliyun_vpc [--account] [--prune] [--dry-run]`；只读接口
+  命令 `python manage.py sync_aliyun vpc [--account] [--prune] [--dry-run]`；只读接口
   `/api/assets/aliyun-vpcs/`、`aliyun-vswitches/`、`aliyun-route-tables/`，
   前端页 `/asset/cloud-network`（路由表为主，交换机同页）。
 - 阿里云通道在 `core/integrations/aliyun/`，见 [`integrations.md`](integrations.md)「阿里云通道」。
@@ -393,7 +393,7 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
   实例列表任务落库后续投（实例行缺失的监听跳过，下轮补齐）。落库在
   `configs/services/cloud_lb.py` 的 `apply_aliyun_*`（写入权归 configs），与任务一一对应；
   链内任务成功不建 Task、失败补失败记录（每任务独立 task_type，断链下轮补齐）；软资产刷新
-  挂在实例 / 监听清单落库后（协议参数、组后端与运行态不影响 VIP 汇流）。命令 `python manage.py sync_aliyun_slb [--account 云/账号] [--prune] [--dry-run]`：
+  挂在实例 / 监听清单落库后（协议参数、组后端与运行态不影响 VIP 汇流）。命令 `python manage.py sync_aliyun slb [--account 云/账号] [--prune] [--dry-run]`：
   `--prune` 按**账号范围**删（不会跨账号误删），默认关闭。
 - **软资产汇流**：监听按所属实例的服务地址折算成 `VIP#port`，与本地 F5 / A10 的
   `LtmVirtualServer` 在同一套归并里合并；`LoadBalancerService.cloud_instances` 记云实例 ID，

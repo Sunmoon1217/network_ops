@@ -19,6 +19,7 @@
 | 文件 | 内容 |
 |------|------|
 | [`api.md`](api.md) | 全部 HTTP 路由 + 认证/注册约定 + 分页搜索口径 |
+| [`commands.md`](commands.md) | 管理命令分组总览、启动脚本调用点、旧命令 → 新命令对照 |
 | [`deploy.md`](deploy.md) | 部署与容器化：whitenoise 静态托管、代码卷、两个数据目录、entrypoint 四步、健康检查、凭据、镜像 |
 | [`settings.md`](settings.md) | settings 分层与环境变量全表、凭据链、三个环境的守卫矩阵 |
 | [`tasks.md`](tasks.md) | core 通用任务机制：Task/Stage 字段语义、词汇注册表、作用目标软引用、接入指引、迁移手法 |

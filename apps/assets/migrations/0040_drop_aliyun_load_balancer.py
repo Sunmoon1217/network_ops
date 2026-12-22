@@ -2,7 +2,7 @@
 
 AliyunLoadBalancer 是**可整表重建的外部事实缓存**，迁移前没有任何写入方
 （采集与同步链路本次才落地），所以直接删表重建，不走 RENAME：存量库若有零星行，
-下次 manage.py sync_aliyun_slb 会从云 API 全量重建。VPC / VSwitch 留在 assets。
+下次 manage.py sync_aliyun slb 会从云 API 全量重建。VPC / VSwitch 留在 assets。
 """
 
 from django.db import migrations, models

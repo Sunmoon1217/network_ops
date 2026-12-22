@@ -86,8 +86,8 @@ core 曾传递依赖 `ingest → assets`。
 > **2026-11-16 更新：这 4 处已清零。** 任务控制函数已下沉到
 > `core/tasks.py`，调用方改道，注释同步改掉。现在 core 对 ingest 的 import 是 0。
 >
-> **同时实测出原文漏数的两处 core → analysis**：
-> `core/management/commands/queue_status.py:25`、`queue_backlog.py:26` 都
+> **同时实测出原文漏数的一处 core → analysis**：
+> `core/management/commands/queue.py` 的
 > `from analysis.monitor.queue import ...`。按本表「例外与豁免」登记为运维工具例外
 > （精确到「文件 + 模块」），由 `tests/core/test_layering.py` 的 AST 断言守住，
 > 且例外失效会被 `test_operational_exceptions_are_still_needed` 抓出来。
@@ -160,7 +160,7 @@ core 的认证。原矩阵把 docs 对 assets/configs/ingest/analysis 全标 ✓
 
 **`analysis -> ingest` 是允许的**（与 `AGENTS.md` 声明的单向链一致）：analysis 作为只读消费侧，
 读采集产物（链路缓存、大屏供数）是它的本职。现状三处依赖里，`dashboard.py` 的 `link_cache`
-与 `rebuild_access_flows.py` 的 `request_rebuild` 方向合法、保持不动；仅 `trace.py` 的
+与 `rebuild.py` 的 `request_rebuild` 方向合法、保持不动；仅 `trace.py` 的
 `TMPLS_DIR` 会随 `parsers/` 归 configs 而变成 `analysis -> configs`（见
 [`assets-configs.md`](assets-configs.md)）。
 
@@ -169,7 +169,7 @@ core 的认证。原矩阵把 docs 对 assets/configs/ingest/analysis 全标 ✓
 | 位置 | 例外 | 理由 |
 |---|---|---|
 | `scripts/purge_configs.py` | **已迁出 app**（2026-11-16，切片 8：`manage.py purge_configs` → 独立脚本） | 跨域**运维工具**，同时动 configs / assets / analysis / core 四域的表；脱离业务域后不再参与依赖矩阵，豁免自然取消。见 [`assets-configs.md`](assets-configs.md) |
-| `core/management/commands/queue_status.py`<br>`core/management/commands/queue_backlog.py` | import `analysis.monitor.queue`（精确到文件+模块，不是整个目录） | 队列巡检是**平台级运维命令**（`AGENTS.md` 约定运维命令统一放 core），而积压指标来自 analysis 的访问流，与 API / 前端卡片同源；复制一份会让同一份口径裂成两处实现。见 `tests/core/test_layering.py::OPERATIONAL_EXCEPTIONS` |
+| `core/management/commands/queue.py` | import `analysis.monitor.queue`（精确到文件+模块，不是整个目录） | 队列巡检是**平台级运维命令**（`AGENTS.md` 约定运维命令统一放 core），而积压指标来自 analysis 的访问流，与 API / 前端卡片同源；复制一份会让同一份口径裂成两处实现。见 `tests/core/test_layering.py::OPERATIONAL_EXCEPTIONS` |
 | `configs/trigger.py` | 不 import analysis，用任务名 | 见 §「跨域调用」 |
 | `ingest/collectors/dashboard.py` | 不 import analysis，用任务名 | 同上 |
 

@@ -5,7 +5,7 @@
  * 页面底部再给一张实例级修饰对象（ACL / 证书）清单——它们可跨实例复用，
  * 挂在某个实例的展开行里会重复展示。
  *
- * 数据全部只读：写入由后端 manage.py sync_aliyun_slb 负责。
+ * 数据全部只读：写入由后端 manage.py sync_aliyun slb 负责。
  */
 <script setup lang="ts">
 import PageLayout from '@/components/PageLayout.vue'

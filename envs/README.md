@@ -49,7 +49,7 @@ worker / worker-fast / consumer / beat:
 | **worker** | `common.env` + `db.env`；environment 同 app | 同 app 的 settings 部分（无 `GUNICORN_*`）+ celery 侧 `CELERY_QUEUES`（默认 `celery,access_flow`）、`CELERY_NODENAME`、`CELERY_CONCURRENCY`、`CELERY_MAX_TASKS_PER_CHILD`、`CELERY_LOGLEVEL` |
 | **worker-fast** | 同 worker；environment 另注 `CELERY_QUEUES=fast`、`CELERY_NODENAME` | 同 worker，队列被 environment 覆盖为 fast |
 | **consumer** | `common.env` + `db.env`；environment 同 app | Django settings（`DB_*`、`REDIS_*`：访问流 Stream 消费、`DJANGO_SECRET_KEY(_FILE)` 等）；`access_flow_consumer` 不读 celery 旋钮 |
-| **beat** | `common.env` + `db.env`；environment 同 app | 同 worker + DatabaseScheduler（经 `DB_*` 连库）；启动钩子跑 `seed_periodic_tasks` / `refresh_link_cache` / `collect_dashboard`（消费 `DASHBOARD_*` 等任务变量） |
+| **beat** | `common.env` + `db.env`；environment 同 app | 同 worker + DatabaseScheduler（经 `DB_*` 连库）；启动钩子跑 `seed config` / `seed periodic` / `dashboard links` / `dashboard collect`（消费 `DASHBOARD_*` 等任务变量） |
 | **code-init** | 无 env_file | 不读 envs（只把代码与静态成品铺进 code 卷） |
 
 两个刻意的设计点：**db 服务只加载 db.env**（自包含，不依赖 common.env，覆盖文件替换也不会

@@ -21,7 +21,7 @@ def client(db):
     user = User.objects.create_user(username="_t_schedule_api", password="x", role="operator")
     api = APIClient()
     api.force_authenticate(user=user)
-    call_command("seed_periodic_tasks")
+    call_command("seed", "periodic")
     return api
 
 

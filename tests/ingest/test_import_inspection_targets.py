@@ -1,4 +1,4 @@
-"""巡检目标批量导入（``ingest.inspection_import`` + ``import_inspection_targets`` 命令）。
+"""巡检目标批量导入（``ingest.inspection_import`` + ``import_seed inspection`` 命令）。
 
 夹具 ``fixtures/inspection_targets_seed.csv`` 是 4 条目标（一条 enabled 空 = 默认启用、
 一条 enabled=false）；JSON / YAML 变体在测试里现写，验证三种格式走同一条校验与同步。
@@ -85,12 +85,12 @@ def test_invalid_files_are_rejected(tmp_path, content, message):
 @pytest.mark.django_db
 def test_command_imports_csv_and_is_idempotent():
     out = StringIO()
-    call_command("import_inspection_targets", "--file", str(SEED), stdout=out)
+    call_command("import_seed", "inspection", "--file", str(SEED), stdout=out)
 
     assert InspectionTarget.objects.count() == 4
     assert "新增 4" in out.getvalue()
 
-    call_command("import_inspection_targets", "--file", str(SEED), stdout=out)
+    call_command("import_seed", "inspection", "--file", str(SEED), stdout=out)
     assert InspectionTarget.objects.count() == 4
     assert "新增 0" in out.getvalue() and "未变 4" in out.getvalue()
 
@@ -99,7 +99,7 @@ def test_command_imports_csv_and_is_idempotent():
 def test_command_imports_json(tmp_path):
     path = tmp_path / "targets.json"
     path.write_text(json.dumps({"targets": ROWS}, ensure_ascii=False), encoding="utf-8")
-    call_command("import_inspection_targets", "--file", str(path))
+    call_command("import_seed", "inspection", "--file", str(path))
 
     assert _db_tuples() == {("设备CPU", "SW-CORE-01", "cpu utilization", True), ("设备内存", "FW-COREYW-01", "vm.memory.size[pavailable]", False)}
 
@@ -107,22 +107,22 @@ def test_command_imports_json(tmp_path):
 @pytest.mark.django_db
 def test_command_keeps_extra_rows_without_prune():
     """默认增量：库里多出来的行（admin 手工加的）保持不动。"""
-    call_command("import_inspection_targets", "--file", str(SEED))
+    call_command("import_seed", "inspection", "--file", str(SEED))
     InspectionTarget.objects.create(topic="手工加的", host_param="SW-9", item_param="cpu")
 
-    call_command("import_inspection_targets", "--file", str(SEED))
+    call_command("import_seed", "inspection", "--file", str(SEED))
     assert InspectionTarget.objects.filter(topic="手工加的").exists()
 
 
 @pytest.mark.django_db
 def test_command_prune_removes_extra_rows_and_their_history():
-    call_command("import_inspection_targets", "--file", str(SEED))
+    call_command("import_seed", "inspection", "--file", str(SEED))
     stale = InspectionTarget.objects.create(topic="手工加的", host_param="SW-9", item_param="cpu")
     InspectionSample.objects.create(target=stale, date="2026-12-01", itemid="1", clock=1_700_000_000, value=1.0)
     InspectionMetricDaily.objects.create(target=stale, date="2026-12-01", avg=1.0)
 
     out = StringIO()
-    call_command("import_inspection_targets", "--file", str(SEED), "--prune", stdout=out)
+    call_command("import_seed", "inspection", "--file", str(SEED), "--prune", stdout=out)
 
     assert not InspectionTarget.objects.filter(topic="手工加的").exists()
     assert "删除 1" in out.getvalue()
@@ -132,7 +132,7 @@ def test_command_prune_removes_extra_rows_and_their_history():
 @pytest.mark.django_db
 def test_dry_run_validates_without_writing():
     out = StringIO()
-    call_command("import_inspection_targets", "--file", str(SEED), "--dry-run", stdout=out)
+    call_command("import_seed", "inspection", "--file", str(SEED), "--dry-run", stdout=out)
 
     assert InspectionTarget.objects.count() == 0
     assert "[dry-run]" in out.getvalue() and "新增 4" in out.getvalue()
@@ -163,7 +163,7 @@ def test_sync_updates_changed_rows():
 @pytest.mark.django_db
 def test_command_missing_file_raises(tmp_path):
     with pytest.raises(CommandError, match="不可读"):
-        call_command("import_inspection_targets", "--file", str(tmp_path / "missing.csv"))
+        call_command("import_seed", "inspection", "--file", str(tmp_path / "missing.csv"))
 
 
 @pytest.mark.django_db
@@ -172,7 +172,7 @@ def test_command_rejects_unknown_suffix(tmp_path):
     path.write_text("topic,host_param,item_param\n设备CPU,SW-1,cpu\n", encoding="utf-8")
 
     with pytest.raises(CommandError, match="扩展名"):
-        call_command("import_inspection_targets", "--file", str(path))
+        call_command("import_seed", "inspection", "--file", str(path))
 
-    call_command("import_inspection_targets", "--file", str(path), "--format", "csv")
+    call_command("import_seed", "inspection", "--file", str(path), "--format", "csv")
     assert InspectionTarget.objects.count() == 1

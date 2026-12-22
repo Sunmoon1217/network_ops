@@ -10,17 +10,17 @@
 统一配置表 `core.ConfigSetting`（后台「系统配置」）+ 代码注册表 `netops/config_schema.py`：
 
 - **startup（启动级）**：进程启动时由 `netops/settings/env.py` 从 env / secret 文件解析
-  （启动阶段不能查库）；`sync_config` 把当前启动值镜像进 DB，admin 只读，**不是**启动来源。
+  （启动阶段不能查库）；`seed config` 把当前启动值镜像进 DB，admin 只读，**不是**启动来源。
   启动级参数改了要改 env 并重启。
 - **runtime（运行级）**：消费方启动后经 `core.config` 从 DB 现读（短 TTL 5s 进程内缓存），
-  admin 可改，改完最迟一个 TTL 生效。`sync_config` **首次播种**：未建行时用 env 显式值覆盖
+  admin 可改，改完最迟一个 TTL 生效。`seed config` **首次播种**：未建行时用 env 显式值覆盖
   默认值，已有行不覆盖（保护后台修改）。
 - **secret 类配置**：明文不落库，密文存 `ConfigSetting.secret_value`（Fernet，密钥由
   `SECRET_KEY` 派生，可为 NULL）；admin 不显示明文。
 - **域配置 / 周期调度**：`IntegrationConfig`、`InspectionConfig`、`django_celery_beat`
   继续各管各的；周期类 env 只在首次播种时作为种子值。
 
-部署 / 启动顺序：`migrate` → `manage.py sync_config` → 业务进程 / beat 启动钩子。
+部署 / 启动顺序：`migrate` → `manage.py seed config` → 业务进程 / beat 启动钩子。
 `deploy-host.sh migrate` 与容器 `app.sh` 已接入；beat 启动钩子容错执行。
 
 ## 分层依据
@@ -52,7 +52,7 @@
 同步维护），所以生产容器与宿主进程一样走 `prod` 档、过同一套守卫。
 
 所有 env 变量都在 `netops/config_schema.py` 登记；启动级默认值写在 schema 的 `default`，
-运行级默认值在首次 `sync_config` 时播种进 `core.ConfigSetting`。env 文件通常只写现场值
+运行级默认值在首次 `seed config` 时播种进 `core.ConfigSetting`。env 文件通常只写现场值
 与拓扑；要现场调整时 export 同名变量或在 env 文件里取消注释即可。
 
 ## 凭据链
@@ -149,9 +149,9 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 | `DASHBOARD_LINK_CACHE_TASK_TYPE` | `dashboard_link_cache` | 大屏链路缓存**失败记录**的 core 类型键（成功心跳不建 Task，`creatable=False`） |
 | `DASHBOARD_COLLECT_SECONDS` | `180` | 设备组采集周期（秒）：内置 beat 投递 `ingest.collect_dashboard("zabbix")`，**必须 > 0** |
 | `DASHBOARD_AUTOTASK_SECONDS` | `600` | 工单 / SLB / 巡检采集周期（秒）：投递 `ingest.collect_dashboard("autotask")`，外部系统较慢故默认更长 |
-| `DASHBOARD_LINKS_FILE` | `conf/links.json` | 链路种子文件路径（`manage.py migrate_links_to_db` 与文件加载用，JSON / YAML / CSV 皆可；采集清单权威在数据库链路采集目标表；**文件不入库、缺失时命令跳过**）。容器 `/etc/netops/conf/links.json`、宿主相对 `BASE_DIR` 解析 |
+| `DASHBOARD_LINKS_FILE` | `conf/links.json` | 链路种子文件路径（`manage.py import_seed links` 与文件加载用，JSON / YAML / CSV 皆可；采集清单权威在数据库链路采集目标表；**文件不入库、缺失时命令跳过**）。容器 `/etc/netops/conf/links.json`、宿主相对 `BASE_DIR` 解析 |
 | `DASHBOARD_LINK_CACHE_KEY` | `dashboard:link:series` | 链路缓存 key（常量，不支持 env 覆盖）；ingest 写、读接口直读 |
-| `DASHBOARD_LINK_REFRESH_SECONDS` | `180` | beat 刷新周期（秒）；管理命令 `refresh_link_cache` 可立即刷新 |
+| `DASHBOARD_LINK_REFRESH_SECONDS` | `180` | beat 刷新周期（秒）；管理命令 `dashboard links` 可立即刷新 |
 
 大屏 payload 方案 `DASHBOARD_PAYLOAD_VIA_REDIS`（默认 0）、TTL `DASHBOARD_PAYLOAD_TTL`（600）、
 折线窗口 `DASHBOARD_LINK_WINDOW_HOURS`（3）与缓存 TTL `DASHBOARD_LINK_CACHE_TTL`（600）均为
@@ -186,7 +186,7 @@ MCP 限流 `MCP_RATE_LIMIT_PER_MINUTE`（默认 60，0 = 不限流，Redis 不�
 一一对应（注册表 `netops/config_schema.py`）。行分两类：
 
 - `startup`：进程启动时从 env / settings 读取（`netops/settings/env.py`），DB 行是
-  `sync_config` 写入的启动快照（admin 只读，改它不生效，需改 env 重启）；
+  `seed config` 写入的启动快照（admin 只读，改它不生效，需改 env 重启）；
 - `runtime`：消费方启动后经 `core.config` 从 DB 现读（`get_int` / `get_str` / `get_bool`），
   带 5 秒进程内短 TTL 缓存；admin 可改，保存后把来源置为 `admin`，最迟一个 TTL 生效；
   未建行 / 值类型非法回落代码默认值，DB 临时不可用用上次缓存兜底。
@@ -195,9 +195,9 @@ secret 类配置（`DJANGO_SECRET_KEY`、`DB_PASSWORD`、`REDIS_PASSWORD`）明�
 `ConfigSetting.secret_value`（Fernet，密钥由 `SECRET_KEY` 派生，可空），`value` 留空；
 admin 不显示明文。
 
-`manage.py sync_config`（`migrate` 之后调用，幂等）负责播种：startup 行刷新当前启动快照；
+`manage.py seed config`（`migrate` 之后调用，幂等）负责播种：startup 行刷新当前启动快照；
 runtime 行**首次播种**——未建行时 env 显式值覆盖默认值（来源 `env`），否则写默认值；
-已有行一律不覆盖，保护后台修改。`seed_db_defaults` 也会调用它。
+已有行一律不覆盖，保护后台修改。`seed integrations` 也会调用它。
 
 运行级配置清单：
 
@@ -218,7 +218,7 @@ runtime 行**首次播种**——未建行时 env 显式值覆盖默认值（来
 
 **回收清单与种子**：`core.ConfigSetting` 覆盖启动级与运行级全部 env（旧 `RuntimeSetting`
 四行由迁移迁入新表）；Zabbix / 阿里云 / Autotask / Dify 四套连接配置与
-`INSPECTION_RETENTION_DAYS` 继续由 `seed_db_defaults` 播种（只建缺失行、不动已有值；
+`INSPECTION_RETENTION_DAYS` 继续由 `seed integrations` 播种（只建缺失行、不动已有值；
 真实地址 / 凭据仍在 admin 填）。
 
 ### Git 配置仓库（`core/repo.py`）

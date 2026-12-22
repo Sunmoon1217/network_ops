@@ -108,7 +108,7 @@ class Command(BaseCommand):
             hostname = as_str(fields.get(b"hostname", fields.get("hostname")))
             device_id = as_str(fields.get(b"device_id", fields.get("device_id")))
             logger.critical(
-                "访问流消息判死（已投递 %s 次 ≥ %s），丢弃并停止重投: message=%s device=%s(%s)；如需重建: manage.py rebuild_access_flows --device %s",
+                "访问流消息判死（已投递 %s 次 ≥ %s），丢弃并停止重投: message=%s device=%s(%s)；如需重建: manage.py rebuild access-flows --device %s",
                 deliveries,
                 max_deliveries,
                 as_str(message_id),

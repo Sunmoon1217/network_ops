@@ -26,6 +26,6 @@ def request_rebuild(device_id: int, hostname: str = "") -> None:
         try:
             create_task(settings.ACCESS_FLOW_TASK_TYPE, target_type="device", target_id=device_id, target_label=hostname)
         except Exception:
-            logger.warning("投递 AccessFlow 重建任务失败（可用 rebuild_access_flows 手工补）: device=%s", device_id, exc_info=True)
+            logger.warning("投递 AccessFlow 重建任务失败（可用 manage.py rebuild access-flows 手工补）: device=%s", device_id, exc_info=True)
 
     transaction.on_commit(_submit)

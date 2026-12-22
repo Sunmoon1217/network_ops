@@ -101,7 +101,7 @@ services:
       - code:/app:ro
       - repo:/configs
       - data:/data
-      # 大屏链路配置：只读 bind，改 JSON + refresh_link_cache 即生效，重跑 code-init 不覆盖
+      # 大屏链路配置：只读 bind，改 JSON + manage.py import_seed links 即生效，重跑 code-init 不覆盖
       - ../conf:/etc/netops/conf:ro
     depends_on:
       code-init:

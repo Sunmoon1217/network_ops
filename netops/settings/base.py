@@ -95,7 +95,7 @@ DASHBOARD_COLLECT_SECONDS = STARTUP_VALUES["DASHBOARD_COLLECT_SECONDS"]
 DASHBOARD_AUTOTASK_SECONDS = STARTUP_VALUES["DASHBOARD_AUTOTASK_SECONDS"]
 
 # 链路带宽走 Zabbix 直取 + Redis 缓存，不落库：采集清单的唯一权威在数据库（ingest 链路采集目标表），
-# conf/links.json 只是种子数据（不入库、可能不存在，migrate_links_to_db 缺失时跳过）与测试夹具，路径保留给这条链路。
+# conf/links.json 只是种子数据（不入库、可能不存在，import_seed links 缺失时跳过）与测试夹具，路径保留给这条链路。
 DASHBOARD_LINKS_FILE = STARTUP_VALUES["DASHBOARD_LINKS_FILE"]
 DASHBOARD_LINK_CACHE_KEY = "dashboard:link:series"
 DASHBOARD_LINK_REFRESH_SECONDS = STARTUP_VALUES["DASHBOARD_LINK_REFRESH_SECONDS"]
@@ -126,7 +126,7 @@ INSPECTION_PRUNE_MINUTE = STARTUP_VALUES["INSPECTION_PRUNE_MINUTE"]
 # 需要参数的再逐个采集——服务器组清单逐实例（LoadBalancerId）、组后端逐组（GroupId）、
 # 实例默认后端逐实例（LoadBalancerId）、后端健康状态与转发规则逐实例（LoadBalancerId）、
 # 监听协议参数逐监听（实例 + 端口）。任务名与 ingest/tasks/aliyun_slb.py、core/taskcatalog.py
-# 对账；手动入口 manage.py sync_aliyun_slb 与调度条目共用同一开关。全链走默认 celery 队列
+# 对账；手动入口 manage.py sync_aliyun slb 与调度条目共用同一开关。全链走默认 celery 队列
 # （外部 API 逐个调用，是慢任务，不进 fast 心跳队列）。
 ALIYUN_SLB_SYNC_TASK = "ingest.sync_aliyun_slb"
 ALIYUN_SLB_SYNC_SECONDS = STARTUP_VALUES["ALIYUN_SLB_SYNC_SECONDS"]
@@ -154,7 +154,7 @@ ALIYUN_SLB_LISTENER_DETAIL_TASK_TYPE = "aliyun_slb_listener_detail"
 # 软资产大表（域名资产关联关系）重建：beat 周期条目 internet-soft-rebuild 投
 # analysis.refresh_internet_soft，全量解析落 analysis.InternetSoftRow，读接口只查库。
 # 任务名与 analysis/tasks.py、core/taskcatalog.py 对账；手动入口 manage.py
-# rebuild_internet_soft。走默认 celery 队列（全量解析是慢任务，不进 fast 心跳队列）。
+# rebuild internet-soft。走默认 celery 队列（全量解析是慢任务，不进 fast 心跳队列）。
 INTERNET_SOFT_REBUILD_TASK = "analysis.refresh_internet_soft"
 INTERNET_SOFT_REBUILD_SECONDS = STARTUP_VALUES["INTERNET_SOFT_REBUILD_SECONDS"]
 
@@ -210,7 +210,7 @@ INSTALLED_APPS = [
     "drf_spectacular_sidecar",
     # GinIndex（analysis.AccessFlow 的 device_ids / policy_ids）要求这个 app 在册
     "django.contrib.postgres",
-    # beat 调度持久化（DatabaseScheduler）：条目由 seed_periodic_tasks 播种进 DB（只在缺失时
+    # beat 调度持久化（DatabaseScheduler）：条目由 seed periodic 播种进 DB（只在缺失时
     # 创建），beat 运行中页面改动写 PeriodicTasks.last_update 触发增量同步，重启不被还原。
     "django_celery_beat",
     "core.apps.CoreConfig",
@@ -363,5 +363,5 @@ CELERY_TASK_ROUTES = {
     INSPECTION_TICK_TASK: {"queue": "fast"},
     INSPECTION_PRUNE_TASK: {"queue": "fast"},
 }
-# beat 周期条目不在 settings：清单在 core.taskcatalog，由 seed_periodic_tasks 播种进
+# beat 周期条目不在 settings：清单在 core.taskcatalog，由 seed periodic 播种进
 # django_celery_beat 的 DB 表（只在缺失时创建，之后调度以 DB 为准，页面改动不被还原）。

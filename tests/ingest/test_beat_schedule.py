@@ -1,7 +1,7 @@
 """beat 调度播种清单对账：大屏三条链都必须由内置 beat 投递（不再依赖仓库外调度）。
 
 settings 不再存 ``CELERY_BEAT_SCHEDULE``；调度条目清单在 ``core.taskcatalog``，由
-``seed_periodic_tasks`` 播种进 DB（只在缺失时创建，之后以 DB 为准）。这里对账：
+``seed periodic`` 播种进 DB（只在缺失时创建，之后以 DB 为准）。这里对账：
 条目指向的任务确实存在（任务名以装饰器 ``name=`` 为准）、周期为正、autotask 不比
 zabbix 更快。
 """

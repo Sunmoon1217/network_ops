@@ -88,7 +88,7 @@ do_migrate() {
     uv run python manage.py migrate_if_needed
 
     echo "==> 同步系统配置（默认值播种 + env 首次覆盖插入）"
-    uv run python manage.py sync_config
+    uv run python manage.py seed config
 
     echo "==> ensure_superuser（库里没有超管时创建 admin 并打印初始密码）"
     uv run python manage.py ensure_superuser
@@ -218,10 +218,10 @@ cmd_consumer() {
 
 cmd_beat() {
     # 与 docker/entrypoint/beat.sh 一致：先同步配置、播种调度、刷链路缓存、补投一次采集，再自检调度表并起 DatabaseScheduler。
-    uv run python manage.py sync_config || echo "警告：系统配置同步失败，beat 继续启动（运行级配置回落默认值）" >&2
-    uv run python manage.py seed_periodic_tasks || echo "警告：调度播种失败，beat 继续启动（沿用 DB 现有条目）" >&2
-    uv run python manage.py refresh_link_cache || echo "警告：启动时链路缓存刷新失败，beat 继续启动" >&2
-    uv run python manage.py collect_dashboard || echo "警告：启动时大屏采集投递失败，beat 继续启动" >&2
+    uv run python manage.py seed config || echo "警告：系统配置同步失败，beat 继续启动（运行级配置回落默认值）" >&2
+    uv run python manage.py seed periodic || echo "警告：调度播种失败，beat 继续启动（沿用 DB 现有条目）" >&2
+    uv run python manage.py dashboard links || echo "警告：启动时链路缓存刷新失败，beat 继续启动" >&2
+    uv run python manage.py dashboard collect || echo "警告：启动时大屏采集投递失败，beat 继续启动" >&2
     uv run python manage.py shell -c "from django_celery_beat.models import PeriodicTask; print('[beat] DB 调度条目:', sorted(PeriodicTask.objects.values_list('name', flat=True)))" \
         || echo "警告：beat 调度自检失败（表未迁移或 DB 不可达，不影响已播种调度）" >&2
     exec uv run celery -A netops beat \

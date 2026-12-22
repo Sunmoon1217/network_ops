@@ -2,7 +2,7 @@
 
 2026-12 起读侧不现算：解析与落库在 ``analysis.internet_soft``，快照由 beat 周期
 条目 ``internet-soft-rebuild``（任务 ``analysis.refresh_internet_soft``）或手动
-``manage.py rebuild_internet_soft`` 重建；本模块只做快照查询与导出，过滤参数经
+``manage.py rebuild internet-soft`` 重建；本模块只做快照查询与导出，过滤参数经
 ``soft_row_queryset`` 在域名资产层完成。旧的按域名链路 / 7 列导出端点已删
 （原 7 列口径被全字段大表覆盖）。
 

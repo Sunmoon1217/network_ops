@@ -4,6 +4,12 @@
 > [`handbook/README.md`](handbook/README.md)）。第三方软件实测行为放 `.dsh/skills`（见「知识库」）。
 > 写代码或改注释前，先看「关键约定」与对应域的那份 handbook。
 
+## 语言（最高优先级）
+
+- Agent 的所有思考（**包括内部推理 / chain-of-thought，不只是给用户看的解释**）、分析、回答一律用中文；仅代码、标识符、报错原文、第三方英文引文保留英文。
+- 代码注释、commit message、PR 描述、文档一律用中文。
+- All internal reasoning, analysis, and user-facing output must be in Chinese. Keep English only for code identifiers, error messages, and quoted third-party text.
+
 ## 项目概述
 
 网络运维管理平台：Django REST 后端 + Vue 3 前端。
@@ -47,7 +53,7 @@ network_ops/
 ├── frontend/        # Vue 3 + TS + Vite 双入口；src/{shared,netops,dashboard} 三层，dist/ 由 Django（whitenoise / SPA 视图）托管
 ├── docker/          # 容器编排与镜像：compose.yml（+ compose.db.yml PG 覆盖）/ dockerfile{,.base,.venv,.code} / entrypoint/（容器入口脚本 + 容器化构建手册）/ .env 插值文件
 ├── envs/            # common.env 唯一维护点（现场值 + 本机部署拓扑 + DJANGO_ENV）+ db.env/gunicorn.env + secrets/（凭据，不入库）
-├── conf/            # 链路 / 巡检目标种子文件（json/yaml/csv）的可选位置（不入库，缺失时 migrate_links_to_db 跳过）；运行时只读挂 /etc/netops/conf
+├── conf/            # 链路 / 巡检目标种子文件（json/yaml/csv）的可选位置（不入库，缺失时 import_seed 跳过）；运行时只读挂 /etc/netops/conf
 ├── handbook/        # 设计说明（索引 handbook/README.md）；不入镜像
 ├── scripts/         # deploy-host.sh + switch-branch / setup-git-hooks
 ├── tests/           # 按应用分目录，pytest testpaths 指向此处
@@ -125,19 +131,20 @@ cd frontend && pnpm install
 ```bash
 # 后端（项目根）
 uv run python manage.py migrate | createsuperuser | runserver
-uv run python manage.py queue_status          # 队列积压巡检（--json；超阈值退出码 1，可接 cron）
-uv run python manage.py queue_backlog         # 积压明细（--json / --limit）
+uv run python manage.py queue [status|backlog] [--json]  # 队列积压巡检（status 超阈值退出码 1，可接 cron）/ 积压明细
 uv run python manage.py reparse | import_server_owners   # 见 handbook/ingest.md
-uv run python manage.py sync_config [--dry-run]          # 系统配置播种（默认值 + env 首播覆盖 + 启动快照）
-uv run python manage.py rebuild_internet_soft   # 软资产大表快照重建（beat 周期条目同款）
-uv run python manage.py migrate_links_to_db [--file x.csv]    # 链路种子同步进数据库（json/yaml/csv，幂等）
-uv run python manage.py import_inspection_targets --file x.csv [--prune] [--dry-run]   # 巡检目标批量导入
+uv run python manage.py seed [config|integrations|periodic|all] [--dry-run]  # 数据库默认值播种
+uv run python manage.py rebuild internet-soft   # 软资产大表快照重建（beat 周期条目同款）
+uv run python manage.py import_seed links [--file x.csv] [--dry-run]    # 链路种子同步进数据库（json/yaml/csv，幂等）
+uv run python manage.py import_seed inspection --file x.csv [--prune] [--dry-run]   # 巡检目标批量导入
 uv run python scripts/purge_configs.py --device <H> [--yes]   # 清理配置解析产物（默认 dry-run）
 uv run python manage.py sync_soft_assets [--type all|domain|lb] [--dry-run]   # GTM/LTM/云 SLB → 软资产
-uv run python manage.py sync_aliyun_slb [--account] [--prune] [--dry-run]      # 阿里云 SLB → 配置行
-uv run python manage.py sync_aliyun_vpc [--account] [--prune] [--dry-run]      # 阿里云 VPC 路由表 → 资产缓存
-uv run python manage.py rebuild_access_flows --device <H> [--sync]
+uv run python manage.py sync_aliyun slb [--account] [--prune] [--dry-run]      # 阿里云 SLB → 配置行
+uv run python manage.py sync_aliyun vpc [--account] [--prune] [--dry-run]      # 阿里云 VPC 路由表 → 资产缓存
+uv run python manage.py rebuild access-flows --device <H> [--sync]
+uv run python manage.py dashboard [collect [zabbix|autotask] | links] [--sync|--check]
 ./scripts/deploy-host.sh deploy | status      # 宿主部署：app / worker / worker-fast / consumer / beat 五进程
+# 完整命令分组与旧命令 → 新命令对照见 handbook/commands.md
 
 # 前端（frontend/）
 pnpm dev | build | type-check
@@ -171,7 +178,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   handbook（复杂推演不进代码注释）。
 - **settings 分层**：全部配置 key 登记在 `netops/config_schema.py`（纯数据）；启动级 env 读取只在
   `netops/settings/env.py` 定义一遍，运行级配置存 `core.ConfigSetting`、启动后由 `core.config` 现读
-  （短 TTL 缓存，`migrate` 后跑 `manage.py sync_config` 首次播种 / 刷新启动快照；secret 密文可空）；
+  （短 TTL 缓存，`migrate` 后跑 `manage.py seed config` 首次播种 / 刷新启动快照；secret 密文可空）；
   两个环境文件只放硬差异（`dev.py` 空壳；`prod.py` `DEBUG=False` 硬覆盖 + 5 项守卫）。
   环境旋钮唯一 `DJANGO_ENV`（不设 → dev，白名单 dev/prod，拼错拒启动；`switch-env.sh` 切换），
   `DJANGO_SETTINGS_MODULE` 恒为 `netops.settings`。`base.py` 与两个环境文件**禁止** `from netops.settings import ...` /
@@ -214,7 +221,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   平台高频心跳 `core.integrations.probe_all` 也只记异常：正常探活不建 Task，失败才补一条
   `integration_probe` 记录。
   broker/backend 都是 Redis，**必须有 worker 消费**；beat 周期条目的清单在 `core/taskcatalog.py`
-  （大屏三链 / 巡检 / 探活 / 软资产大表都列在「周期任务目录」），由 `seed_periodic_tasks` 播种进
+  （大屏三链 / 巡检 / 探活 / 软资产大表都列在「周期任务目录」），由 `seed periodic` 播种进
   django_celery_beat 的 DB 表——**只在缺失时创建，之后调度以 DB 为准**（admin 里按分组展示、
   开关写 `PeriodicTask.enabled`，settings 里已没有 `CELERY_BEAT_SCHEDULE` 种子）；
   仓库外不要再挂调度器；队列分组（celery / access_flow / fast）见 `CELERY_TASK_ROUTES`，
@@ -239,7 +246,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   静态目录，换静态也要重启 app）。`repo` 命名卷、`data` 只读 bind（首次先 `mkdir -p data`）、`conf/` 只读 bind（重跑
   `code-init` 都不覆盖）。app / worker / worker-fast / consumer / **beat** 五进程并存：worker 消费
   `celery,access_flow`，worker-fast 只消费 `fast`（beat 周期心跳，路由在 `CELERY_TASK_ROUTES`）；
-  beat 单实例、调度持久化在 django_celery_beat 的 DB 表（条目由 `seed_periodic_tasks`
+  beat 单实例、调度持久化在 django_celery_beat 的 DB 表（条目由 `seed periodic`
   启动时播种，只在缺失时创建、之后以 DB 为准），启动先播种、再刷链路缓存。
   细节：[`handbook/deploy.md`](handbook/deploy.md)。
 - **双入口静态托管**：`frontend/dist/` 有 `index.html`（主站 `#app`）与 `dashboard.html`
@@ -333,7 +340,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `fqdn#rtype#scope` 三字段联合唯一；内外网按 WideIP 来源设备是否在「外网GTM」分组判定，
   组名在后台「系统配置」`NETOPS_EXTERNAL_GTM_GROUP` 可配），
   全量解析由 beat 条目 `internet-soft-rebuild`（投 `analysis.refresh_internet_soft`，
-  手动 `manage.py rebuild_internet_soft`）落 `analysis.InternetSoftRow` 快照；
+  手动 `manage.py rebuild internet-soft`）落 `analysis.InternetSoftRow` 快照；
   `GET /api/analysis/internet-analysis-soft/` 与导出只查快照、不现算，
   快照滞后到下轮重建（现场要立即生效就手动跑命令）。按设备缓存的 `InternetAnalysis`
   与 `analyze` 端点已删。
@@ -350,7 +357,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   统一在 `AssetAccess`（一台 CI 一种接入方式一条，堆叠备机共用主设备的管理地址）。
 - **大屏供数读写分离**：供数域（采集 / 写库 / 读接口 / 模型）整体在 `ingest`，写库只在
   `ingest.write_dashboard` 一个事务里 upsert（采集与写库仍分任务、只靠任务名字符串衔接）；**链路带宽不走库**（采集清单在 `ingest` 链路采集目标表，`conf/links.json` 是
-  种子数据（不入库、可缺失，缺失时命令跳过），`manage.py migrate_links_to_db` 同步 → Redis），`GET /api/dashboard/?group=linechart`
+  种子数据（不入库、可缺失，缺失时命令跳过），`manage.py import_seed links` 同步 → Redis），`GET /api/dashboard/?group=linechart`
   直读缓存。这是全项目**唯一**用 `{status, message, result}` 包装的接口（旧大屏拦截器只取
   `res.result`）；任务名由 tests/ingest/test_dashboard_collect.py 等三个测试文件对账。
   完整链路见 [`handbook/dashboard.md`](handbook/dashboard.md)。
@@ -358,6 +365,3 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `LifespanApp`（握手 + `LIFESPAN_HOOKS`）。钩子清单只在 `asgi.py` 组合，基建不自己注册；
   换掉 uvicorn worker 就没有 lifespan（`LifespanApp` 会在首个请求上告警一次）。
 
-## 语言约定
-
-- Agent 的思考 / 分析 / 解释用中文；代码注释、commit message、PR 描述、文档用中文。

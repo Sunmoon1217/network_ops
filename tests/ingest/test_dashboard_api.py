@@ -70,7 +70,7 @@ def test_link_linechart_reads_cache_and_returns_meta(monkeypatch):
 @pytest.mark.django_db
 def test_link_linechart_cache_miss_returns_static_meta_shell(monkeypatch):
     """缓存未生成时仍下发静态 meta 空壳：前端能画出图框，且不含任何伪造数值点。"""
-    call_command("migrate_links_to_db", "--file", str(SEED))
+    call_command("import_seed", "links", "--file", str(SEED))
     monkeypatch.setattr("ingest.api.dashboard.read_link_cache", lambda: None)
 
     body = APIClient().get("/api/dashboard/?group=linechart").json()
@@ -85,7 +85,7 @@ def test_link_linechart_cache_miss_returns_static_meta_shell(monkeypatch):
 @pytest.mark.django_db
 def test_empty_link_payload_has_no_fabricated_points():
     """空壳只带静态 meta：不造 0 值曲线（全 0 会把 Zabbix 全挂伪装成零流量）。"""
-    call_command("migrate_links_to_db", "--file", str(SEED))
+    call_command("import_seed", "links", "--file", str(SEED))
     from ingest.collectors.link_cache import empty_link_payload
 
     payload = empty_link_payload()

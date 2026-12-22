@@ -1,4 +1,4 @@
-"""系统配置（core.ConfigSetting / core.config / sync_config）的读取与播种契约。
+"""系统配置（core.ConfigSetting / core.config / seed config）的读取与播种契约。
 
 守护五点：未建行回落代码默认值；DB 行优先生效；类型非法回落并告警；短 TTL 缓存；
 secret 加密存储（可空）与 env 首次播种覆盖语义。
@@ -93,11 +93,11 @@ def test_admin_pages_runtime_editable_and_startup_readonly(admin_client):
 
 
 @pytest.mark.django_db
-def test_sync_config_seeds_defaults_and_mirrors_startup(monkeypatch):
-    """sync_config：全量播种；startup 行每次刷新镜像，runtime 行首次播种。"""
+def test_seed_config_seeds_defaults_and_mirrors_startup(monkeypatch):
+    """seed config：全量播种；startup 行每次刷新镜像，runtime 行首次播种。"""
     from django.core.management import call_command
 
-    call_command("sync_config")
+    call_command("seed", "config")
     assert set(ConfigSetting.objects.values_list("key", flat=True)) == set(SETTINGS)
     assert ConfigSetting.objects.get(key="ACCESS_FLOW_MAX_QUEUE").value == 500
     assert ConfigSetting.objects.get(key="DB_HOST").scope == "startup"
@@ -107,19 +107,19 @@ def test_sync_config_seeds_defaults_and_mirrors_startup(monkeypatch):
 
     monkeypatch.setitem(env_module.STARTUP_VALUES, "MCP_ENABLED", False)
     monkeypatch.setitem(env_module.STARTUP_SOURCES, "MCP_ENABLED", "env")
-    call_command("sync_config")
+    call_command("seed", "config")
     row = ConfigSetting.objects.get(key="MCP_ENABLED")
     assert row.value is False
     assert row.source == "env"
 
 
 @pytest.mark.django_db
-def test_sync_config_first_seed_env_override_and_never_overwrite_admin(monkeypatch):
+def test_seed_config_first_seed_env_override_and_never_overwrite_admin(monkeypatch):
     """runtime：首次播种允许显式 env 覆盖默认；已有行（含 admin 修改）不被后续同步覆盖。"""
     from django.core.management import call_command
 
     monkeypatch.setenv("MCP_RATE_LIMIT_PER_MINUTE", "7")
-    call_command("sync_config")
+    call_command("seed", "config")
     row = ConfigSetting.objects.get(key="MCP_RATE_LIMIT_PER_MINUTE")
     assert (row.value, row.source) == (7, "env")
 
@@ -127,12 +127,12 @@ def test_sync_config_first_seed_env_override_and_never_overwrite_admin(monkeypat
     row.source = "admin"
     row.save()
     monkeypatch.setenv("MCP_RATE_LIMIT_PER_MINUTE", "99")
-    call_command("sync_config")
+    call_command("seed", "config")
     assert ConfigSetting.objects.get(key="MCP_RATE_LIMIT_PER_MINUTE").value == 11
 
 
 @pytest.mark.django_db
-def test_sync_config_encrypts_secret_and_allows_null(monkeypatch):
+def test_seed_config_encrypts_secret_and_allows_null(monkeypatch):
     """secret 类启动配置加密落 secret_value（value 留空）；空值存 NULL。"""
     from django.core.management import call_command
 
@@ -142,7 +142,7 @@ def test_sync_config_encrypts_secret_and_allows_null(monkeypatch):
     monkeypatch.setitem(env_module.STARTUP_SOURCES, "DB_PASSWORD", "env")
     monkeypatch.setitem(env_module.STARTUP_VALUES, "REDIS_PASSWORD", "")
     monkeypatch.setitem(env_module.STARTUP_SOURCES, "REDIS_PASSWORD", "default")
-    call_command("sync_config")
+    call_command("seed", "config")
 
     secret_row = ConfigSetting.objects.get(key="DB_PASSWORD")
     assert secret_row.value is None

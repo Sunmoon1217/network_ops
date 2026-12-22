@@ -1,4 +1,4 @@
-"""seed_db_defaults：播种幂等（只建缺失行），已有 runtime 行的值不被覆盖。"""
+"""seed：播种幂等（只建缺失行），已有 runtime 行的值不被覆盖。"""
 
 import pytest
 from django.core.management import call_command
@@ -10,7 +10,7 @@ from netops.config_schema import SETTINGS
 
 @pytest.mark.django_db
 def test_seed_creates_defaults():
-    call_command("seed_db_defaults")
+    call_command("seed")
     assert set(ConfigSetting.objects.values_list("key", flat=True)) == set(SETTINGS)
     assert ConfigSetting.objects.get(key="ACCESS_FLOW_MAX_QUEUE").value == 500
     # 四套外部连接：zabbix / aliyun(prod+test) / autotask / dify
@@ -27,8 +27,16 @@ def test_seed_creates_defaults():
 
 @pytest.mark.django_db
 def test_seed_is_idempotent_and_never_overwrites():
-    call_command("seed_db_defaults")
+    call_command("seed")
     ConfigSetting.objects.filter(key="ACCESS_FLOW_MAX_QUEUE").update(value=999)
-    call_command("seed_db_defaults")
+    call_command("seed")
     assert ConfigSetting.objects.get(key="ACCESS_FLOW_MAX_QUEUE").value == 999
     assert IntegrationConfig.objects.count() == 5
+
+
+@pytest.mark.django_db
+def test_seed_dry_run_writes_nothing():
+    call_command("seed", "--dry-run")
+    assert not ConfigSetting.objects.exists()
+    assert not IntegrationConfig.objects.exists()
+    assert not InspectionConfig.objects.exists()

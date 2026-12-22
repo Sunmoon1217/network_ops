@@ -5,7 +5,7 @@
 只做「调采集器 + 落库 + 返回统计」：不 import celery、不投递、异常直接上抛——投递拓扑与
 失败记录口径（``record_failed_task``）在 ``ingest.tasks``。采集器按模块属性调用
 （``slb.collect_*``），测试替换采集器实现才生效。步骤与任务拆分一一对应；
-``run_sync`` 是本进程全链（``manage.py sync_aliyun_slb --sync`` / ``--dry-run``）。
+``run_sync`` 是本进程全链（``manage.py sync_aliyun slb --sync`` / ``--dry-run``）。
 """
 
 from __future__ import annotations
@@ -146,7 +146,7 @@ def sync_listener_detail(account: str, load_balancer_id: str, port: str, protoco
 
 
 def run_sync(account: str | None = None, prune: bool = False, dry_run: bool = False) -> dict:
-    """全链同步（``manage.py sync_aliyun_slb --sync`` / ``--dry-run`` 用）：逐账号顺序执行
+    """全链同步（``manage.py sync_aliyun slb --sync`` / ``--dry-run`` 用）：逐账号顺序执行
     全部步骤，与拆分任务链共用同一批 ``sync_*`` 函数。
 
     ``dry_run`` 整体事务回滚（软资产刷新挂在事务提交后，回滚不会触发）；``account`` 语义同入口任务。
