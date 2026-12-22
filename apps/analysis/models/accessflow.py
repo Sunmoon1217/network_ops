@@ -1,11 +1,10 @@
 """访问流：策略展开的派生 / 分析产物。"""
 
-from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 
 
 class AccessFlow(models.Model):
-    """访问流：一条 (源地址, 目的地址, 服务) 的业务流 + 命中它的全部 (设备, 策略) 上下文。
+    """访问流：一条 (源地址, 目的地址, 服务) 的业务流，命中明细放在 ``AccessFlowHit``。
 
     由防火墙策略（``assets.Policy`` 的 src/dst/service 三个 M2M）展开而来，
     用于跨设备审计同一条访问流的**遗漏**（该放行没放行）与**多开**（不该放行却放行了）。
@@ -32,21 +31,19 @@ class AccessFlow(models.Model):
     - **动作一位**：``action``（allow / deny，与 ``Policy.action`` 同一套归一词）——
       同一条五元组访问流被放行策略和拒绝策略命中时是**两条独立的流**（两行），
       「遗漏 / 多开」审计要拿 allow 行对照应放、deny 行对照应拒，混在一行里两种
-      审计互斥。行级 action 恒等于其 ``contexts`` 内各 context 的 action（展开侧
+      审计互斥。行级 action 恒等于其命中上下文内各 context 的 action（展开侧
       按 action 分组建行保证；升级迁移已把存量混合行拆开）。
     - **不挂外键**：``AddressBook`` / ``Service`` 都按设备隔离（``ConfigBase.device``），
       用外键 id 做键的话同一条访问流会在每台设备各落一行，跨设备聚合的目的就落空了。
       键值全部来自归一化（IPv6 大小写/压缩写法先经 ``ipaddress`` 规整）。
 
-    上下文与冗余：
+    命中上下文（``AccessFlowPolicy`` + ``AccessFlowHit``）：
 
-    - ``contexts`` 用 dict 而不是 list：键是 ``"<device_id>:<policy_pk>"``（策略
-      **主键**，不是内容）——同一台设备上内容重复的两条策略会各占一个键、互不覆盖，
-      这正是「设备内重复策略 / 多开」审计的数据来源；重放时同键覆盖（幂等），
-      ``device_ids`` / ``policy_ids`` 冗余数组天然去重。
-    - ``device_ids`` / ``policy_ids`` 是冗余数组，配 GIN 索引回答「这台设备 / 这条
-      策略出现在哪些行」（重建时先按设备摘除旧 context、API 按设备过滤）。
-    - 不继承 ``ConfigBase``：它是跨设备聚合行，没有归属设备（基类的 device 非空）。
+    - ``AccessFlowPolicy`` 按 ``(device_id, policy_pk)`` 去重保存策略上下文快照；
+      ``AccessFlowHit`` 是流与策略快照的 M2M 关系，``(flow, policy)`` 唯一。
+    - 旧版本的 ``contexts`` / ``device_ids`` / ``policy_ids`` 三个 JSON 列 2026-12 拆成
+      这两张表：清理变成按设备/策略的索引删除，不再扫 JSON 做集合 diff。
+      不继承 ``ConfigBase``：它是跨设备聚合行，没有归属设备（基类的 device 非空）。
       由 ``purge_configs`` 显式纳入清理（跨域运维工具，见其模块注释）。
     """
 
@@ -84,10 +81,6 @@ class AccessFlow(models.Model):
     # 进唯一约束（空串是值，与 range_end 同哲学——NULL 不参与约束会漏重复行）
     service_name = models.CharField(max_length=255, blank=True, default="", verbose_name="占位服务名")
     action = models.CharField(max_length=10, choices=ACTION_CHOICES, verbose_name="动作")
-
-    contexts = models.JSONField(default=dict, verbose_name="命中上下文")
-    device_ids = models.JSONField(default=list, verbose_name="设备ID列表")
-    policy_ids = models.JSONField(default=list, verbose_name="策略ID列表")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 
@@ -112,10 +105,6 @@ class AccessFlow(models.Model):
                 name="uni_accessflow_action_key",
             ),
         )
-        indexes = (
-            GinIndex(fields=["device_ids"], name="gin_accessflow_device_ids"),
-            GinIndex(fields=["policy_ids"], name="gin_accessflow_policy_ids"),
-        )
         ordering = ("-updated_at", "-pk")
 
     def __str__(self):
@@ -130,3 +119,55 @@ class AccessFlow(models.Model):
         else:
             label = self.protocol
         return label
+
+
+class AccessFlowPolicy(models.Model):
+    """访问流的策略上下文快照：一条策略只存一份，被它命中的多条流共享。
+
+    旧版本把 context 随每个命中副本反复写进 ``AccessFlow.contexts``；拆出本表后，
+    JSON 快照按 ``(device_id, policy_pk)`` 去重，命中关系表只存两个外键。
+    内容与旧 contexts 值一致（hostname / policy_id / name / action / order / enabled）。
+    """
+
+    device_id = models.PositiveBigIntegerField(verbose_name="设备ID")
+    policy_pk = models.PositiveBigIntegerField(verbose_name="策略主键")
+    context = models.JSONField(default=dict, verbose_name="策略上下文快照")
+
+    class Meta:
+        verbose_name = "访问流策略上下文"
+        verbose_name_plural = verbose_name
+        constraints = (
+            models.UniqueConstraint(
+                fields=("device_id", "policy_pk"),
+                name="uni_accessflow_policy",
+            ),
+        )
+        indexes = (models.Index(fields=["policy_pk"], name="idx_accessflow_policy_pk"),)
+
+    def __str__(self):
+        return f"{self.device_id}:{self.policy_pk}"
+
+
+class AccessFlowHit(models.Model):
+    """访问流 → 策略上下文的 M2M 关系（一条流被哪些设备的哪些策略命中）。
+
+    关系行只有两个外键；清理退化为按策略归属设备的索引删除，不再扫 JSON 做 diff。
+    API 的 ``contexts`` / ``device_ids`` / ``policy_ids`` 由本表 join 策略上下文组装。
+    """
+
+    # 不建外键默认索引：下面 (flow, policy) 唯一约束的前缀已覆盖 flow_id 查询
+    flow = models.ForeignKey(AccessFlow, on_delete=models.CASCADE, related_name="hits", db_index=False, verbose_name="访问流")
+    policy = models.ForeignKey(AccessFlowPolicy, on_delete=models.CASCADE, related_name="flow_hits", verbose_name="策略上下文")
+
+    class Meta:
+        verbose_name = "访问流命中关系"
+        verbose_name_plural = verbose_name
+        constraints = (
+            models.UniqueConstraint(
+                fields=("flow", "policy"),
+                name="uni_accessflow_hit",
+            ),
+        )
+
+    def __str__(self):
+        return f"{self.flow_id}: {self.policy}"

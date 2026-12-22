@@ -98,23 +98,19 @@ class _Purge:
         return sorted(ConfigBase.__subclasses__(), key=lambda model: model.__name__)
 
     def _access_flow_q(self, owner_ids: list[int]):
-        """AccessFlow 的按设备过滤：contexts 里挂着任一目标设备的行。
+        """AccessFlow 的按设备过滤：命中关系里挂着任一目标设备的行。
 
-        它是跨设备聚合行、没有 device 字段，只能走 ``device_ids``（jsonb 数组）的
-        包含过滤，命中 GIN 索引。空列表必须显式给「查不到任何行」的条件——
-        ``Q()`` 是恒真，会把全表都算进来。
+        AccessFlow 是跨设备聚合行、没有 device 字段，设备归属在 ``AccessFlowPolicy``（关系表 ``AccessFlowHit``）。
+        空列表必须显式给「查不到任何行」的条件——``Q()`` 是恒真，会把全表都算进来。
         """
         from django.db.models import Q
 
         if not owner_ids:
             return Q(pk__in=[])
-        query = Q()
-        for pk in owner_ids:
-            query |= Q(device_ids__contains=[pk])
-        return query
+        return Q(hits__policy__device_id__in=owner_ids)
 
     def _collect(self, owner_ids: list[int], with_workflow: bool) -> list[tuple[str, list[tuple[Any, Any]]]]:
-        from analysis.models import AccessFlow
+        from analysis.models import AccessFlow, AccessFlowPolicy
         from configs.models import DeviceConfig
 
         groups: list[tuple[str, list[tuple[Any, Any]]]] = [
@@ -129,9 +125,10 @@ class _Purge:
             (
                 "派生缓存（由上面的表算出，必须跟着清）",
                 [
-                    # AccessFlow 是跨设备聚合行（没有归属设备字段），只要 contexts 里
-                    # 还挂着目标设备的行就都算它的产物，按 GIN 索引走 jsonb 包含过滤
+                    # AccessFlow 是跨设备聚合行（没有归属设备字段），命中关系里还挂着
+                    # 目标设备的流行就算它的产物（hit 表按 device_id 建了普通索引）
                     (AccessFlow, AccessFlow.objects.filter(self._access_flow_q(owner_ids)).distinct()),
+                    (AccessFlowPolicy, AccessFlowPolicy.objects.filter(device_id__in=owner_ids)),
                 ],
             ),
         ]

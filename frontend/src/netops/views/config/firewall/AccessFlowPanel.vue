@@ -17,7 +17,7 @@ import type { AccessFlowItem, AccessFlowPolicyFilter, FlowAuditFlags, FlowContex
  * - （action 进唯一键后 allow/deny 已分行，「动作冲突」只可能是历史数据——
  *   auditFlags 保留该分支作兼容，新数据恒为 false）
  *
- * 过滤：设备（`?device=`，GIN 包含）、策略（`?policy=`，从策略列表「展开」带入）、
+ * 过滤：设备（`?device=`，命中关系按设备索引过滤）、策略（`?policy=`，从策略列表「展开」带入）、
  * 动作（`?action=allow|deny`，行级），搜索走键字段子串（IP / 端口 / 协议）。
  */
 const props = defineProps<{

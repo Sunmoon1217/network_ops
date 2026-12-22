@@ -10,7 +10,7 @@ from analysis.monitor import queue as monitor_queue
 from analysis.monitor import redis as monitor_redis
 from ingest.models import RuntimeMonitor
 
-from .models import AccessFlow
+from .models import AccessFlow, AccessFlowHit
 
 
 def _fmt_clock(value) -> str:
@@ -90,11 +90,25 @@ class RuntimeMonitorAdmin(admin.ModelAdmin):
         return TemplateResponse(request, "analysis/runtime_monitor.html", context)
 
 
+class AccessFlowHitInline(admin.TabularInline):
+    """命中关系只读查看（模型只由消费进程写入）。"""
+
+    model = AccessFlowHit
+    fields = ("policy",)
+    readonly_fields = fields
+    extra = 0
+    can_delete = False
+    show_change_link = False
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(AccessFlow)
 class AccessFlowAdmin(admin.ModelAdmin):
     """访问流是策略展开的派生缓存（由 rebuild 任务幂等重建），这里只读。"""
 
-    # contexts / device_ids / policy_ids 是大 JSON，不进列表；详情页只读查看
+    inlines = (AccessFlowHitInline,)
     list_display = (
         "id",
         "src_ip",

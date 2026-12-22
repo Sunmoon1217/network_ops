@@ -9,7 +9,16 @@ import inspect
 import pytest
 import redis
 
-from analysis.access_stream import decode_message, encode_message, handle_message
+from analysis.access_stream import (
+    ChunkWaitingError,
+    batch_key,
+    decode_batch,
+    decode_message,
+    encode_chunks,
+    encode_message,
+    handle_message,
+    publish,
+)
 from analysis.management.commands.access_flow_consumer import Command as ConsumerCommand
 from analysis.policy_expand import collect_device_flows
 from assets.models import Device
@@ -130,7 +139,7 @@ def test_handle_message_replaces_only_its_own_device():
 
     remaining = list(AccessFlow.objects.all())
     assert len(remaining) == 1
-    assert remaining[0].device_ids == [device_b.pk]
+    assert list(remaining[0].hits.values_list("policy__device_id", flat=True)) == [device_b.pk]
 
 
 @pytest.mark.django_db
@@ -156,12 +165,28 @@ class _FakeClient:
         self.acked: list[str] = []
         self.deleted: list[str] = []
         self.deliveries: dict[str, int] = {}
+        self.kv: dict[str, str] = {}
+        self.xadded: list[dict] = []
 
     def xack(self, stream: str, group: str, message_id: str) -> None:
         self.acked.append(message_id)
 
     def xdel(self, stream: str, *message_ids: str) -> None:
         self.deleted.extend(message_ids)
+
+    def get(self, key):
+        value = self.kv.get(str(key))
+        return None if value is None else value.encode()
+
+    def set(self, key, value, ex=None):
+        self.kv[str(key)] = str(value)
+
+    def exists(self, key):
+        return 1 if str(key) in self.kv else 0
+
+    def xadd(self, stream, fields, maxlen=None, approximate=True):
+        self.xadded.append(fields)
+        return f"{len(self.xadded)}-0"
 
     # 与 redis-py 真签名同形（count 必填），漏传参数会在测试里直接 TypeError
     def xpending_range(self, name, groupname, min, max, count, consumername=None, idle=None):
@@ -172,7 +197,7 @@ class _FakeClient:
 
 @pytest.mark.django_db
 def test_consumer_acks_after_successful_handle(monkeypatch):
-    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: (1, 2))
+    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields, client=None: (1, 2))
     client = _FakeClient()
 
     ConsumerCommand()._process(client, "100-0", {"flows": b"[]"})
@@ -184,7 +209,7 @@ def test_consumer_acks_after_successful_handle(monkeypatch):
 def test_consumer_keeps_message_on_failure(monkeypatch):
     """处理失败不 ack：消息留在 PEL 等 XAUTOCLAIM 重投（幂等重放不脏数据）"""
 
-    def _boom(fields):
+    def _boom(fields, client=None):
         raise RuntimeError("db down")
 
     monkeypatch.setattr("analysis.access_stream.handle_message", _boom)
@@ -199,7 +224,7 @@ def test_consumer_keeps_message_on_failure(monkeypatch):
 def test_consumer_dead_letters_at_threshold_before_processing(monkeypatch):
     """已投递 ≥ 阈值的毒消息在处理前判死：XACK + XDEL，不碰载荷。"""
     handled: list = []
-    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: handled.append(fields) or (1, 0))
+    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields, client=None: handled.append(fields) or (1, 0))
     client = _FakeClient()
     client.deliveries["100-0"] = SETTING_DEFAULTS["ACCESS_FLOW_MAX_DELIVERIES"]
 
@@ -213,7 +238,7 @@ def test_consumer_dead_letters_at_threshold_before_processing(monkeypatch):
 @pytest.mark.django_db
 def test_consumer_processes_below_dead_letter_threshold(monkeypatch):
     """阈值以下照常处理：判死只针对反复失败的毒消息，不误伤正常重投。"""
-    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: (1, 0))
+    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields, client=None: (1, 0))
     client = _FakeClient()
     client.deliveries["100-0"] = SETTING_DEFAULTS["ACCESS_FLOW_MAX_DELIVERIES"] - 1
 
@@ -231,7 +256,7 @@ def test_consumer_fails_open_when_pending_lookup_fails(monkeypatch):
         def xpending_range(self, *args, **kwargs):
             raise RuntimeError("redis hiccup")
 
-    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields: (1, 0))
+    monkeypatch.setattr("analysis.access_stream.handle_message", lambda fields, client=None: (1, 0))
     client = _BrokenPending()
 
     ConsumerCommand()._process(client, "100-0", {"flows": b"[]"})
@@ -289,3 +314,108 @@ def test_consumer_startup_message_uses_command_output(monkeypatch):
 
     assert "访问流消费启动" in out.getvalue()
     assert "访问流消费已退出" in out.getvalue()
+
+
+# 分片投递与多片写库
+
+
+@pytest.mark.django_db
+def test_encode_chunks_splits_and_keeps_policy_context_per_chunk(monkeypatch):
+    device = _device("_t_as_chunks")
+    policy = _seed_policy(device)
+    extra = AddressBook.objects.create(device=device, name="s2", address_type="host", ip_address="10.0.0.9")
+    policy.source_addresses.add(extra)
+    flows = collect_device_flows(device)
+    assert len(flows) == 2
+
+    monkeypatch.setattr("analysis.access_stream._chunk_rows", lambda: 1)
+    monkeypatch.setattr("analysis.access_stream._chunk_bytes", lambda: 1024 * 1024)
+    chunks = list(encode_chunks(device, flows, batch_id="100"))
+
+    assert len(chunks) == 2
+    seqs = []
+    total = 0
+    for fields, count in chunks:
+        batch = decode_batch(fields)
+        seqs.append(batch.seq)
+        total += count
+        assert batch.batch_id == "100"
+        assert batch.device_id == device.pk
+        assert len(batch.flows) == 1
+        context = batch.flows[0]["contexts"][f"{device.pk}:{policy.pk}"]
+        assert context["device_id"] == device.pk
+        assert context["hostname"] == device.hostname
+    assert seqs == [0, 1]
+    assert total == 2
+    assert chunks[0][0]["last"] == "0" and chunks[1][0]["last"] == "1"
+
+
+@pytest.mark.django_db
+def test_publish_registers_latest_batch_and_xadds_each_chunk(monkeypatch):
+    device = _device("_t_as_pub")
+    policy = _seed_policy(device)
+    extra = AddressBook.objects.create(device=device, name="s2", address_type="host", ip_address="10.0.0.9")
+    policy.source_addresses.add(extra)
+    flows = collect_device_flows(device)
+
+    monkeypatch.setattr("analysis.access_stream._chunk_rows", lambda: 1)
+    monkeypatch.setattr("analysis.access_stream._chunk_bytes", lambda: 1024 * 1024)
+    client = _FakeClient()
+
+    assert publish(device, flows, client=client) == 2
+    assert len(client.xadded) == 2
+    assert client.kv[batch_key(device.pk)] == client.xadded[0]["batch_id"]
+    assert {fields["seq"] for fields in client.xadded} == {"0", "1"}
+
+
+@pytest.mark.django_db
+def test_multi_chunk_reset_waits_for_first_chunk_and_skips_stale_batch(monkeypatch):
+    from analysis.models import AccessFlow, AccessFlowHit
+
+    monkeypatch.setattr("analysis.access_stream._chunk_rows", lambda: 1)
+    monkeypatch.setattr("analysis.access_stream._chunk_bytes", lambda: 1024 * 1024)
+    device = _device("_t_as_multi")
+    policy = _seed_policy(device)
+    old_flows = collect_device_flows(device)
+    handle_message(encode_message(device, old_flows))
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 1
+
+    extra = AddressBook.objects.create(device=device, name="s2", address_type="host", ip_address="10.0.0.9")
+    policy.source_addresses.set([AddressBook.objects.get(device=device, name="s")])
+    policy.source_addresses.add(extra)
+    new_flows = collect_device_flows(device)
+    assert len(new_flows) == 2
+
+    chunks = [fields for fields, _count in encode_chunks(device, new_flows, batch_id="200")]
+    client = _FakeClient()
+
+    with pytest.raises(ChunkWaitingError):
+        handle_message(chunks[1], client=client)
+
+    handle_message(chunks[0], client=client)
+    handle_message(chunks[1], client=client)
+
+    keys = {(row.src_ip, row.port) for row in AccessFlow.objects.filter(hits__policy__device_id=device.pk).distinct()}
+    assert keys == {("10.0.0.1", "80"), ("10.0.0.9", "80")}
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 2
+
+    client.kv[batch_key(device.pk)] = "999"
+    before = set(AccessFlow.objects.values_list("pk", flat=True))
+    assert handle_message(chunks[0], client=client) == (0, 0)
+    assert set(AccessFlow.objects.values_list("pk", flat=True)) == before
+
+
+@pytest.mark.django_db
+def test_consumer_waits_without_ack_when_chunk_needs_previous(monkeypatch):
+    """前片未入库：分片抛 ChunkWaitingError，consumer 不 ack（留 PEL 等重投）"""
+
+    def _waiting(fields, client=None):
+        raise ChunkWaitingError("wait first chunk")
+
+    monkeypatch.setattr("analysis.access_stream.handle_message", _waiting)
+    client = _FakeClient()
+
+    ConsumerCommand()._process(client, "100-0", {"flows": b"[]"})
+
+    assert client.acked == []
+    assert client.deleted == []

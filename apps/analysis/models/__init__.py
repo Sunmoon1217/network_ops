@@ -9,12 +9,14 @@
 不能同时留 ``models.py`` 与 ``models/``：包优先，单文件会被静默忽略。
 """
 
-from .accessflow import AccessFlow
+from .accessflow import AccessFlow, AccessFlowHit, AccessFlowPolicy
 from .alarm import Alarm
 from .internet import InternetSoftRow
 
 __all__ = [
     "AccessFlow",
+    "AccessFlowHit",
+    "AccessFlowPolicy",
     "Alarm",
     "InternetSoftRow",
 ]

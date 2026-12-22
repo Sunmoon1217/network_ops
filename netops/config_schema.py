@@ -115,6 +115,22 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         "access_flow",
     ),
     SettingSpec(
+        "ACCESS_FLOW_CHUNK_ROWS",
+        "runtime",
+        "int",
+        5000,
+        "访问流投递单片最大流条目数（超长设备拆成多条 Stream 消息）",
+        "access_flow",
+    ),
+    SettingSpec(
+        "ACCESS_FLOW_CHUNK_BYTES",
+        "runtime",
+        "int",
+        4 * 1024 * 1024,
+        "访问流投递单片载荷近似字节上限（与 CHUNK_ROWS 共同分片）",
+        "access_flow",
+    ),
+    SettingSpec(
         "ACCESS_FLOW_DISPATCH",
         "runtime",
         "bool",
