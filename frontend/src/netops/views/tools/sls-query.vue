@@ -187,6 +187,15 @@ const handleQueryKeydown = (event: Event | KeyboardEvent) => {
   if (!loading.value) runQuery()
 }
 
+/** 点击直方图柱子：时间范围缩放到该桶并重新查询 */
+const zoomToBucket = (params: { dataIndex?: number }) => {
+  if (params.dataIndex === undefined) return
+  const bucket = result.value?.histogram?.buckets[params.dataIndex]
+  if (!bucket) return
+  timeRange.value = [new Date(bucket.from * 1000), new Date(bucket.to * 1000)]
+  runQuery()
+}
+
 const handleLimitChange = (value: number | 'custom') => {
   if (value !== 'custom') limit.value = value
 }
@@ -347,7 +356,13 @@ onMounted(loadLogstores)
         <el-tag v-if="result.histogram && !result.histogram.completed" type="warning" size="small">直方图未完整</el-tag>
       </div>
 
-      <ChartCard v-if="histogramOption" :option="histogramOption" height="180px" class="histogram-card" />
+      <ChartCard
+        v-if="histogramOption"
+        :option="histogramOption"
+        height="180px"
+        class="histogram-card"
+        @chart-click="zoomToBucket"
+      />
 
       <div v-if="result?.logs.length" class="table-wrapper">
         <DataTable :table-key="TABLE_KEYS.slsQuery" :data="result.logs">

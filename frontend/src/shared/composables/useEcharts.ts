@@ -136,7 +136,7 @@ export const timeHistogramOpt = (
       axisPointer: { type: 'shadow' },
       formatter: (params: any) => {
         const bucket = buckets[params[0]?.dataIndex ?? 0]
-        return bucket ? `${formatLabel(bucket.from)} ~ ${formatLabel(bucket.to)}<br/>日志条数：${bucket.count}` : ''
+        return bucket ? `${formatLabel(bucket.from)} ~ ${formatLabel(bucket.to)}<br/>日志条数：${bucket.count}<br/>点击柱子缩放该时间段` : ''
       },
       backgroundColor: t.tooltipBg,
       borderColor: t.tooltipBorder,
