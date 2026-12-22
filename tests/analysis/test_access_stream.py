@@ -130,7 +130,7 @@ def test_handle_message_replaces_only_its_own_device():
 
     remaining = list(AccessFlow.objects.all())
     assert len(remaining) == 1
-    assert remaining[0].device_ids == [device_b.pk]
+    assert list(remaining[0].hits.values_list("policy__device_id", flat=True)) == [device_b.pk]
 
 
 @pytest.mark.django_db

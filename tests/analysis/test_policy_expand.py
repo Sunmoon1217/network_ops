@@ -16,7 +16,7 @@ import pytest
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 
-from analysis.models import AccessFlow
+from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy
 from analysis.policy_expand import (
     ANY,
     ANY_ADDR,
@@ -78,6 +78,10 @@ def _policy(device: Device, pid: str, *, src=(), dst=(), svc=(), order: int = 0)
     return policy
 
 
+def _device_rows(device: Device):
+    return AccessFlow.objects.filter(hits__policy__device_id=device.pk).distinct()
+
+
 def _key(row: AccessFlow) -> tuple:
     return (
         row.src_ip,
@@ -107,7 +111,7 @@ def test_host_subnet_range_forms_map_to_expected_key():
     _policy(device, "1", src=(host,), dst=(subnet, rng), svc=(service,))
     rebuild_device(device)
 
-    keys = {_key(row) for row in AccessFlow.objects.filter(device_ids__contains=[device.pk])}
+    keys = {_key(row) for row in _device_rows(device)}
     # 源=单 IP：前缀取满 32；目的=子网：前缀 24；目的=范围：prefix 0 + range_end 非空
     assert ("10.0.0.1", 32, "", "10.0.0.0", 24, "", "tcp", "80", "8080", "", "allow") in keys
     assert ("10.0.0.1", 32, "", "10.1.1.1", 0, "10.1.1.9", "tcp", "80", "8080", "", "allow") in keys
@@ -123,7 +127,7 @@ def test_ipv6_spelling_variants_share_one_key():
     _policy(device, "1", src=(src, also), dst=(dst,))
     rebuild_device(device)
 
-    rows = list(AccessFlow.objects.filter(device_ids__contains=[device.pk]))
+    rows = list(_device_rows(device))
     assert len(rows) == 1, "两种写法是同一条流，不该落两行"
     assert rows[0].src_ip == "2001:db8::1"
 
@@ -135,7 +139,7 @@ def test_empty_dimensions_fall_back_to_any():
     _policy(device, "1")
     rebuild_device(device)
 
-    row = AccessFlow.objects.get(device_ids__contains=[device.pk])
+    row = _device_rows(device).get()
     assert (row.src_ip, row.src_prefix, row.src_range_end) == ANY_ADDR
     assert (row.dst_ip, row.dst_prefix, row.dst_range_end) == ANY_ADDR
     assert (row.protocol, row.port, row.port2) == (ANY, "", "")
@@ -152,7 +156,7 @@ def test_addressbook_group_expands_members_and_empty_group_is_any():
     _policy(device, "1", src=(filled, empty), dst=(dst,))
     rebuild_device(device)
 
-    src_ips = {row.src_ip for row in AccessFlow.objects.filter(device_ids__contains=[device.pk])}
+    src_ips = {row.src_ip for row in _device_rows(device)}
     assert src_ips == {"192.0.2.1", "192.0.2.2", "0.0.0.0"}, "空组成员缺席时按 any 兜底"
 
 
@@ -169,9 +173,10 @@ def test_duplicate_policies_on_same_device_keep_separate_contexts():
     rebuild_device(device)
 
     row = AccessFlow.objects.get()
-    assert set(row.contexts) == {f"{device.pk}:{first.pk}", f"{device.pk}:{second.pk}"}
-    assert row.device_ids == [device.pk], "同一台设备只该出现一次"
-    assert sorted(row.policy_ids) == sorted([first.pk, second.pk])
+    hits = list(row.hits.values_list("policy__device_id", "policy__policy_pk"))
+    assert set(hits) == {(device.pk, first.pk), (device.pk, second.pk)}
+    assert {hit[0] for hit in hits} == {device.pk}, "同一台设备只该出现一次"
+    assert sorted(hit[1] for hit in hits) == sorted([first.pk, second.pk])
 
 
 def test_service_parts_normalization():
@@ -246,9 +251,9 @@ def test_upsert_merges_same_key_across_devices():
 
     assert upsert_flows(flows) == (1, 0)
     row = AccessFlow.objects.get()
-    assert len(row.contexts) == 2
-    assert len(row.device_ids) == 2, "两台设备都要记进冗余数组"
-    assert len(row.policy_ids) == 2
+    assert row.hits.count() == 2
+    assert sorted(row.hits.values_list("policy__device_id", flat=True)) == sorted([device.pk for device in Device.objects.filter(hostname__in=("_t_af_m1", "_t_af_m2"))])
+    assert sorted(row.hits.values_list("policy__policy_pk", flat=True)) == [1, 2]
 
 
 @pytest.mark.django_db
@@ -278,9 +283,6 @@ def test_unique_constraint_rejects_duplicate_key():
         protocol="tcp",
         port="80",
         action="allow",
-        contexts={},
-        device_ids=[],
-        policy_ids=[],
     )
     with pytest.raises(IntegrityError), transaction.atomic():
         AccessFlow.objects.create(
@@ -291,9 +293,6 @@ def test_unique_constraint_rejects_duplicate_key():
             protocol="tcp",
             port="80",
             action="allow",
-            contexts={},
-            device_ids=[],
-            policy_ids=[],
         )
 
 
@@ -309,9 +308,6 @@ def test_unique_constraint_allows_same_key_different_action():
         protocol="tcp",
         port="80",
         action="allow",
-        contexts={},
-        device_ids=[],
-        policy_ids=[],
     )
     deny = AccessFlow.objects.create(
         src_ip="10.0.0.1",
@@ -321,9 +317,6 @@ def test_unique_constraint_allows_same_key_different_action():
         protocol="tcp",
         port="80",
         action="deny",
-        contexts={},
-        device_ids=[],
-        policy_ids=[],
     )
     assert AccessFlow.objects.count() == 2
     assert deny.action == "deny"
@@ -335,23 +328,19 @@ def test_unique_constraint_allows_same_key_different_action():
 @pytest.mark.django_db
 def test_remove_device_context_keeps_other_devices_and_deletes_empty_rows():
     device_a, device_b = _device("_t_af_rm_a"), _device("_t_af_rm_b")
-    key = ("10.0.0.1", 32, "", "10.0.0.2", 32, "", "tcp", "80", "")
-    both = {"a": {"device_id": device_a.pk, "policy_pk": 1}, "b": {"device_id": device_b.pk, "policy_pk": 2}}
-    # contexts 键必须带设备前缀：手造一份规范键
-    contexts = {f"{device_a.pk}:1": both["a"], f"{device_b.pk}:2": both["b"]}
     shared = AccessFlow.objects.create(
-        src_ip=key[0],
-        src_prefix=key[1],
-        dst_ip=key[3],
-        dst_prefix=key[4],
-        protocol=key[6],
-        port=key[7],
-        port2=key[8],
+        src_ip="10.0.0.1",
+        src_prefix=32,
+        dst_ip="10.0.0.2",
+        dst_prefix=32,
+        protocol="tcp",
+        port="80",
         action="allow",
-        contexts=contexts,
-        device_ids=[device_a.pk, device_b.pk],
-        policy_ids=[1, 2],
     )
+    policy_a = AccessFlowPolicy.objects.create(device_id=device_a.pk, policy_pk=1, context={"device_id": device_a.pk, "policy_pk": 1})
+    policy_b = AccessFlowPolicy.objects.create(device_id=device_b.pk, policy_pk=2, context={"device_id": device_b.pk, "policy_pk": 2})
+    AccessFlowHit.objects.create(flow=shared, policy=policy_a)
+    AccessFlowHit.objects.create(flow=shared, policy=policy_b)
     only_a = AccessFlow.objects.create(
         src_ip="192.0.2.1",
         src_prefix=32,
@@ -360,23 +349,20 @@ def test_remove_device_context_keeps_other_devices_and_deletes_empty_rows():
         protocol="tcp",
         port="22",
         action="allow",
-        contexts={f"{device_a.pk}:9": {"device_id": device_a.pk, "policy_pk": 9}},
-        device_ids=[device_a.pk],
-        policy_ids=[9],
     )
+    policy_a2 = AccessFlowPolicy.objects.create(device_id=device_a.pk, policy_pk=9, context={"device_id": device_a.pk, "policy_pk": 9})
+    AccessFlowHit.objects.create(flow=only_a, policy=policy_a2)
 
     remove_device_context(device_a.pk)
 
-    shared.refresh_from_db()
-    assert set(shared.contexts) == {f"{device_b.pk}:2"}, "B 设备的上下文要保留"
-    assert shared.device_ids == [device_b.pk]
-    assert shared.policy_ids == [2]
+    assert list(shared.hits.values_list("policy__device_id", "policy__policy_pk")) == [(device_b.pk, 2)], "B 设备的上下文要保留"
+    assert not AccessFlowPolicy.objects.filter(device_id=device_a.pk).exists()
     assert not AccessFlow.objects.filter(pk=only_a.pk).exists(), "只剩 A 的行要整行删除"
 
 
 @pytest.mark.django_db
 def test_remove_device_context_does_not_touch_other_device_ids():
-    """前缀带冒号：设备 1 的摘除不能误伤设备 11"""
+    """设备 1 的摘除不能误伤设备 11"""
     device_1, device_11 = _device("_t_af_rm_1"), _device("_t_af_rm_11")
     row = AccessFlow.objects.create(
         src_ip="10.0.0.1",
@@ -386,20 +372,15 @@ def test_remove_device_context_does_not_touch_other_device_ids():
         protocol="tcp",
         port="80",
         action="allow",
-        contexts={
-            f"{device_1.pk}:1": {"device_id": device_1.pk, "policy_pk": 1},
-            f"{device_11.pk}:2": {"device_id": device_11.pk, "policy_pk": 2},
-        },
-        device_ids=[device_1.pk, device_11.pk],
-        policy_ids=[1, 2],
     )
-    # 让两个设备 id 满足前缀关系的形态：1 与 1x——这里 pk 未必恰好如此，键前缀语义
-    # 由 f"{id}:" 保证，用任意 pk 也应正确剥离
+    policy_1 = AccessFlowPolicy.objects.create(device_id=device_1.pk, policy_pk=1, context={"device_id": device_1.pk, "policy_pk": 1})
+    policy_11 = AccessFlowPolicy.objects.create(device_id=device_11.pk, policy_pk=2, context={"device_id": device_11.pk, "policy_pk": 2})
+    AccessFlowHit.objects.create(flow=row, policy=policy_1)
+    AccessFlowHit.objects.create(flow=row, policy=policy_11)
+
     remove_device_context(device_1.pk)
 
-    row.refresh_from_db()
-    assert set(row.contexts) == {f"{device_11.pk}:2"}
-    assert device_11.pk in row.device_ids
+    assert list(row.hits.values_list("policy__device_id", flat=True)) == [device_11.pk]
 
 
 @pytest.mark.django_db
@@ -417,7 +398,7 @@ def test_rebuild_device_drops_stale_flows_after_policy_change():
     policy.source_addresses.set([_host(device, "172.16.0.1")])
     rebuild_device(device)
 
-    rows = list(AccessFlow.objects.filter(device_ids__contains=[device.pk]))
+    rows = list(_device_rows(device))
     assert len(rows) == 1
     assert rows[0].src_ip == "172.16.0.1"
 
@@ -456,7 +437,7 @@ def test_command_sync_rebuilds_in_process():
     output = _run_command("--device", device.hostname, "--sync")
 
     assert "sync" in output
-    assert AccessFlow.objects.filter(device_ids__contains=[device.pk]).count() == 1
+    assert _device_rows(device).count() == 1
 
 
 @pytest.mark.django_db
@@ -527,7 +508,7 @@ def test_multi_protocol_service_expands_into_two_flow_rows():
 
     # 3) AccessFlow 展开 tcp/udp 两个组合（下游漏流修复的最终证据）
     rebuild_device(device)
-    flows = {(row.protocol, row.port) for row in AccessFlow.objects.filter(device_ids__contains=[device.pk])}
+    flows = {(row.protocol, row.port) for row in _device_rows(device)}
     assert flows == {("tcp", "22"), ("udp", "53")}
 
 
@@ -576,16 +557,16 @@ def test_same_five_tuple_allow_and_deny_land_as_two_rows():
 
     rebuild_device(device)
 
-    rows = list(AccessFlow.objects.filter(device_ids__contains=[device.pk]))
+    rows = list(_device_rows(device))
     assert len(rows) == 2, f"allow/deny 必须分行，实际 {len(rows)} 行"
     assert {row.action for row in rows} == {"allow", "deny"}
     # 各行只挂自己动作的 context
     by_action = {row.action: row for row in rows}
-    assert set(by_action["allow"].contexts) == {f"{device.pk}:{allow_policy.pk}"}
-    assert set(by_action["deny"].contexts) == {f"{device.pk}:{deny_policy.pk}"}
-    # 行级 action 恒等于 contexts 内 context 的 action
+    assert set(by_action["allow"].hits.values_list("policy__policy_pk", flat=True)) == {allow_policy.pk}
+    assert set(by_action["deny"].hits.values_list("policy__policy_pk", flat=True)) == {deny_policy.pk}
+    # 行级 action 恒等于 context 的 action
     for row in rows:
-        assert all(ctx["action"] == row.action for ctx in row.contexts.values())
+        assert all(hit.policy.context["action"] == row.action for hit in row.hits.select_related("policy"))
 
 
 @pytest.mark.django_db

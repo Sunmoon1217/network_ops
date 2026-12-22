@@ -13,7 +13,7 @@ from io import StringIO
 
 import pytest
 
-from analysis.models import AccessFlow
+from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy
 from assets.models import Device, DeviceGroup, DeviceGroupMember, ServerOwner
 from configs.models import ConfigBase, DeviceConfig, Route, Vrf
 from core.models import Stage, Task
@@ -152,18 +152,22 @@ def test_stack_backup_resolves_to_master():
 
 
 def _access_flow(device: Device, *, src_ip: str = "10.0.0.1") -> AccessFlow:
-    """造一条挂着该设备上下文的访问流（AccessFlow 没有 device 字段，上下文里带着）"""
-    return AccessFlow.objects.create(
+    """造一条挂着该设备策略上下文的访问流（AccessFlow 没有 device 字段，归属在关系表）"""
+    flow = AccessFlow.objects.create(
         src_ip=src_ip,
         src_prefix=32,
         dst_ip="10.0.0.2",
         dst_prefix=32,
         protocol="tcp",
         port="80",
-        contexts={f"{device.pk}:1": {"device_id": device.pk, "policy_pk": 1, "hostname": device.hostname}},
-        device_ids=[device.pk],
-        policy_ids=[1],
     )
+    policy = AccessFlowPolicy.objects.create(
+        device_id=device.pk,
+        policy_pk=1,
+        context={"device_id": device.pk, "policy_pk": 1, "hostname": device.hostname},
+    )
+    AccessFlowHit.objects.create(flow=flow, policy=policy)
+    return flow
 
 
 @pytest.mark.django_db

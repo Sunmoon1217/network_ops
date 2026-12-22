@@ -63,15 +63,18 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 
 一条策略的三个维度是笛卡尔积（7×7×7 ≈ 343 行/策略），但**同一条访问流可能出现在多台
 设备、多条策略上**——所以唯一键是归一化后的**十一元组**（源 ip/prefix/range_end + 目的
-三段 + protocol/port/port2 + **service_name** + **action**），`(device_id, policy_pk)` 作为上下文
-聚进同一行的 `contexts`。同五元组被 allow 与 deny 命中时是**两行**（键里含 action，天然分开）。
+三段 + protocol/port/port2 + **service_name** + **action**）。命中关系拆成两张表：
 
-`contexts` 的键语义（别改坏）：
+- `AccessFlowPolicy`：策略上下文快照，`(device_id, policy_pk)` 唯一，一条策略只存一份
+  （hostname / policy_id / name / action / order / enabled）；
+- `AccessFlowHit`：M2M 关系，`(flow, policy)` 唯一，只有两个外键。
 
-- 键带的是**策略主键**而不是内容——同一台设备上内容重复的两条策略各占一个键、互不覆盖，
+上下文语义（别改坏）：
+
+- 策略主键而不是内容去重——同一台设备上内容重复的两条策略各有一行快照、互不覆盖，
   这正是「设备内重复策略 / 多开」审计的数据来源；
-- 重跑/重放时同键覆盖（策略改内容会更新），不同键各自保留，幂等；
-- 摘除按设备前缀（`f"{device_id}:"`）整体剥离，带冒号是为了不让 `"1:"` 误伤 `"11:x"`。
+- 重跑/重放时快照内容变化才更新、关系缺失才补，幂等且重放零写入；
+- 清理按设备索引删除：`policy__device_id = ?` 找关系，再删该设备不再需要的策略快照。
 
 写库方式是**先查后合并 + bulk_create/bulk_update**（不是 `update_or_create`——逐行往返
 在万级策略下不可用）。这条路径**只给单写者用**（见下一节），所以不需要 ON CONFLICT / 行锁。
@@ -95,14 +98,13 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 
 ### 同步语义（`sync_device`）
 
-`sync_device` = 先合并写入、再摘残留上下文，整段一个事务：
+`sync_device` = 先合并写入、再删掉该设备不再命中的关系与空快照，整段一个事务：
 
 - 重放同一批数据时两步都是空操作（**真幂等**，行 pk 不抖动、`created` 不虚高）；
-- 策略改了则是新键并入、旧键残留被摘掉；
+- 策略改了则是新流/新关系并入，旧关系、无用策略快照与空流行被清掉；
 - 中途失败不会留下「合了一半」的残局；
-- 判据必须是**行键（十元组）**而不是 context 键：同一条策略的 context 会出现在它笛卡尔积
-  的每一行上，策略换了地址后旧行与本批是同一个 `(设备, 策略)` 键、行却不同，按 context
-  键保留就漏摘了。
+- 关系按 `(flow, policy)` 差量维护：policy 指 `AccessFlowPolicy` 行，设备归属由
+  `policy.device_id` 决定（旧 JSON 版本靠 `device_ids` 数组成员与 keep 集合做 diff，已删除）。
 
 ## 三、访问流链路
 
@@ -119,7 +121,7 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
 ### 为什么单写者
 
 并行**展开**没问题，冲突都在**写库**：同一条访问流可能被多台设备的策略命中，多个进程
-同时「先查后合并」会互相覆盖 `contexts`。只有一个进程写，就能沿用先查后合并 + bulk，
+同时「先查后合并」会互相覆盖关系/策略快照。只有一个进程写，就能沿用先查后合并 + bulk，
 而不需要 ON CONFLICT / 行锁；代价是入库吞吐上限取决于这一个进程（单条毫秒级，够用）。
 
 **消费者只能跑一个实例**：消费者组会把消息摊给多个成员，多起一个就变成多写者，

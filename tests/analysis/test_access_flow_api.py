@@ -88,8 +88,8 @@ def test_policy_filter(client):
     _seed(device, 11)
     _seed(device, 22, src_ip="192.0.2.5", port="443")
 
-    row = AccessFlow.objects.get(device_ids__contains=[device.pk], contexts__has_key=f"{device.pk}:11")
-    resp = client.get(URL, {"policy": row.policy_ids[0]})
+    AccessFlow.objects.get(hits__policy__device_id=device.pk, hits__policy__policy_pk=11)
+    resp = client.get(URL, {"policy": 11})
 
     body = resp.json()
     assert body["count"] == 1
