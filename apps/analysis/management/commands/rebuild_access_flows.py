@@ -7,8 +7,8 @@
     manage.py rebuild_access_flows --device fw-bj-01 --sync   # 不经 celery/stream，进程内重建
 
 默认走 celery + Redis Stream（生产者展开 → 单写者入库），与在线链路一致；
-``--sync`` 直接调 ``policy_expand.rebuild_device``，用于 broker 不可达、或只想快速
-修一台设备的场景。投递模式受运行级配置 ``ACCESS_FLOW_DISPATCH`` 开关控制（测试里默认关）。
+``--sync`` 直接调 ``policy_expand.rebuild_device``（同样流式展开 + 分片写库，不占整机内存），
+用于 broker 不可达、或只想快速修一台设备的场景；需先停 consumer（单写者）。投递模式受运行级配置 ``ACCESS_FLOW_DISPATCH`` 开关控制（测试里默认关）。
 """
 
 from django.core.management.base import BaseCommand, CommandError

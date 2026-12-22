@@ -107,7 +107,8 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
   `policy.device_id` 决定（旧 JSON 版本靠 `device_ids` 数组成员与 keep 集合做 diff，已删除）。
 
 `reset_device` 用于**多片批次的首片**：同一事务里删掉该设备旧关系/策略快照（空流行一并清）
-再写入本片；后续片只调 `upsert_flows` 增量合并。多片共用 `batch_id` 与 `seq/last`，
+再写入本片；后续片只调 `upsert_flows` 增量合并。`--sync` / `rebuild_device` 复用同一条分片路径
+（单片仍走 `sync_device` 差量，超阈值后首片 reset + 后续 upsert），管理命令不再整机物化。多片共用 `batch_id` 与 `seq/last`，
 消费侧首片写成功后才盖 `access_flow:cleared:<device>:<batch>`，后片缺标记抛 `ChunkWaitingError`
 （不 ack 等重投）；`access_flow:batch:<device>` 记最新批次版本，过期批次分片直接跳过。
 

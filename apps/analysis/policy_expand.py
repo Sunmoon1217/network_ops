@@ -562,11 +562,35 @@ def sync_device(device_id: int, flows: list[dict]) -> tuple[int, int]:
 
 
 def rebuild_device(device) -> tuple[int, int]:
-    """一台设备的完整重建（同步、进程内）：展开当前策略并同步进库。
+    """一台设备的完整重建（同步、进程内，--sync 入口）：流式展开 + 分片写库。
 
-    设备没有策略时等价于清理（把这台设备的残留上下文删干净）。
+    单片走整机差量 ``sync_device``（重放零写入）；达到分片阈值后首片 ``reset_device``
+    清旧状态、后续片 ``upsert_flows`` 增量合并。设备没有策略时等价于清理。
     """
-    flows = collect_device_flows(device)
-    created, updated = sync_device(device.pk, flows)
-    logger.info("设备 %s AccessFlow 重建完成: 组合 %s，+%s ~%s", device.hostname, len(flows), created, updated)
-    return (created, updated)
+    from analysis.access_stream import decode_batch, encode_chunks
+
+    chunks = iter(encode_chunks(device, iter_device_flows(device)))
+    first = next(chunks, None)
+    if first is None:
+        return sync_device(device.pk, [])
+    first_fields, rows = first
+    first_flows = decode_batch(first_fields).flows
+    second = next(chunks, None)
+    if second is None:
+        created, updated = sync_device(device.pk, first_flows)
+        logger.info("设备 %s AccessFlow 重建完成: 组合 %s，+%s ~%s", device.hostname, rows, created, updated)
+        return (created, updated)
+
+    created, updated = reset_device(device.pk, first_flows)
+    total_created, total_updated, total_chunks = created, updated, 1
+    pending = second
+    while pending is not None:
+        fields, count = pending
+        c, u = upsert_flows(decode_batch(fields).flows)
+        total_created += c
+        total_updated += u
+        rows += count
+        total_chunks += 1
+        pending = next(chunks, None)
+    logger.info("设备 %s AccessFlow 重建完成: 组合 %s 分片 %d，+%s ~%s", device.hostname, rows, total_chunks, total_created, total_updated)
+    return (total_created, total_updated)

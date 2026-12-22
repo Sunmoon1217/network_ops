@@ -418,6 +418,27 @@ def test_rebuild_device_cleans_up_when_all_policies_removed():
     assert (created, updated) == (0, 0)
 
 
+@pytest.mark.django_db
+def test_rebuild_device_streams_chunks_and_clears_stale(monkeypatch):
+    """--sync 复用分片路径：单片阈值触发多片 reset + 增量写，旧键仍被清掉"""
+    monkeypatch.setattr("analysis.access_stream._chunk_rows", lambda: 1)
+    monkeypatch.setattr("analysis.access_stream._chunk_bytes", lambda: 1024 * 1024)
+    device = _device("_t_af_sync_chunks")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    svc = _service(device, "http", protocol="tcp", port="80")
+    policy = _policy(device, "1", src=(src,), dst=(dst,), svc=(svc,))
+    rebuild_device(device)
+    assert len(list(_device_rows(device))) == 1
+
+    other = _host(device, "10.0.0.9")
+    policy.source_addresses.set([other])
+    rebuild_device(device)
+
+    rows = list(_device_rows(device))
+    assert len(rows) == 1
+    assert rows[0].src_ip == "10.0.0.9"
+
+
 # rebuild_access_flows 管理命令
 
 
