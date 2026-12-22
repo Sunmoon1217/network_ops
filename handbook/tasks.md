@@ -178,7 +178,7 @@ AddField(target_type) → AddField(target_id) → AddField(target_label)
 | `test_core_models_have_no_cross_domain_foreign_key` | 字符串外键（AST 扫不到的那种）也拦住 |
 | `test_operational_exceptions_are_still_needed` | 例外白名单不许腐化（例外修好要删） |
 
-**例外白名单精确到「文件 + 模块」**，现有一条：`core/management/commands/queue_*.py`
+**例外白名单精确到「文件 + 模块」**，现有一条：`core/management/commands/queue.py`
 读 `analysis.monitor.queue`——平台级队列巡检，AGENTS.md 约定运维命令统一放 core，
 复制一份会让同一口径裂成两处。
 

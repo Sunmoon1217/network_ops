@@ -444,7 +444,7 @@ def test_rebuild_device_streams_chunks_and_clears_stale(monkeypatch):
 
 def _run_command(*args) -> str:
     out = StringIO()
-    call_command("rebuild_access_flows", *args, stdout=out)
+    call_command("rebuild", "access-flows", *args, stdout=out)
     return out.getvalue()
 
 

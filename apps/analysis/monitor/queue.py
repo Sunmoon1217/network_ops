@@ -2,7 +2,7 @@
 
 访问流链路任何一段卡死都表现为**静默积压**（2026-10 实盘事故：47 条积压 + consumer
 反复 OOM 重启，外部没有任何信号），本模块把三段的关键指标一次采出来，供
-``manage.py queue_status``、``manage.py queue_backlog``、``/api/analysis/queue-status/``
+``manage.py queue`` / ``manage.py queue backlog``、``/api/analysis/queue-status/``
 与 admin「运行监控」页四个出口共用；生产者背压用的是独立的 ``access_stream.backlog()``。
 
 采集全是 O(1) 的 Redis 命令，不碰 worker、不碰数据库。**指标口径与阈值见
@@ -25,7 +25,7 @@ from analysis.access_stream import GROUP, HEARTBEAT_KEY, STREAM, as_str, get_red
 
 logger = getLogger(__name__)
 
-#: 告警阈值默认值（命令行 ``queue_status`` 与 API 都以它为基准；只报警，不干预生产者）
+#: 告警阈值默认值（命令行 ``queue`` 与 API 都以它为基准；只报警，不干预生产者）
 DEFAULT_THRESHOLDS: dict[str, int] = {
     "max_queue": 1000,  # 单个 celery 队列长度（排队未执行）
     "max_unacked": 100,  # 执行中未确认任务数

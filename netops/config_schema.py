@@ -3,7 +3,7 @@
 纯数据模块（不 import Django），供两侧共用：
 - 启动前 ``netops.settings.env`` 按 scope=startup 的项解析 env / secret 文件；
 - 启动后 ``apps.core.config`` 按 scope=runtime 的项从 ``core.ConfigSetting`` 现读；
-- ``sync_config`` 负责把全部配置的默认值与环境变量覆盖写入数据库。
+- ``manage.py seed config`` 负责把全部配置的默认值与环境变量覆盖写入数据库。
 
 key 同时是原环境变量名；所有配置项都登记在这里，settings / 消费方 / 播种命令不各自维护白名单。
 """

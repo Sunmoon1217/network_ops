@@ -498,7 +498,7 @@ class PeriodicTaskCatalogAdmin(admin.ModelAdmin):
     """周期任务目录：按分组聚合展示，开关动作写 ``PeriodicTask.enabled``（下一轮 beat 生效）。
 
     台账行由播种命令 upsert，这里不提供增删改；链内任务（kind=chain）没有调度条目，
-    开关动作会跳过。条目缺失 = 播种没跑（beat 启动钩子 / 手动 ``manage.py seed_periodic_tasks``）。
+    开关动作会跳过。条目缺失 = 播种没跑（beat 启动钩子 / 手动 ``manage.py seed periodic``）。
     """
 
     list_display = ("id", "display_name", "group", "kind", "task", "schedule_summary", "toggle", "description")

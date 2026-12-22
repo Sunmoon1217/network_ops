@@ -1,8 +1,8 @@
 """巡检目标批量导入：读 JSON / YAML / CSV → 严格校验 → 写 ``ingest.InspectionTarget``。
 
-用法见 ``manage.py import_inspection_targets``。巡检目标一行 = 一个主题下的一台主机 +
+用法见 ``manage.py import_seed inspection``。巡检目标一行 = 一个主题下的一台主机 +
 一组监控项参数，现场量几十上百条，只靠 admin 逐条点不现实，所以给一个文件入口
-（与链路采集目标 ``migrate_links_to_db`` 同一套文件读取基建）。
+（与链路采集目标 ``import_seed links`` 同一套文件读取基建）。
 
 两条与链路侧不同的口径：
 

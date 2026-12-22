@@ -4,7 +4,7 @@
 链路域的规则（link_type 合法、subject 唯一、非空）与展示投影。面板与 scope 分组由前端每张图
 自行声明，后端不存；投影 **不含 host / ifname**，所以免认证的大屏接口不会暴露现场拓扑。
 
-种子文件（默认 ``conf/links.json``）**不入库、可以不存在**：``manage.py migrate_links_to_db``
+种子文件（默认 ``conf/links.json``）**不入库、可以不存在**：``manage.py import_seed links``
 导入数据库后 admin 维护，默认种子缺失时命令跳过并提示（显式 ``--file`` 缺失才报错）；模型侧的分层约束（采集器不能反向读 analysis 的表）见 handbook/analysis.md。
 """
 

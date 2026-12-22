@@ -2,7 +2,7 @@
 
 2026-12 起读侧不再现算：``rebuild_internet_soft`` 全量解析所有域名资产落
 ``analysis.InternetSoftRow``（beat 周期条目 ``internet-soft-rebuild`` 投
-``analysis.refresh_internet_soft``，手动入口 ``manage.py rebuild_internet_soft``），
+``analysis.refresh_internet_soft``，手动入口 ``manage.py rebuild internet-soft``），
 ``/api/analysis/internet-analysis-soft/`` 只查快照表。过滤参数在域名资产层
 （``_filter_domains``）完成，行按资产归并键（fqdn#rtype#scope）关联，口径与
 域名资产列表一致。

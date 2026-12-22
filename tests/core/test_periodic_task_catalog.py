@@ -1,4 +1,4 @@
-"""任务目录播种与开关：seed_periodic_tasks 幂等、调度以 DB 为准（不被重复播种还原）。
+"""任务目录播种与开关：seed periodic 幂等、调度以 DB 为准（不被重复播种还原）。
 
 核心契约：已存在条目的间隔与开关不因重复播种被 settings 覆盖——这正是把种子从
 ``CELERY_BEAT_SCHEDULE`` 迁到一次性播种的原因；admin 开关动作落 ``PeriodicTask.enabled``。
@@ -14,7 +14,7 @@ pytestmark = pytest.mark.django_db
 
 
 def _seed(**kwargs):
-    call_command("seed_periodic_tasks", **kwargs)
+    call_command("seed", "periodic", **kwargs)
 
 
 def test_seed_creates_periodic_tasks_and_catalog():

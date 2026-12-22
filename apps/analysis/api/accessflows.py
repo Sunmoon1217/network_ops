@@ -1,6 +1,6 @@
 """``/api/analysis/access-flows/``：访问流（策略展开结果）的只读查询。
 
-唯一写入口是 access_flow_consumer；改数据要重建源头的策略再 ``rebuild_access_flows``。
+唯一写入口是 access_flow_consumer；改数据要重建源头的策略再 ``manage.py rebuild access-flows``。
 过滤参数 ``?device=`` / ``?policy=`` / ``?action=`` / ``?search=`` 都命中索引。
 """
 

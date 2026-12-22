@@ -12,7 +12,7 @@ else
 fi
 
 # 2) 同步系统配置：默认值播种 + 环境变量首次覆盖插入（migrate 之后、业务读取之前）。
-python manage.py sync_config
+python manage.py seed config
 
 # 3) 初始管理员：库里没有超管时才创建（随机密码打印在启动日志）。
 #    注意：当前显式传了 --password；要恢复随机密码，去掉该参数即可。

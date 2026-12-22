@@ -28,7 +28,7 @@
 
 ② 链路缓存链（链路带宽，不落库）
    ingest 链路采集目标表（种子 conf/links.json 不入库、可缺失，admin 可改）
-   → ingest.refresh_link_cache               # beat 180s / 管理命令 / beat 启动钩子
+   → ingest.refresh_link_cache               # beat 180s / manage.py dashboard links / beat 启动钩子
    → Zabbix history.get（窗口 3h 运行级配置，180s 分桶取 max）
    → SET dashboard:link:series（TTL 运行级配置 600s > 刷新周期）
 
@@ -134,7 +134,7 @@ payload 里多余的键一律忽略：滚动升级期队列中的在途消息仍
   的分类卡片**；**`link_group`（scope）作用于使用率折线图**——折线图的面板与 scope 列表
   **由前端声明**（`Bandwidth.vue` 的 `CHARTS` 常量），总览卡片按 `LINK_TYPES` 常量聚合，
   后端不存这两套展示定义——新增 scope 或类型只需前端加一行。
-- `conf/links.json` 是**种子数据**（只含 targets，**不入库、可以不存在**）：`python manage.py migrate_links_to_db [--file x.csv]`
+- `conf/links.json` 是**种子数据**（只含 targets，**不入库、可以不存在**）：`python manage.py import_seed links [--file x.csv]`
   按自然键全量同步（upsert + 删多余行，幂等）；种子文件支持 **JSON / YAML / CSV**（格式按扩展名识别，
   `--format` 可显式指定，CSV 表头即字段名、空单元格走默认值）；`DASHBOARD_LINKS_FILE` 只指这个种子文件，
   默认种子缺失时命令跳过并提示（显式 `--file` 缺失才报错）；测试用随仓库的 `tests/ingest/fixtures/links_seed.json`
@@ -152,7 +152,7 @@ payload 里多余的键一律忽略：滚动升级期队列中的在途消息仍
   `limit=600`）；窗口 `DASHBOARD_LINK_WINDOW_HOURS`（运行级配置，默认 3 小时，协程里
   `sync_to_async` 读）；**180 秒分桶**（`BUCKET_SECONDS`），桶内 `[scope][subject]` 取
   多监控项的 **max**（一个 target 命中进出方向多个 item）；窗口外样本丢弃。
-- `refresh_link_cache` 是唯一同步入口（Celery 任务 / 管理命令 / beat 启动钩子共用）：
+- `refresh_link_cache` 是唯一同步入口（Celery 任务 / 管理命令 `dashboard links` / beat 启动钩子共用）：
   `SET dashboard:link:series`，`ex=DASHBOARD_LINK_CACHE_TTL`（运行级配置，默认 600s，
   **应大于刷新周期**——Zabbix 抖动时旧值还能继续服务）。
 - payload 形状：`{**meta, "window_hours", "refreshed_at", "health"（健康度汇总，见下）,
@@ -218,7 +218,7 @@ SNMP / 口令、备注。单独存在的原因：`/api/assets/` 系列走全局�
 
 ## 四、beat 调度与启动钩子
 
-周期条目清单在 `core/taskcatalog.py`（分组「大屏供数」），由 `seed_periodic_tasks` 播种进
+周期条目清单在 `core/taskcatalog.py`（分组「大屏供数」），由 `seed periodic` 播种进
 django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为准（admin 可开关、改周期；
 `--update-schedule` 把周期刷回 settings 当前值、开关不动）：
 
@@ -232,8 +232,8 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 三个任务全部路由 `fast` 队列（worker-fast 专门消费；改路由要等旧队列排空再滚动）。
 
 **首轮陷阱**：interval 条目加入时 `last_run_at` 记为当前时刻，第一次发送要等满一个周期。
-所以 `docker/entrypoint/beat.sh` 启动钩子按序补位：`seed_periodic_tasks` →
-`refresh_link_cache`（先刷链路缓存）→ `collect_dashboard`（补投一次采集）→ 打印 DB 调度
+所以 `docker/entrypoint/beat.sh` 启动钩子按序补位：`seed periodic` →
+`dashboard links`（先刷链路缓存）→ `dashboard collect`（补投一次采集）→ 打印 DB 调度
 自检 → `exec celery … beat`。各自失败只告警不阻塞启动，下个周期重试。
 仓库外若还留着调度器（cron 调 `collect_dashboard.delay`）**必须先停**，否则同一份数据采两遍。
 

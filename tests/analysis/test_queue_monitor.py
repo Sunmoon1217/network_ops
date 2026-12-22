@@ -245,7 +245,7 @@ def test_backlog_fallbacks_and_degrades_gracefully(monkeypatch):
 @pytest.mark.django_db
 def test_command_exits_zero_when_healthy(monkeypatch, capsys):
     monkeypatch.setattr("analysis.monitor.queue.get_redis", lambda: _healthy_client())
-    call_command("queue_status")
+    call_command("queue")
     out = capsys.readouterr().out
     assert "celery 队列" in out and "访问流 Stream" in out
 
@@ -255,7 +255,7 @@ def test_command_json_output_and_exit_one_on_alert(monkeypatch, capsys):
     client = _healthy_client(queues={"celery": 1500}, groups=[_group_info(lag=500, pending=80)])
     monkeypatch.setattr("analysis.monitor.queue.get_redis", lambda: client)
     with pytest.raises(SystemExit) as exc:
-        call_command("queue_status", "--json")
+        call_command("queue", "--json")
     assert exc.value.code == 1
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[0])
     codes = {a["code"] for a in payload["alerts"]}

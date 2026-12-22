@@ -1,6 +1,6 @@
 """周期任务目录清单：beat 调度条目与链内任务的运维台账唯一定义处。
 
-播种命令 ``seed_periodic_tasks`` 按这份清单 get_or_create django_celery_beat 的
+播种命令 ``seed periodic`` 按这份清单 get_or_create django_celery_beat 的
 ``PeriodicTask``（只在缺失时给周期，之后以 DB 为准，不覆盖页面改过的间隔与开关），
 并 upsert 目录行；admin 的「周期任务目录」按 group 聚合展示。settings 不再存
 ``CELERY_BEAT_SCHEDULE`` 种子——调度完全由数据库管理。设计见 handbook/deploy.md。

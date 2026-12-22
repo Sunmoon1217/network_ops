@@ -145,7 +145,7 @@ access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
 投递次数达标就 `XACK + XDEL` 并打 `critical` 点名设备。原因是超大载荷 OOM 是 SIGKILL，
 进程进不了 `except`，只有处理前检查能断掉「重投 → 打挂 → 重启 → 再重投」死循环
 （2026-10 事故与 2026-11 复发都是这个形态）。判死丢的只是派生缓存快照，需要时
-`manage.py rebuild_access_flows --device <H>` 重建；阈值刻意**大于**监控告警线
+`manage.py rebuild access-flows --device <H>` 重建；阈值刻意**大于**监控告警线
 `max_deliveries=10`，先报警留人工处置窗口。生产侧 `publish` 对单片 ≥5MB 载荷打 warning，
 直接点名设备并提示检查分片配置。
 
@@ -272,7 +272,7 @@ GSLB 设备
 单事务落 `analysis.InternetSoftRow`——`payload` 存整行、`seq` 保持展示序、
 `fqdn` 与 `asset_key`（资产归并键）冗余列做过滤索引、`generated_at` 记重建时刻。触发：beat 周期条目
 `internet-soft-rebuild`（投 `analysis.refresh_internet_soft`，默认每天，
-`INTERNET_SOFT_REBUILD_SECONDS` 可调）或手动 `manage.py rebuild_internet_soft`；
+`INTERNET_SOFT_REBUILD_SECONDS` 可调）或手动 `manage.py rebuild internet-soft`；
 重建期间读接口仍查旧快照，事务提交后一次性切换，重复执行幂等。
 
 **读侧**：`GET /api/analysis/internet-analysis-soft/` 对快照表分页——过滤参数经
@@ -337,10 +337,10 @@ GSLB 设备
 2026-10 的实盘事故就是 Stream 里 47 条消息无人消化、consumer 反复 OOM 重启，外部没有任何信号。
 本模块把三段的关键指标一次采出来，供四个出口共用：
 
-- `manage.py queue_status`：人看表格 / `--json` 机器可读，超阈值退出码 1（可接 cron 告警）；
+- `manage.py queue`：人看表格 / `--json` 机器可读，超阈值退出码 1（可接 cron 告警）；
 - `/api/analysis/queue-status/`：前端 Home 页的积压监控卡片、「任务监控 → 运行监控」页签的
   队列积压组，每 30s 轮询；
-- `manage.py queue_backlog`：积压**明细**（`collect_backlog`），回答「积压了哪些」；
+- `manage.py queue backlog`：积压**明细**（`collect_backlog`），回答「积压了哪些」；
 - `/api/analysis/queue-backlog/`：积压明细的 HTTP 出口（同上 `collect_backlog`），供运行监控
   页签的队列积压表格取数；
 - admin「运行监控」页（`/admin/analysis/runtimemonitor/`）：queue / redis / celery 三个采集

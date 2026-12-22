@@ -5,7 +5,7 @@
  * - 云 SLB 配置行（/api/configs/aliyun-*）—— 实例 / 监听 / 协议参数 / 修饰对象 / 服务器组 / 后端
  * - 云资源缓存（/api/assets/aliyun-*）—— VPC / VSwitch / 路由表
  *
- * 全部只读：写入由后端 manage.py sync_aliyun_slb / sync_aliyun_vpc 负责。
+ * 全部只读：写入由后端 manage.py sync_aliyun slb / vpc 负责。
  */
 
 /** 云 SLB 实例（云侧的「设备」）；account 是采集来源账号（云/账号） */

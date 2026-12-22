@@ -2,7 +2,7 @@
  * 云资产（/asset/cloud-network）：阿里云 VPC / VSwitch / 路由表的只读缓存。
  *
  * 三张表按页签组织：路由表是本期新增的主体，VPC / VSwitch 作为归属上下文同页可查。
- * 数据全部只读：写入由后端 manage.py sync_aliyun_vpc 负责。
+ * 数据全部只读：写入由后端 manage.py sync_aliyun vpc 负责。
  */
 <script setup lang="ts">
 import PageLayout from '@/components/PageLayout.vue'

@@ -683,7 +683,7 @@ Interface/Vlan/Vrf/Route（configs），`edges.py` 36 条边也横跨两边。�
 | 文档 | `handbook/ingest.md` 的命令表与「为什么存在」、`deploy.md` 的容器调用、`AGENTS.md` 三条、`layering.md` 的例外表 |
 
 **结果**：`ingest` 不再 import `analysis`——矩阵里 ingest 行的 ✗ 成立；`layering.md`
-「例外与豁免」表里 purge_configs 那行从「待迁出」变成「已迁出」，只剩 `core/queue_*` 两条。
+「例外与豁免」表里 purge_configs 那行从「待迁出」变成「已迁出」，只剩 `core/queue` 一条。
 **调用方式变了**：`manage.py purge_configs` → `python scripts/purge_configs.py`（容器里
 `docker compose -f docker/compose.yml exec app python scripts/purge_configs.py …`）。
 

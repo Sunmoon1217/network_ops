@@ -110,7 +110,7 @@ def test_seed_fixture_lists_ten_targets_with_labels():
 
 @pytest.mark.django_db
 def test_db_config_matches_seed_file():
-    call_command("migrate_links_to_db", "--file", str(SEED))
+    call_command("import_seed", "links", "--file", str(SEED))
     db_config = load_links_config()
     file_config = load_links_config(SEED)
 
@@ -132,7 +132,7 @@ def test_db_empty_returns_empty_config():
 
 @pytest.mark.django_db
 def test_db_disabled_target_is_filtered():
-    call_command("migrate_links_to_db", "--file", str(SEED))
+    call_command("import_seed", "links", "--file", str(SEED))
     LinkTargetRecord.objects.filter(link_name="zjbgp").update(enabled=False)
     config = load_links_config()
     assert "zjbgp" not in [target.subject for target in config.enabled_targets()]
@@ -142,9 +142,9 @@ def test_db_disabled_target_is_filtered():
 
 @pytest.mark.django_db
 def test_migrate_command_is_idempotent():
-    call_command("migrate_links_to_db", "--file", str(SEED))
+    call_command("import_seed", "links", "--file", str(SEED))
     before = set(LinkTargetRecord.objects.values_list("link_group", "link_name", "host", "ifname"))
-    call_command("migrate_links_to_db", "--file", str(SEED))
+    call_command("import_seed", "links", "--file", str(SEED))
     after = set(LinkTargetRecord.objects.values_list("link_group", "link_name", "host", "ifname"))
     assert before == after
     assert LinkTargetRecord.objects.count() == 10
@@ -155,7 +155,7 @@ def test_default_seed_missing_is_skipped(tmp_path, monkeypatch):
     """默认种子文件不存在（不入库后的常态）：不报错，提示跳过，数据库保持不动。"""
     monkeypatch.setattr(settings, "DASHBOARD_LINKS_FILE", str(tmp_path / "missing.json"))
     out = StringIO()
-    call_command("migrate_links_to_db", stdout=out)
+    call_command("import_seed", "links", stdout=out)
 
     assert "种子文件不存在" in out.getvalue()
     assert "跳过" in out.getvalue()
@@ -166,7 +166,7 @@ def test_default_seed_missing_is_skipped(tmp_path, monkeypatch):
 def test_explicit_missing_file_raises(tmp_path):
     """显式 --file 指向不存在的文件：报 CommandError。"""
     with pytest.raises(CommandError, match="不存在"):
-        call_command("migrate_links_to_db", "--file", tmp_path / "missing.json")
+        call_command("import_seed", "links", "--file", tmp_path / "missing.json")
 
 
 def _as_tuples(config) -> set[tuple]:
@@ -195,8 +195,8 @@ def test_explicit_format_overrides_suffix(tmp_path):
 
 @pytest.mark.django_db
 def test_migrate_command_accepts_csv_and_yaml():
-    call_command("migrate_links_to_db", "--file", str(CSV_SEED))
+    call_command("import_seed", "links", "--file", str(CSV_SEED))
     assert LinkTargetRecord.objects.count() == 10
 
-    call_command("migrate_links_to_db", "--file", str(YAML_SEED))
+    call_command("import_seed", "links", "--file", str(YAML_SEED))
     assert LinkTargetRecord.objects.count() == 4  # 全量同步语义不变：文件里没有的被删掉

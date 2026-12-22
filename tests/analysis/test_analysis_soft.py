@@ -295,6 +295,20 @@ def test_rebuild_snapshot_is_ordered_and_idempotent():
     assert InternetSoftRow.objects.count() == 2
 
 
+def test_command_rebuilds_snapshot():
+    """``manage.py rebuild internet-soft`` 与函数入口同链路。"""
+    from io import StringIO
+    from unittest.mock import patch
+
+    from django.core.management import call_command
+
+    with patch("analysis.management.commands.rebuild.rebuild_internet_soft", return_value=7):
+        out = StringIO()
+        call_command("rebuild", "internet-soft", stdout=out)
+
+    assert "7 行" in out.getvalue()
+
+
 # ---------- 端点 ----------
 
 

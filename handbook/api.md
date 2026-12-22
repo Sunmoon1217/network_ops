@@ -94,7 +94,7 @@ gtm-datacenters, gtm-wideips, gtm-pools, gtm-servers, gtm-vservers,
 address-books, services, policies, nat-rules, routes, arp-mac
 ```
 
-云平台 SLB 的配置行（不继承 `ConfigBase`，只读，写入由 `sync_aliyun_slb` 负责）：
+云平台 SLB 的配置行（不继承 `ConfigBase`，只读，写入由 `manage.py sync_aliyun slb` / `ingest.sync_aliyun_slb` 链路负责）：
 
 ```
 aliyun-load-balancers, aliyun-lb-listeners, aliyun-protocols, aliyun-profiles,
@@ -108,7 +108,7 @@ aliyun-lb-server-groups, aliyun-lb-backend-servers
 | `/api/configs/domain-assets/<pk>/evidence/` | 域名资产的 GTM 证据链：WideIP → 池 → 成员 → GTM 虚拟服务器 / GTM 服务器全部参数 |
 | `/api/configs/load-balancer-services/<pk>/evidence/` | LB 服务资产的 LTM 证据链：虚拟服务器 → 池 → 成员全部参数，云 SLB 附监听段（实例 / 监听 / 服务器组 / 后端） |
 
-资产域另有云资源缓存（只读，写入由 `sync_aliyun_vpc` 负责）：
+资产域另有云资源缓存（只读，写入由 `manage.py sync_aliyun vpc` 负责）：
 
 ```
 aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
@@ -142,7 +142,7 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 | `/api/analysis/trace/route-collect-raw/` | 路由采集（原始输出） |
 | `/api/analysis/trace/routes/` | 路由列表 |
 | `/api/analysis/trace/dns-query/` | DNS 查询 |
-| `/api/analysis/internet-analysis-soft/` | 域名资产关联关系查询（全字段大表）：读 `analysis.InternetSoftRow` 快照分页（beat 周期 / `manage.py rebuild_internet_soft` 重建），行是全量口径（列口径见 handbook/analysis.md） |
+| `/api/analysis/internet-analysis-soft/` | 域名资产关联关系查询（全字段大表）：读 `analysis.InternetSoftRow` 快照分页（beat 周期 / `manage.py rebuild internet-soft` 重建），行是全量口径（列口径见 handbook/analysis.md） |
 | `/api/analysis/internet-analysis-soft/export/` | 导出全字段大表 xlsx（列序与前端展示列一致），过滤参数同列表接口 |
 | `/api/analysis/access-flows/` | 访问流（策略展开结果）**只读**列表，`?device=` / `?policy=` 走 GIN 包含过滤 |
 | `/api/analysis/queue-status/` | 队列积压巡检（只读）：celery 队列 / Stream lag / PEL / 消费者心跳 + 告警列表，Home 页卡片 30s 轮询 |
