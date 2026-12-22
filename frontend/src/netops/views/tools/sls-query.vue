@@ -21,6 +21,7 @@ const query = ref('*')
 const timeRange = ref<[Date, Date] | null>(shortRange(60))
 const LIMIT_OPTIONS = [20, 50, 100, 200, 500, 1000]
 const limit = ref(100)
+const limitChoice = ref<number | 'custom'>(100)
 const reverse = ref(true)
 
 const optionsLoading = ref(false)
@@ -173,9 +174,14 @@ const handleQueryKeydown = (event: Event | KeyboardEvent) => {
   if (!loading.value) runQuery()
 }
 
+const handleLimitChange = (value: number | 'custom') => {
+  if (value !== 'custom') limit.value = value
+}
+
 const resetQuery = () => {
   query.value = '*'
   timeRange.value = shortRange(60)
+  limitChoice.value = 100
   limit.value = 100
   reverse.value = true
   selectedTemplate.value = null
@@ -281,9 +287,20 @@ onMounted(loadLogstores)
       <div class="field-row">
         <div class="field-item">
           <span class="field-label">返回条数</span>
-          <el-select v-model="limit" style="width: 120px">
+          <el-select v-model="limitChoice" style="width: 120px" @change="handleLimitChange">
             <el-option v-for="item in LIMIT_OPTIONS" :key="item" :value="item" :label="item + ' 条'" />
+            <el-option value="custom" label="自定义" />
           </el-select>
+          <el-input-number
+            v-if="limitChoice === 'custom'"
+            v-model="limit"
+            :min="1"
+            :step="50"
+            :precision="0"
+            :value-on-clear="100"
+            controls-position="right"
+            style="width: 130px"
+          />
         </div>
         <el-switch v-model="reverse" active-text="倒序" inactive-text="正序" />
         <div class="action-row">

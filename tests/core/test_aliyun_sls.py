@@ -5,7 +5,7 @@
 
 import pytest
 
-from core.integrations.aliyun.sls import MAX_LIMIT, MAX_TOTAL_LIMIT, query_logs
+from core.integrations.aliyun.sls import MAX_LIMIT, query_logs
 
 
 class _FakeLogItem:
@@ -165,9 +165,10 @@ def test_query_logs_stops_when_all_hits_returned(fake_config):
     assert result["completed"] is True
 
 
-def test_query_logs_prefers_endpoint_override_and_clamps_limit(fake_config):
-    """显式 endpoint 优先；limit 被裁到总上限，按单批上限分批。"""
-    _FakeLogClient.total = MAX_TOTAL_LIMIT * 10
+def test_query_logs_prefers_endpoint_override_and_paginates_without_total_cap(fake_config):
+    """显式 endpoint 优先；limit 不设总上限，超过单批上限时继续按批翻页。"""
+    total = MAX_LIMIT * 13
+    _FakeLogClient.total = total
 
     result = query_logs(
         account="prod",
@@ -176,15 +177,15 @@ def test_query_logs_prefers_endpoint_override_and_clamps_limit(fake_config):
         logstore="_t_sls_store",
         from_time=1_700_000_000,
         to_time=1_700_003_600,
-        limit=MAX_TOTAL_LIMIT * 10,
+        limit=total,
     )
 
     client = fake_config[0]
     assert client.endpoint == "cn-shanghai.log.aliyuncs.com"
-    assert [r.get_offset() for r in client.requests] == list(range(0, MAX_TOTAL_LIMIT, MAX_LIMIT))
+    assert [r.get_offset() for r in client.requests] == list(range(0, total, MAX_LIMIT))
     assert all(r.get_line() == MAX_LIMIT for r in client.requests)
     assert result["logs"][0]["contents"]["msg"] == "boom-0"
-    assert len(result["logs"]) == MAX_TOTAL_LIMIT
-    assert result["total"] == MAX_TOTAL_LIMIT * 10
-    assert result["completed"] is False
+    assert len(result["logs"]) == total
+    assert result["total"] == total
+    assert result["completed"] is True
     assert client.requests[0].get_reverse() is True

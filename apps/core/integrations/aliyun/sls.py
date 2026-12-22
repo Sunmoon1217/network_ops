@@ -14,9 +14,6 @@ from .client import _config
 #: SLS GetLogs 单次返回上限（SDK 的 line 参数上限）
 MAX_LIMIT = 100
 
-#: 单次查询可返回的总条数上限；超过 :data:`MAX_LIMIT` 时按批翻页
-MAX_TOTAL_LIMIT = 1000
-
 
 def query_logs(
     account: str,
@@ -40,7 +37,7 @@ def query_logs(
         from_time: 起始时间（epoch 秒）
         to_time: 结束时间（epoch 秒）
         query: 查询语句，空串按 ``*`` 处理
-        limit: 返回条数，上限 :data:`MAX_TOTAL_LIMIT`（内部按 :data:`MAX_LIMIT` 分批）
+        limit: 返回条数，不设上限（超过 :data:`MAX_LIMIT` 时按批翻页）
         topic: 可选日志主题
         reverse: ``True`` 按时间倒序（新→旧）
 
@@ -55,7 +52,7 @@ def query_logs(
     cfg = _config(account)
     endpoint = endpoint or cfg["endpoints"].get("Sls") or f"{cfg['region']}.log.aliyuncs.com"
     client = LogClient(endpoint, cfg["access_key_id"], cfg["access_key_secret"])
-    target = min(max(limit, 1), MAX_TOTAL_LIMIT)
+    target = max(limit, 1)
     query = query or "*"
 
     logs: list[dict[str, Any]] = []

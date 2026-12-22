@@ -11,7 +11,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.integrations.aliyun.sls import MAX_LIMIT, MAX_TOTAL_LIMIT, query_logs
+from core.integrations.aliyun.sls import MAX_LIMIT, query_logs
 from core.models import SlsLogstore, SlsProject, SlsQueryTemplate
 
 logger = logging.getLogger(__name__)
@@ -43,13 +43,13 @@ class SlsQueryTemplateSerializer(serializers.ModelSerializer):
 
 
 class SlsQueryInputSerializer(serializers.Serializer):
-    """查询入参：时间均为 epoch 秒，`limit` 上限为单次查询总条数上限（内部按批翻页）。"""
+    """查询入参：时间均为 epoch 秒，`limit` 为返回条数（不设上限，内部按批翻页）。"""
 
     logstore = serializers.PrimaryKeyRelatedField(queryset=SlsLogstore.objects.select_related("project"))
     query = serializers.CharField(required=False, allow_blank=True, default="*")
     from_time = serializers.IntegerField(min_value=0)
     to_time = serializers.IntegerField(min_value=0)
-    limit = serializers.IntegerField(default=MAX_LIMIT, min_value=1, max_value=MAX_TOTAL_LIMIT)
+    limit = serializers.IntegerField(default=MAX_LIMIT, min_value=1)
     topic = serializers.CharField(required=False, allow_blank=True, default="")
     reverse = serializers.BooleanField(default=True)
 
