@@ -45,7 +45,7 @@ const logstoreGroups = computed(() => {
   return Array.from(groups, ([label, items]) => ({ label, items }))
 })
 
-/** 系统保留字段（_xxx_ 形式，如 __time__ / __source__ / _ip_）不参与表格展示与 CSV 导出 */
+/** 系统保留字段（_xxx_ 形式，如 _time_ / _source_ / _ip_）不参与表格展示与 CSV 导出 */
 const isVisibleField = (key: string) => !/^_.+_$/.test(key)
 
 const contentKeys = computed(() => {
@@ -78,12 +78,8 @@ const columnDefs = computed(() => {
   })
 })
 
-/** 展开面板里要显示的字段（同样隐藏 _xxx_ 形式的系统字段） */
-const visibleEntries = (contents: Record<string, string>) =>
-  Object.entries(contents).filter(([key]) => isVisibleField(key))
-
-/** SLS 日志字段含 __time__ 时，在最左展示日志时间列 */
-const hasLogTime = computed(() => result.value?.logs.some((item) => '__time__' in item.contents) ?? false)
+/** SLS 日志字段含 _time_ 时，在最左展示日志时间列 */
+const hasLogTime = computed(() => result.value?.logs.some((item) => '_time_' in item.contents) ?? false)
 
 const shortcuts = [
   { text: '最近 15 分钟', value: () => shortRange(15) },
@@ -99,9 +95,9 @@ const formatTime = (epoch: number) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-/** 把 __time__（epoch 秒字符串）转成可读时间；非数字原样返回 */
+/** 把 _time_（epoch 秒字符串）转成可读时间；非数字原样返回 */
 const formatLogTime = (contents: Record<string, string>) => {
-  const raw = contents.__time__
+  const raw = contents._time_
   if (!raw) return ''
   const epoch = Number(raw)
   if (!Number.isFinite(epoch)) return raw
@@ -369,7 +365,7 @@ onMounted(loadLogstores)
           <DataColumn type="expand" label="">
             <template #default="{ row }">
               <div class="detail">
-                <div v-for="([key, value]) in visibleEntries(row.contents)" :key="key" class="detail-row">
+                <div v-for="([key, value]) in Object.entries(row.contents)" :key="key" class="detail-row">
                   <span class="detail-key">{{ key }}</span>
                   <span class="detail-value">{{ value }}</span>
                 </div>
