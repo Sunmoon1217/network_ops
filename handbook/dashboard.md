@@ -39,6 +39,11 @@
 
 巡检面板（`panel=inspection`）**不走这两条链**：由每日 Zabbix 巡检链物化
 （`ingest.run_inspection_write_stage`，见 [`ingest.md`](ingest.md)「巡检」）。
+物化行按巡检目标 `topic` 分组：每个 topic（如 `device` / `dwdm` / `ext_line`）一组
+`name=list`（逐行明细）+ `name=summary`（`{count, avg, max}` 汇总），另写一行
+`group=dashboard_overview` 的 list + summary（**仅这三类 topic 的汇总**，供主站概览卡读）；
+未知 topic 自成组但不进汇总，上轮存在本轮消失的组会被清掉。前端大屏分别请求
+`dashboard_overview` / `device` / `dwdm` / `ext_line` 四路。
 
 ## 一、落库链
 
@@ -259,7 +264,7 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 | `Dashboard.vue` | statusbar + inspection + 链路健康度 | 状态栏卡片 + 全屏缩放；健康度 ≥95% ok / ≥85% warn / 其余 danger |
 | `Bandwidth.vue` | `getLinkSeries()` | 链路折线 + 分类型健康度总览（核心，见下） |
 | `DeviceStatus.vue` | `panel=devicestatus` | 5 组设备 gauge + TOP5 弹层 |
-| `Inspection.vue` | `panel=inspection, group=device` | 每日巡检概览 + 峰值 TOP5 |
+| `Inspection.vue` | `panel=inspection`，分请求 `group=dashboard_overview` / `device` / `dwdm` / `ext_line` 四路 | 每日巡检：总览 + 三 topic 小卡（概览与摘要优先读 summary 行）+ 全局峰值 TOP5 |
 | `LoadBalanceOverview.vue` | `panel=lb` | 云平台 SLB 实例 / 监听 + 云下负载均衡服务数（读接口现算资产） |
 | `Ticket.vue` | `panel=itsmtask, group=case` | 工单 KPI + 明细（raw 中文状态直接当 CSS 类） |
 | `Cabinet.vue` | `cabinets` 接口 | 机柜 U 位可视化（默认 42U 空架兜底） |

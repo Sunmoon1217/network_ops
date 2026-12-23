@@ -169,6 +169,7 @@ const runQuery = async () => {
       reverse: reverse.value,
     })
     result.value = res.data
+    zoomSelection.value = null
   } catch (e: any) {
     result.value = null
     error.value = e.response?.data?.error || e.response?.data?.detail || e.message || '查询失败'
@@ -191,7 +192,33 @@ const zoomToBucket = (params: { dataIndex?: number }) => {
   const bucket = result.value?.histogram?.buckets[params.dataIndex]
   if (!bucket) return
   timeRange.value = [new Date(bucket.from * 1000), new Date(bucket.to * 1000)]
+  zoomSelection.value = null
   runQuery()
+}
+
+/** 直方图 dataZoom 选区（百分比 0-100）；拖动滑块后待应用的时间区间 */
+const zoomSelection = ref<{ start: number; end: number } | null>(null)
+
+const onHistogramZoom = (start: number, end: number) => {
+  zoomSelection.value = { start, end }
+}
+
+/** 把直方图拖动选区换算成时间范围（按桶 from/to 取整桶边界）并重新查询 */
+const applyZoomRange = () => {
+  const sel = zoomSelection.value
+  const buckets = result.value?.histogram?.buckets ?? []
+  if (!sel || !buckets.length) return
+  // 百分比是类目轴索引位置（可带小数），上取整保证选中的桶完整落在区间内
+  const i = Math.max(0, Math.min(buckets.length - 1, Math.round((sel.start / 100) * (buckets.length - 1))))
+  const j = Math.max(0, Math.min(buckets.length - 1, Math.round((sel.end / 100) * (buckets.length - 1))))
+  const [lo, hi] = i <= j ? [i, j] : [j, i]
+  timeRange.value = [new Date(buckets[lo].from * 1000), new Date(buckets[hi].to * 1000)]
+  zoomSelection.value = null
+  runQuery()
+}
+
+const clearZoomRange = () => {
+  zoomSelection.value = null
 }
 
 const handleLimitChange = (value: number | 'custom') => {
@@ -206,6 +233,7 @@ const resetQuery = () => {
   reverse.value = true
   selectedTemplate.value = null
   result.value = null
+  zoomSelection.value = null
   error.value = ''
   tableExpanded.value = false
 }
@@ -361,10 +389,16 @@ onMounted(loadLogstores)
         v-if="histogramOption"
         v-show="!tableExpanded"
         :option="histogramOption"
-        height="180px"
+        height="210px"
         class="histogram-card"
         @chart-click="zoomToBucket"
+        @datazoom="onHistogramZoom"
       />
+      <div v-if="zoomSelection" v-show="!tableExpanded" class="zoom-hint">
+        <span>已选择直方图区间，应用后按该时间段重新查询</span>
+        <el-button size="small" @click="clearZoomRange">取消</el-button>
+        <el-button type="primary" size="small" @click="applyZoomRange">应用选区</el-button>
+      </div>
 
       <div v-if="result?.logs.length" class="table-wrapper">
         <DataTable :table-key="TABLE_KEYS.slsQuery" :data="result.logs">
@@ -416,6 +450,7 @@ onMounted(loadLogstores)
 .summary { display: flex; gap: 18px; align-items: center; margin-bottom: 10px; flex-shrink: 0; font-size: 13px; color: var(--el-text-color-regular); }
 .summary b { font-family: monospace; color: var(--el-text-color-primary); }
 .histogram-card { flex-shrink: 0; margin-bottom: 10px; }
+.zoom-hint { display: flex; gap: 10px; align-items: center; justify-content: flex-end; margin: -4px 0 10px; flex-shrink: 0; font-size: 12px; color: var(--el-text-color-secondary); }
 .table-wrapper { flex: 1; min-height: 0; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
 .detail { padding: 4px 0 4px 48px; }
 .detail-row { display: flex; gap: 12px; line-height: 22px; font-size: 12px; }

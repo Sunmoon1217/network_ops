@@ -162,8 +162,31 @@ def test_sync_updates_changed_rows():
 
 @pytest.mark.django_db
 def test_command_missing_file_raises(tmp_path):
-    with pytest.raises(CommandError, match="不可读"):
+    with pytest.raises(CommandError, match="不存在"):
         call_command("import_seed", "inspection", "--file", str(tmp_path / "missing.csv"))
+
+
+@pytest.mark.django_db
+def test_default_seed_missing_skips(tmp_path, settings):
+    """缺省 --file 走 INSPECTION_SEED_FILE；默认文件缺失时跳过不报错（目标以库为准）。"""
+    settings.INSPECTION_SEED_FILE = str(tmp_path / "missing.csv")
+    out = StringIO()
+    call_command("import_seed", "inspection", stdout=out)
+
+    assert "跳过" in out.getvalue()
+    assert not InspectionTarget.objects.exists()
+
+
+@pytest.mark.django_db
+def test_default_seed_path_imports(tmp_path, settings):
+    """缺省 --file 时从 INSPECTION_SEED_FILE 指向的文件导入。"""
+    seed = tmp_path / "inspection.csv"
+    seed.write_bytes(SEED.read_bytes())
+    settings.INSPECTION_SEED_FILE = str(seed)
+
+    call_command("import_seed", "inspection")
+
+    assert InspectionTarget.objects.count() == 4
 
 
 @pytest.mark.django_db

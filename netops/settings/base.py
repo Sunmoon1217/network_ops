@@ -97,6 +97,8 @@ DASHBOARD_AUTOTASK_SECONDS = STARTUP_VALUES["DASHBOARD_AUTOTASK_SECONDS"]
 # 链路带宽走 Zabbix 直取 + Redis 缓存，不落库：采集清单的唯一权威在数据库（ingest 链路采集目标表），
 # conf/links.json 只是种子数据（不入库、可能不存在，import_seed links 缺失时跳过）与测试夹具，路径保留给这条链路。
 DASHBOARD_LINKS_FILE = STARTUP_VALUES["DASHBOARD_LINKS_FILE"]
+# 巡检目标种子文件：import_seed inspection 的默认路径（不入库、可能不存在，缺失时跳过）。
+INSPECTION_SEED_FILE = STARTUP_VALUES["INSPECTION_SEED_FILE"]
 DASHBOARD_LINK_CACHE_KEY = "dashboard:link:series"
 DASHBOARD_LINK_REFRESH_SECONDS = STARTUP_VALUES["DASHBOARD_LINK_REFRESH_SECONDS"]
 # 大屏是高频心跳：成功不建 Task，只有异常才补一条失败记录（record_failed_task）。

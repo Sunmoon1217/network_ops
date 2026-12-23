@@ -60,6 +60,7 @@ class StatRow(TypedDict):
     target_id: int
     date: str
     host: str
+    topic: str
     avg: float | None
     max: float | None
     min: float | None
@@ -255,12 +256,14 @@ async def collect(
 
     stats: list[StatRow] = []
     host_of = {target.get("id"): target.get("host_param") or "" for target in targets}
+    topic_of = {target.get("id"): target.get("topic") or "" for target in targets}
     for (target_id, day), values in sorted(buckets.items()):
         stats.append(
             StatRow(
                 target_id=target_id,
                 date=day.isoformat(),
                 host=host_of.get(target_id, ""),
+                topic=topic_of.get(target_id, ""),
                 avg=round(fmean(values), 2),
                 max=round(max(values), 2),
                 min=round(min(values), 2),

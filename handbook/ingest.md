@@ -498,7 +498,7 @@ python manage.py dashboard collect autotask         # 只投一个源
 python manage.py dashboard collect zabbix --sync    # 本进程同步采集（采集异常直接打终端）
 python manage.py import_seed links [--file x.csv]  # 链路种子同步进数据库（json/yaml/csv，幂等，upsert + 删多余行）
 python manage.py dashboard links [--check]       # 链路缓存（--check 只校验数据库链路配置）
-python manage.py import_seed inspection --file targets.csv [--prune] [--dry-run]  # 巡检目标批量导入
+python manage.py import_seed inspection [--file targets.csv] [--prune] [--dry-run]  # 巡检目标批量导入（缺省读 INSPECTION_SEED_FILE，默认 conf/inspection.csv，文件缺失跳过）
 ```
 
 ## 大屏供数模型与巡检（2026-12 迁入）
@@ -514,7 +514,10 @@ python manage.py import_seed inspection --file targets.csv [--prune] [--dry-run]
 → `ingest.run_inspection_collect_stage`（统一引擎 `collectors/inspection.py`：解析 ID →
 批量取 history → 按天分桶，payload 落 `Stage.output_data`）→
 `ingest.run_inspection_write_stage`（唯一写库入口：回写目标缓存 → 明细 / 日统计 upsert →
-批次，并把当天统计物化成大屏 `DashboardMetric(inspection/device/list)`）；
+批次，并把当天统计按目标 `topic` 分组物化成大屏行（每个 topic 一组
+`DashboardMetric(inspection/<topic>/list + summary)`，另写一行
+`group=dashboard_overview` 的 list + summary汇总这三类 topic，供主站概览卡读；见
+[`dashboard.md`](dashboard.md)）；
 `ingest.prune_inspection` 每日建滚存 Task、`ingest.run_inspection_prune_stage` 按保留期清理。
 接口在 `apps/ingest/api/inspection.py`（`/api/ingest/inspection-*`）；大屏巡检面板由
 物化行驱动，两条链的完整口径见 [`dashboard.md`](dashboard.md) 与本节任务名（唯一定义处

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { stylevar } from '@dashboard/ui/theme/stylevar'
 import { getDashboard, getLinkSeries } from '@/api/dashboard'
-import type { DashboardData, InspectItem } from '@dashboard/types'
+import type { DashboardData, InspectItem, InspectionSummaryValue } from '@dashboard/types'
 import { useInterval } from '@dashboard/utils/timer'
 import DeviceStatus from './widgets/DeviceStatus.vue'
 import Inspection from './widgets/Inspection.vue'
@@ -66,10 +66,10 @@ const metricRow = (rows: DashboardData[], panel: string, group: string, name: st
 
 const fetchSummary = async () => {
   try {
-    // 只取状态栏与巡检两个 panel，避免把工单明细、设备状态全表一起拉回来
+    // 只取状态栏与巡检汇总两个 panel+group，避免把工单明细、设备状态、巡检明细全表一起拉回来
     const [statusbar, inspectionRows, linkSeries] = await Promise.all([
       getDashboard({ panel: 'statusbar' }),
-      getDashboard({ panel: 'inspection' }),
+      getDashboard({ panel: 'inspection', group: 'dashboard_overview' }),
       getLinkSeries(),
     ])
 
@@ -92,12 +92,15 @@ const fetchSummary = async () => {
         health?.health == null ? 'accent' : health.health >= 0.95 ? 'ok' : health.health >= 0.85 ? 'warn' : 'danger',
     })
 
-    const inspect = (metricRow(inspectionRows, 'inspection', 'device', 'list')?.list_value ??
+    // 巡检卡片读汇总物化行：summary 直读全局峰值，list 行只用来数目标个数
+    const inspect = (metricRow(inspectionRows, 'inspection', 'dashboard_overview', 'list')?.list_value ??
       []) as InspectItem[]
-    const maxPeak = inspect.length
-      ? Math.max(...inspect.map((item) => toNumber(item.max) ?? 0))
-      : null
-    setCard('今日巡检目标', {
+    const inspectSummary = metricRow(inspectionRows, 'inspection', 'dashboard_overview', 'summary')?.value as
+      | InspectionSummaryValue
+      | null
+      | undefined
+    const maxPeak = inspectSummary?.max ?? (inspect.length ? Math.max(...inspect.map((item) => toNumber(item.max) ?? 0)) : null)
+    setCard('今日巡检设备', {
       value: inspect.length ? String(inspect.length) : EMPTY,
       detail: maxPeak === null ? '巡检采集未写入' : `全局峰值 ${maxPeak}%`,
     })
