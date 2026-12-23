@@ -87,12 +87,30 @@ export interface DeviceTopItem {
   value: number | null
 }
 
-/** inspection/device/list 的巡检统计行（统一巡检目标泛化后：主机 + 日均/峰值/样本数）。 */
+/** inspection/<group>/list 的巡检统计行（统一巡检目标泛化后：主机 + 日均/峰值/样本数）。 */
 export interface InspectItem {
   name: string
   avg: number | null
   max: number | null
   count: number
+}
+
+/** 大屏巡检物化行的分组名：三类明细与 InspectionTarget.topic 同字面值，dashboard_overview 为汇总。 */
+export type InspectionGroup = 'dashboard_overview' | 'device' | 'dwdm' | 'ext_line'
+
+/** inspection/<group>/summary 的概览值（后端汇总：样本总数 + 加权日均 + 全局峰值）。 */
+export interface InspectionSummaryValue {
+  avg: number | null
+  max: number | null
+  count: number
+}
+
+/** 巡检面板渲染单元：一个分组的明细 + 概览（前端按 group 并行拉取后聚合）。 */
+export interface InspectionSection {
+  group: InspectionGroup
+  label: string
+  items: InspectItem[]
+  summary: InspectionSummaryValue | null
 }
 
 /** itsmtask/case/<case_no> 的原始工单行（外部接口原字段透传）。 */
