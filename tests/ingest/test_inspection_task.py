@@ -120,7 +120,7 @@ def test_tick_skips_before_configured_time(monkeypatch):
 
 
 def _target():
-    return InspectionTarget.objects.create(topic="设备", host_param="SW-1", item_param="cpu")
+    return InspectionTarget.objects.create(topic="device", host_param="SW-1", item_param="cpu")
 
 
 def _payload(target_id):
@@ -133,7 +133,7 @@ def _payload(target_id):
             {"target_id": target_id, "date": DAY, "itemid": "cpu-1", "clock": 1000, "value": 10.0},
             {"target_id": target_id, "date": DAY, "itemid": "cpu-2", "clock": 1001, "value": 20.0},
         ],
-        "stats": [{"target_id": target_id, "date": DAY, "host": "SW-1", "avg": 15.0, "max": 20.0, "min": 10.0, "count": 2}],
+        "stats": [{"target_id": target_id, "date": DAY, "host": "SW-1", "topic": "device", "avg": 15.0, "max": 20.0, "min": 10.0, "count": 2}],
         "run": {"status": "success", "target_count": 1, "sample_count": 2, "started_at": now, "finished_at": now, "error": ""},
     }
 
@@ -150,6 +150,49 @@ def test_write_is_idempotent_and_materializes_dashboard():
 
     metric = DashboardMetric.objects.get(panel="inspection", group="device", name="list")
     assert metric.list_value == [{"name": "SW-1", "avg": 15.0, "max": 20.0, "count": 2}]
+    summary = DashboardMetric.objects.get(panel="inspection", group="device", name="summary")
+    assert summary.value == {"count": 2, "avg": 15.0, "max": 20.0}
+    overview = DashboardMetric.objects.get(panel="inspection", group="dashboard_overview", name="list")
+    assert overview.list_value == [{"name": "SW-1", "avg": 15.0, "max": 20.0, "count": 2}]
+    assert DashboardMetric.objects.get(panel="inspection", group="dashboard_overview", name="summary").value == {"count": 2, "avg": 15.0, "max": 20.0}
+
+
+@pytest.mark.django_db
+def test_materialize_groups_by_topic_and_prunes_stale_groups():
+    """按 topic 分组物化；汇总只收白名单 topic；缺 topic 的行跳过；不在本轮集合的旧分组被清掉。"""
+    device = InspectionTarget.objects.create(topic="device", host_param="SW-1", item_param="cpu")
+    dwdm = InspectionTarget.objects.create(topic="dwdm", host_param="DW-1", item_param="cpu")
+    other = InspectionTarget.objects.create(topic="其他", host_param="X-1", item_param="cpu")
+    legacy = InspectionTarget.objects.create(topic="device", host_param="OLD-1", item_param="cpu")
+    now = timezone.now().isoformat()
+    payload = {
+        "date_start": DAY,
+        "date_end": DAY,
+        "targets": [],
+        "samples": [],
+        "stats": [
+            {"target_id": device.pk, "date": DAY, "host": "SW-1", "topic": "device", "avg": 10.0, "max": 30.0, "min": 5.0, "count": 2},
+            {"target_id": dwdm.pk, "date": DAY, "host": "DW-1", "topic": "dwdm", "avg": 20.0, "max": 40.0, "min": 15.0, "count": 2},
+            {"target_id": other.pk, "date": DAY, "host": "X-1", "topic": "其他", "avg": 90.0, "max": 99.0, "min": 80.0, "count": 2},
+            {"target_id": legacy.pk, "date": DAY, "host": "OLD-1", "avg": 1.0, "max": 2.0, "min": 0.0, "count": 1},
+        ],
+        "run": {"status": "success", "target_count": 0, "sample_count": 0, "started_at": now, "finished_at": now, "error": ""},
+    }
+    inspection_writer.write_inspection_payload(payload)
+
+    # 每个 topic（含白名单外的）都有明细 + 概览；缺 topic 的行不物化
+    assert DashboardMetric.objects.filter(panel="inspection", group="其他", name__in=("list", "summary")).count() == 2
+    assert not DashboardMetric.objects.filter(panel="inspection", list_value__contains=[{"name": "OLD-1"}]).exists()
+    # 汇总只收 device + dwdm（峰值 40，不含其他 topic 的 99）
+    overview = DashboardMetric.objects.get(panel="inspection", group="dashboard_overview", name="summary")
+    assert overview.value == {"count": 4, "avg": 15.0, "max": 40.0}
+
+    # 第二轮只剩 dwdm：device 旧行被清掉，汇总口径跟着收敛
+    payload["stats"] = [{"target_id": dwdm.pk, "date": DAY, "host": "DW-1", "topic": "dwdm", "avg": 20.0, "max": 40.0, "min": 15.0, "count": 2}]
+    inspection_writer.write_inspection_payload(payload)
+
+    assert not DashboardMetric.objects.filter(panel="inspection", group__in=("device", "其他"), name__in=("list", "summary")).exists()
+    assert DashboardMetric.objects.get(panel="inspection", group="dashboard_overview", name="summary").value == {"count": 2, "avg": 20.0, "max": 40.0}
 
 
 @pytest.mark.django_db

@@ -18,6 +18,36 @@ from ingest.services.bulk import bulk_upsert
 
 logger = getLogger(__name__)
 
+# 大屏巡检物化行的分组名：三类明细 group 与 InspectionTarget.topic 同字面值，汇总行单独一个 group
+OVERVIEW_GROUP = "dashboard_overview"
+TOPIC_LABELS = {"device": "设备巡检", "dwdm": "DWDM 巡检", "ext_line": "专线巡检"}
+
+
+def _summarize_stats(rows: list[dict]) -> dict:
+    """一组统计行的汇总：样本总数、按样本数加权的日均、全局峰值（空值不参与）。"""
+    counts = [int(row.get("count") or 0) for row in rows]
+    avg_pairs = [(int(row.get("count") or 0), float(row["avg"])) for row in rows if row.get("avg") is not None]
+    weight = sum(count for count, _ in avg_pairs)
+    maxima = [float(row["max"]) for row in rows if row.get("max") is not None]
+    return {
+        "count": sum(counts),
+        "avg": round(sum(count * avg for count, avg in avg_pairs) / weight, 2) if weight else None,
+        "max": round(max(maxima), 2) if maxima else None,
+    }
+
+
+def _materialize_group(panel_group: str, source: list[dict]) -> list[DashboardMetric]:
+    """把一组统计行物化成大屏两行：name=list 明细（前端渲染 TOP5）+ name=summary 概览（卡片直读）。
+
+    汇总口径（哪些 topic 进汇总）以 TOPIC_LABELS 为白名单；展示名由前端 GROUPS 自带（模型无 label 列）。
+    """
+    list_value = [{"name": row.get("host") or f"目标 {row['target_id']}", "avg": row.get("avg"), "max": row.get("max"), "count": row.get("count")} for row in source]
+    now = timezone.now()
+    return [
+        DashboardMetric(panel="inspection", group=panel_group, name="list", list_value=list_value, sampled_at=now),
+        DashboardMetric(panel="inspection", group=panel_group, name="summary", value=_summarize_stats(source), sampled_at=now),
+    ]
+
 
 def write_inspection_payload(payload: dict) -> dict:
     """巡检唯一写库实现：回写目标缓存 → 明细/统计 upsert → 批次，并把当天统计物化成大屏巡检面板。
@@ -99,19 +129,23 @@ def write_inspection_payload(payload: dict) -> dict:
             )
 
             day_rows = [row for row in stats if row.get("date") == payload.get("date_end")]
-            if day_rows:
-                DashboardMetric.objects.update_or_create(
-                    panel="inspection",
-                    group="device",
-                    name="list",
-                    defaults={
-                        "value": None,
-                        "list_value": [
-                            {"name": row.get("host") or f"目标 {row['target_id']}", "avg": row.get("avg"), "max": row.get("max"), "count": row.get("count")} for row in day_rows
-                        ],
-                        "sampled_at": timezone.now(),
-                    },
-                )
+            # 物化大屏行：每个 topic 写明细 + 概览各一行，另写一行汇总（口径 = TOPIC_LABELS 内全部 topic）；
+            # 缺 topic 的行（升级前入队的旧 payload）跳过并告警；全部跳过时保留旧行不清空。
+            grouped: dict[str, list[dict]] = {}
+            for row in day_rows:
+                topic = str(row.get("topic") or "")
+                if not topic:
+                    logger.warning("巡检统计行缺少 topic，跳过大屏物化: target_id=%s", row.get("target_id"))
+                    continue
+                grouped.setdefault(topic, []).append(row)
+            if grouped:
+                overview_rows = [row for topic, topic_rows in grouped.items() if topic in TOPIC_LABELS for row in topic_rows]
+                metric_rows = [metric for topic, topic_rows in grouped.items() for metric in _materialize_group(topic, topic_rows)]
+                if overview_rows:
+                    metric_rows.extend(_materialize_group(OVERVIEW_GROUP, overview_rows))
+                # 全删本轮面板行再重建：自然清掉 topic 停用后残留的旧分组，同时保证同轮重跑幂等
+                DashboardMetric.objects.filter(panel="inspection", name__in=("list", "summary")).delete()
+                DashboardMetric.objects.bulk_create(metric_rows)
     except Exception as exc:
         logger.exception("巡检写库失败: date_end=%s", payload.get("date_end"))
         try:
