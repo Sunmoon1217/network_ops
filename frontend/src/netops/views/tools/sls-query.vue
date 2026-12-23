@@ -45,8 +45,8 @@ const logstoreGroups = computed(() => {
   return Array.from(groups, ([label, items]) => ({ label, items }))
 })
 
-/** 系统保留字段（__time__ / __source__ 等）不参与表格展示与 CSV 导出 */
-const isVisibleField = (key: string) => !key.startsWith('__')
+/** 系统保留字段（_xxx_ 形式，如 __time__ / __source__ / _ip_）不参与表格展示与 CSV 导出 */
+const isVisibleField = (key: string) => !/^_.+_$/.test(key)
 
 const contentKeys = computed(() => {
   const keys = new Set<string>()
@@ -78,7 +78,7 @@ const columnDefs = computed(() => {
   })
 })
 
-/** 展开面板里要显示的字段（同样隐藏 __ 开头的系统字段） */
+/** 展开面板里要显示的字段（同样隐藏 _xxx_ 形式的系统字段） */
 const visibleEntries = (contents: Record<string, string>) =>
   Object.entries(contents).filter(([key]) => isVisibleField(key))
 
