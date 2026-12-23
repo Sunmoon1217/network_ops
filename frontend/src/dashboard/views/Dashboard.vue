@@ -6,7 +6,7 @@ import type { DashboardData, InspectItem } from '@dashboard/types'
 import { useInterval } from '@dashboard/utils/timer'
 import DeviceStatus from './widgets/DeviceStatus.vue'
 import Inspection from './widgets/Inspection.vue'
-import SlbOverview from './widgets/SlbOverview.vue'
+import LoadBalanceOverview from './widgets/LoadBalanceOverview.vue'
 import Bandwidth from './widgets/Bandwidth.vue'
 import Cabinet from './widgets/Cabinet.vue'
 import Ticket from './widgets/Ticket.vue'
@@ -180,11 +180,11 @@ onBeforeUnmount(() => {
 
           <section class="panel-shell panel slb">
             <div class="panel-title">
-              <h2>云平台 SLB 概览</h2>
-              <span class="tag">实例 / 监听</span>
+              <h2>负载均衡概览</h2>
+              <span class="tag">云平台 / 云下</span>
             </div>
             <div class="panel-body">
-              <SlbOverview />
+              <LoadBalanceOverview />
             </div>
           </section>
 

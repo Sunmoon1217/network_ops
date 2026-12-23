@@ -20,7 +20,7 @@
 ## 三条链总览
 
 ```
-① 落库链（设备状态 / 工单 / SLB）
+① 落库链（设备状态 / 工单）
    beat: dashboard-collect-zabbix(180s) / dashboard-collect-autotask(600s)
    → ingest.collect_dashboard(source)        # 采集编排，纯 dict payload
    → send_task("ingest.write_dashboard")     # 只认任务名，采集/写库分任务
@@ -55,10 +55,9 @@ Celery 任务 `collect_dashboard(source)`（name=`ingest.collect_dashboard`）�
   warning 跳过，**全部组失败整批上抛**。每组产出 `devicestatus/{slug}/count`、
   `/problems`（告警列表）、`/{cpu|mem}max`（标量）与 `/{cpu|mem}top`（Top5 列表）。最后加
   `statusbar/devicecount/count`。
-- **autotask 分支**：`fetch_case()` / `fetch_slb()` 并发，**两个都失败才整批上抛**
-  （别把「连不上」当「今天没数据」）。工单每单产出 `cases` 行 + `statusbar/itsmtask/count`
-  指标（成功率只按 `raw.status == "成功"` 统计，没有状态就不给值，不写恒 100 的假指标）；
-  SLB 产出 `slb/slb/slb`。
+- **autotask 分支**：只采工单（`fetch_case()`）。工单每单产出 `cases` 行 +
+  `statusbar/itsmtask/count` 指标（成功率只按 `raw.status == "成功"` 统计，没有状态就不给值，
+  不写恒 100 的假指标）。负载均衡面板不走这条链——读接口现算资产（见「三、读接口」）。
 - 采集异常被捕获写进 `run.status="failed"` 的兜底 payload，**仍继续投递**（让大屏看见
   新鲜度），任务最后再上抛让 Celery 记 FAILURE。
 
@@ -201,6 +200,10 @@ payload 里多余的键一律忽略：滚动升级期队列中的在途消息仍
 
 - **显式 `AllowAny`**（全局默认 `IsOperatorOrReadOnly` 被覆盖——无人值守页面）。
 - `panel` / `group` / `name` 全部可选，AND 过滤 `DashboardMetric`。
+- **lb 分支**（`panel=lb`）：**不查库**，现算资产——云平台 SLB 实例 / 监听数取
+  `configs` 的阿里云 SLB 配置行，云下负载均衡服务数取 `assets.LoadBalancerService`
+  中 `devices` 非空的行；返回一行 `panel=group=name=lb`、`list_value[0]` 为
+  `{cloud_instances, cloud_listeners, onprem_services}`。`group` / `name` 仍按 `lb` 过滤。
 - **linechart 分支**判定：`(not panel or panel == "link") and (group == "linechart" or
   name.startswith("bandwidth-"))` → **不查库**，读 Redis 缓存拼回旧 EAV 行
   （`id`=数组下标、`panel=link`、`group=linechart`、`name=bandwidth-HH:MM`、
@@ -208,8 +211,8 @@ payload 里多余的键一律忽略：滚动升级期队列中的在途消息仍
   **只在这个分支返回**。
 - 响应是**全项目唯一** `{status: 200, message: "ok", result: …[, meta]}` 包装（旧大屏
   拦截器只取 `res.result`）；`status` 恒 200，不透传真实 HTTP 状态。
-- 没有 serializer：两个视图手拼 dict（`_metric_row` / `_link_points`），改动时对照
-  `tests/ingest/test_dashboard_api.py`。
+- 没有 serializer：两个视图手拼 dict（`_metric_row` / `_lb_metric_row` / `_link_points`），
+  改动时对照 `tests/ingest/test_dashboard_api.py`。
 
 ### `GET /api/dashboard/cabinets/`
 
@@ -257,7 +260,7 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 | `Bandwidth.vue` | `getLinkSeries()` | 链路折线 + 分类型健康度总览（核心，见下） |
 | `DeviceStatus.vue` | `panel=devicestatus` | 5 组设备 gauge + TOP5 弹层 |
 | `Inspection.vue` | `panel=inspection, group=device` | 每日巡检概览 + 峰值 TOP5 |
-| `SlbOverview.vue` | `panel=slb, group=slb` | SLB 实例 / 监听数 |
+| `LoadBalanceOverview.vue` | `panel=lb` | 云平台 SLB 实例 / 监听 + 云下负载均衡服务数（读接口现算资产） |
 | `Ticket.vue` | `panel=itsmtask, group=case` | 工单 KPI + 明细（raw 中文状态直接当 CSS 类） |
 | `Cabinet.vue` | `cabinets` 接口 | 机柜 U 位可视化（默认 42U 空架兜底） |
 | `TopList.vue` | 纯 props | CPU / 内存 TOP5 |
@@ -305,9 +308,10 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 
 ## 七、容易误判的点
 
-- **linechart 不查库**：链路时序只走 Redis 缓存。2026-12 删掉了零读路径的 `MetricSample`
-  供数表（迁移 `operator/0011` 直接 `DROP TABLE`，唯一键含 `sampled_at` 导致每轮只增不减），
-  别再往库里找时序。
+- **linechart / lb 不查库**：链路时序只走 Redis 缓存；负载均衡概览（`panel=lb`）每次请求
+  现算 `configs` / `assets` 资产表，`DashboardMetric` 里没有 lb 行（别去写库找）。
+- **MetricSample 已删（2026-12）**：删掉了零读路径的时序供数表（迁移 `operator/0011`
+  直接 `DROP TABLE`，唯一键含 `sampled_at` 导致每轮只增不减），别再往库里找时序。
 - **缓存 miss ≠ 无数据**：读接口降级空壳带 `refreshed_at=null`，前端据此区分「还没采到过」
   与「真的没有」。
 - **beat 日志里的「生效调度」**：启动钩子把 DB 调度条目打进日志；条目缺失说明播种没跑

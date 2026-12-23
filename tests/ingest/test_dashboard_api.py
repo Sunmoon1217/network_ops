@@ -6,9 +6,42 @@ import pytest
 from django.core.management import call_command
 from rest_framework.test import APIClient
 
-from assets.models import Cabinet, DataCenter, Device, Room
+from assets.models import Cabinet, CIType, ConfigurationItem, DataCenter, Device, LoadBalancerService, Room
 
 SEED = Path(__file__).parent / "fixtures" / "links_seed.json"
+
+
+@pytest.mark.django_db
+def test_lb_panel_reads_assets_and_splits_cloud_from_onprem():
+    """负载均衡面板现算资产：云平台 SLB 实例 / 监听 + 云下（本地）服务数。
+
+    云下口径是 ``LoadBalancerService.devices`` 非空的服务行（资产页同一口径），
+    只有云实例的服务不重复计入云下。
+    """
+    from configs.models import AliyunLbListener, AliyunLoadBalancer
+
+    lb = AliyunLoadBalancer.objects.create(account="aliyun/a", load_balancer_id="lb-bp1")
+    AliyunLbListener.objects.create(load_balancer=lb, port="80", protocol="TCP")
+    AliyunLbListener.objects.create(load_balancer=lb, port="443", protocol="HTTPS")
+
+    onprem_ci = ConfigurationItem.objects.create(ci_type=CIType.LOAD_BALANCER_SERVICE, name="10.1.1.10#443")
+    LoadBalancerService.objects.create(ci=onprem_ci, asset_key="10.1.1.10#443", vip="10.1.1.10", port="443", devices=["ltm-a"])
+    cloud_ci = ConfigurationItem.objects.create(ci_type=CIType.LOAD_BALANCER_SERVICE, name="10.2.2.2#80")
+    LoadBalancerService.objects.create(ci=cloud_ci, asset_key="10.2.2.2#80", vip="10.2.2.2", port="80", cloud_instances=["lb-bp1"])
+
+    body = APIClient().get("/api/dashboard/?panel=lb").json()
+
+    assert body["status"] == 200
+    row = body["result"][0]
+    assert row["panel"] == "lb"
+    assert row["list_value"][0] == {"cloud_instances": 1, "cloud_listeners": 2, "onprem_services": 1}
+
+
+@pytest.mark.django_db
+def test_lb_panel_filters_out_mismatched_group_and_name():
+    """lb 分支仍遵守 group / name 过滤：别的 group / name 取不到这一行。"""
+    assert APIClient().get("/api/dashboard/?panel=lb&group=cloud").json()["result"] == []
+    assert APIClient().get("/api/dashboard/?panel=lb&name=slb").json()["result"] == []
 
 
 @pytest.mark.django_db

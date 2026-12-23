@@ -89,7 +89,7 @@ INTEGRATION_PROBE_TASK_TYPE = "integration_probe"
 
 # 域名资产内外网判定分组名是运行级配置（NETOPS_EXTERNAL_GTM_GROUP）。
 
-# 设备组（zabbix）与工单 / SLB / 巡检（autotask）的采集周期：beat 投递
+# 设备组（zabbix）与工单（autotask）的采集周期：beat 投递
 # ingest.collect_dashboard(source)。单位秒，必须 > 0（0 等于每轮重投）。
 DASHBOARD_COLLECT_SECONDS = STARTUP_VALUES["DASHBOARD_COLLECT_SECONDS"]
 DASHBOARD_AUTOTASK_SECONDS = STARTUP_VALUES["DASHBOARD_AUTOTASK_SECONDS"]

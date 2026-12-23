@@ -1,6 +1,6 @@
 """链路带宽直取 Zabbix → Redis 缓存（**不落库**）。
 
-只做链路：设备状态与 Autotask 工单 / SLB / 巡检仍走原来的
+只做链路：设备状态与 Autotask 工单仍走原来的
 ``collect_dashboard → write_dashboard`` 落库链。这里是另一条只读链：
 
     database (ingest 链路采集目标表) → queries.link_history（并发）→ 3 分钟分桶 → SET dashboard:link:series

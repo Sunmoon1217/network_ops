@@ -33,13 +33,3 @@ class Inspect(ExtraModel):
     cpu_max: int
     memory_avg: int
     memory_max: int
-
-
-class SlbResp(ExtraModel):
-    slb_number: int
-    licencer_number: int
-
-
-class Slb(ExtraModel):
-    instance: int
-    listener: int
