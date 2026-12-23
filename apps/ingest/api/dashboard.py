@@ -2,7 +2,8 @@
 
 大屏是无人值守入口，不依赖登录态（显式 ``AllowAny``）。响应包装 ``{status, message,
 result}`` 是前端既有契约，是全项目唯一例外。``group=linechart`` / ``name=bandwidth-*``
-读本域刷进 Redis 的链路缓存（不落库），本模块只读。供数模型与写库任务也在本域
+读本域刷进 Redis 的链路缓存（不落库）；``panel=lb`` 现算资产表（云平台 SLB 配置行 +
+负载均衡服务软资产），见 ``_lb_metric_row``。供数模型与写库任务也在本域
 （``models/dashboard.py`` / ``tasks.write_dashboard``），完整链路见 handbook/dashboard.md。
 """
 
@@ -10,10 +11,14 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from assets.models import Cabinet, Device
+from assets.models import Cabinet, Device, LoadBalancerService
 from assets.services.access import with_management_address
+from configs.models import AliyunLbListener, AliyunLoadBalancer
 from ingest.collectors.link_cache import empty_link_payload, read_link_cache
 from ingest.models import DashboardMetric
+
+#: 负载均衡概览的虚拟面板：不走落库链，读接口按资产表现算
+LB_PANEL = "lb"
 
 
 def _envelope(result, meta=None):
@@ -36,6 +41,30 @@ def _metric_row(metric):
         "name": metric.name,
         "value": metric.value,
         "list_value": metric.list_value,
+    }
+
+
+def _lb_metric_row():
+    """负载均衡概览行：云平台 SLB 实例 / 监听数 + 云下负载均衡服务数（读资产表，不落库）。
+
+    云平台来自 ``configs`` 的阿里云 SLB 配置行（实例 / 监听各一行）；云下取
+    ``LoadBalancerService`` 里带本地部署设备（``devices`` 非空）的服务行——与资产页
+    「负载均衡资产」同一口径，云上实例不重复计入。
+    """
+    onprem_services = sum(1 for devices in LoadBalancerService.objects.values_list("devices", flat=True) if devices)
+    return {
+        "id": 0,
+        "panel": LB_PANEL,
+        "group": LB_PANEL,
+        "name": LB_PANEL,
+        "value": None,
+        "list_value": [
+            {
+                "cloud_instances": AliyunLoadBalancer.objects.count(),
+                "cloud_listeners": AliyunLbListener.objects.count(),
+                "onprem_services": onprem_services,
+            }
+        ],
     }
 
 
@@ -73,10 +102,22 @@ def _link_meta(payload):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def dashboard(request):
-    """``GET /api/dashboard/?panel=&group=&name=`` → ``DashboardData[]``（带旧包装）。"""
+    """``GET /api/dashboard/?panel=&group=&name=`` → ``DashboardData[]``（带旧包装）。
+
+    ``panel=lb`` 是现算资产的分支（不查 ``DashboardMetric``）；其余过滤落库指标，
+    linechart 再叠加 Redis 链路缓存的点。
+    """
     panel = request.query_params.get("panel")
     group = request.query_params.get("group")
     name = request.query_params.get("name")
+
+    if panel == LB_PANEL:
+        rows = [_lb_metric_row()]
+        if group and group != LB_PANEL:
+            rows = []
+        if name and name != LB_PANEL:
+            rows = []
+        return _envelope(rows)
 
     metrics = DashboardMetric.objects.all()
     if panel:

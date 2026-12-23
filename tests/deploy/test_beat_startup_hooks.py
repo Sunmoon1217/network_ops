@@ -1,7 +1,7 @@
 """beat 启动钩子的脚本级契约：两条部署路径同构、五步齐全且都不阻塞启动。
 
 守的是「删掉补投但测试全绿」：Celery 的 interval 条目首轮要等满一个周期，少了
-``collect_dashboard`` 补投，beat 起来后前 10 分钟大屏没有工单 / SLB / 巡检；少了
+``collect_dashboard`` 补投，beat 起来后前 10 分钟大屏没有工单数据；少了
 播种，新环境 DB 里没有 PeriodicTask 条目；少了调度自检，DB 里缺条目时无法区分
 「播种没跑」还是「迁移没跑」。两条路径都必须用 DatabaseScheduler（调度持久化在
 django_celery_beat 的表里）。

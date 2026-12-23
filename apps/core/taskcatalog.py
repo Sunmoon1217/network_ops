@@ -68,9 +68,9 @@ def entries() -> list[CatalogEntry]:
         CatalogEntry(
             name="dashboard-collect-autotask",
             task=settings.DASHBOARD_COLLECT_TASK,
-            display_name="大屏采集（工单 / SLB / 巡检）",
+            display_name="大屏采集（工单）",
             group="dashboard",
-            description="采集 Autotask 工单与 SLB 状态，投递大屏写库任务",
+            description="采集 Autotask 工单，投递大屏写库任务",
             interval_seconds=settings.DASHBOARD_AUTOTASK_SECONDS,
             args=("autotask",),
         ),

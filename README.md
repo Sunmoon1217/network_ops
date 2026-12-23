@@ -27,7 +27,7 @@
 - OpenAPI 3 文档（drf-spectacular，浏览器入口 `/api/schema/` → Swagger UI；描述文件 `/api/schema/openapi.yaml`，UI 走本地 sidecar）
 - 外部平台连接：client 实例与生命周期由 `apps/core/integrations/` 统管（当前接入 Zabbix，
   `providers/zabbix/` 持单例并按事件循环释放），采集侧只留查询编排
-  `apps/ingest/collectors/zabbix/`；Autotask 工单 / SLB / 巡检客户端在
+  `apps/ingest/collectors/zabbix/`；Autotask 工单 / 巡检客户端在
   `apps/ingest/collectors/autotask/`（pydantic DTO）
 - MCP Server（官方 Python SDK 2.x，`/mcp` Streamable HTTP；基建与出口在根目录 `llmtools/`，各域注册实体，通用工具只认注册表，工具由 `llmtools/tools.py` 统一注册）
 

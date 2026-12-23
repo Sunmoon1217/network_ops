@@ -27,7 +27,7 @@ from django.utils import timezone
 from core.integrations.errors import IntegrationConnectionError, is_integration_error
 from netops.observability import collect_stage_log
 
-from .autotask.client import fetch_case, fetch_slb
+from .autotask.client import fetch_case
 from .zabbix import queries
 
 logger = getLogger(__name__)
@@ -162,31 +162,19 @@ def _success_rate(case_rows):
 
 
 async def _collect_autotask(sampled_at):
-    """工单 / SLB 两个接口并发；工单保留外部原字段供前端表格用。
+    """工单接口；工单保留外部原字段供前端表格用。
 
     巡检不再走这条链路：大屏 ``inspection/device/list`` 由每日 Zabbix 巡检物化
     （ingest.run_inspection_write_stage），``fetch_inspect`` 保留给独立的定时任务。
+    负载均衡面板也不在这里：读接口现算资产（``ingest.api.dashboard._lb_metric_row``）。
     """
-    cases, slb = await asyncio.gather(fetch_case(), fetch_slb(), return_exceptions=True)
-    if isinstance(cases, BaseException) and isinstance(slb, BaseException):
-        # 两个接口都失败通常意味着 autotask 不可达：整批上抛，别把「连不上」当「今天没数据」
-        raise IntegrationConnectionError(f"autotask 采集失败：工单={cases}；SLB={slb}")
+    cases = await fetch_case()
 
     metrics, case_rows = [], []
-
-    if isinstance(cases, BaseException):
-        logger.warning("工单采集失败: %s", cases)
-    else:
-        for case in cases:
-            raw = case.model_dump()
-            case_rows.append({"case_no": case.case_no, "title": case.title, "applicant": case.shenqing, "raw": raw})
-        metrics.append(_metric("statusbar", "itsmtask", "count", list_value=[{"count": len(case_rows), "success": _success_rate(case_rows)}], sampled_at=sampled_at))
-
-    if isinstance(slb, BaseException):
-        logger.warning("SLB 采集失败: %s", slb)
-    else:
-        # 前端要 {instance, listener}；巡检数据不在这里拼
-        metrics.append(_metric("slb", "slb", "slb", list_value=[row.model_dump() for row in slb], sampled_at=sampled_at))
+    for case in cases:
+        raw = case.model_dump()
+        case_rows.append({"case_no": case.case_no, "title": case.title, "applicant": case.shenqing, "raw": raw})
+    metrics.append(_metric("statusbar", "itsmtask", "count", list_value=[{"count": len(case_rows), "success": _success_rate(case_rows)}], sampled_at=sampled_at))
 
     return metrics, case_rows
 

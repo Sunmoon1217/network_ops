@@ -78,7 +78,7 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
     SettingSpec("DASHBOARD_LINKS_FILE", "startup", "str", "conf/links.json", "链路种子文件路径（可选，缺失时命令跳过）", "paths"),
     # 周期任务的首次播种值（以 django_celery_beat 表为最终权威；DB 行仅做启动快照）
     SettingSpec("DASHBOARD_COLLECT_SECONDS", "startup", "int", 180, "大屏设备组采集周期（秒）", "schedule"),
-    SettingSpec("DASHBOARD_AUTOTASK_SECONDS", "startup", "int", 600, "大屏工单 / SLB / 巡检采集周期（秒）", "schedule"),
+    SettingSpec("DASHBOARD_AUTOTASK_SECONDS", "startup", "int", 600, "大屏工单采集周期（秒）", "schedule"),
     SettingSpec("DASHBOARD_LINK_REFRESH_SECONDS", "startup", "int", 180, "大屏链路缓存刷新周期（秒）", "schedule"),
     SettingSpec("INTEGRATION_PROBE_SECONDS", "startup", "int", 300, "外部连接探活周期（秒）", "schedule"),
     SettingSpec("ALIYUN_SLB_SYNC_SECONDS", "startup", "int", 86400, "阿里云 SLB 同步周期（秒）", "schedule"),
