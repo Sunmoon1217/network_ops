@@ -1,10 +1,10 @@
 import { markRaw } from 'vue'
 import { use } from 'echarts/core'
 import { PieChart, BarChart, GaugeChart } from 'echarts/charts'
-import { TitleComponent, TooltipComponent, LegendComponent, GridComponent, GraphicComponent } from 'echarts/components'
+import { TitleComponent, TooltipComponent, LegendComponent, GridComponent, GraphicComponent, DataZoomComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
-use([PieChart, BarChart, GaugeChart, TitleComponent, TooltipComponent, LegendComponent, GridComponent, GraphicComponent, CanvasRenderer])
+use([PieChart, BarChart, GaugeChart, TitleComponent, TooltipComponent, LegendComponent, GridComponent, GraphicComponent, DataZoomComponent, CanvasRenderer])
 
 /**
  * 图表系列色板（canvas 不读 CSS 变量，取中间调饱和色，亮暗两种底色上都成立；
@@ -136,14 +136,14 @@ export const timeHistogramOpt = (
       axisPointer: { type: 'shadow' },
       formatter: (params: any) => {
         const bucket = buckets[params[0]?.dataIndex ?? 0]
-        return bucket ? `${formatLabel(bucket.from)} ~ ${formatLabel(bucket.to)}<br/>日志条数：${bucket.count}<br/>点击柱子缩放该时间段` : ''
+        return bucket ? `${formatLabel(bucket.from)} ~ ${formatLabel(bucket.to)}<br/>日志条数：${bucket.count}<br/>点击柱子缩放该时间段，拖动底部滑块选择区间后点「应用选区」` : ''
       },
       backgroundColor: t.tooltipBg,
       borderColor: t.tooltipBorder,
       textStyle: { color: t.textPrimary },
     },
     color: COLORS,
-    grid: { top: 36, bottom: 28, left: 48, right: 16 },
+    grid: { top: 36, bottom: 52, left: 48, right: 16 },
     xAxis: {
       type: 'category',
       data: buckets.map((b) => formatLabel(b.from)),
@@ -157,6 +157,11 @@ export const timeHistogramOpt = (
       axisLabel: { fontSize: 10, color: t.textSecondary },
       splitLine: { lineStyle: { color: t.splitLine } },
     },
+    dataZoom: [
+      // inside：滚轮/触摸板平移缩放（不改变选区，仅供查看）；slider：拖动选区间距，页面监听 datazoom 取区间
+      { type: 'inside', throttle: 50 },
+      { type: 'slider', height: 18, bottom: 6, brushSelect: false },
+    ],
     series: [{
       type: 'bar',
       data: buckets.map((b) => b.count),
