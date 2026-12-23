@@ -101,7 +101,7 @@ def test_collect_produces_samples_and_daily_stats():
     assert len(payload["samples"]) == 3
     sample = payload["samples"][0]
     assert (sample["target_id"], sample["itemid"], sample["date"]) == (7, "cpu-1", today.isoformat())
-    assert payload["stats"] == [{"target_id": 7, "date": today.isoformat(), "host": "SW-1", "avg": 20.0, "max": 30.0, "min": 10.0, "count": 3}]
+    assert payload["stats"] == [{"target_id": 7, "date": today.isoformat(), "host": "SW-1", "topic": "设备", "avg": 20.0, "max": 30.0, "min": 10.0, "count": 3}]
 
 
 def test_collect_respects_window():
