@@ -3,6 +3,7 @@ import PageLayout from '@/components/PageLayout.vue'
 import ChartCard from '@/components/ChartCard.vue'
 import DataTable from '@/components/DataTable.vue'
 import DataColumn from '@/components/DataColumn.vue'
+import { FullScreen, ScaleToOriginal } from '@element-plus/icons-vue'
 import { timeHistogramOpt } from '@/composables/useEcharts'
 import { TABLE_KEYS } from '@/constants/tableKeys'
 import { fetchAllPages } from '@/utils/fetchAllPages'
@@ -31,6 +32,7 @@ const reverse = ref(true)
 
 const optionsLoading = ref(false)
 const loading = ref(false)
+const tableExpanded = ref(false)
 const optionsError = ref('')
 const error = ref('')
 const result = ref<SlsQueryResult | null>(null)
@@ -45,7 +47,7 @@ const logstoreGroups = computed(() => {
   return Array.from(groups, ([label, items]) => ({ label, items }))
 })
 
-/** 系统保留字段（_xxx_ 形式，如 _time_ / _source_ / _ip_）不参与表格展示与 CSV 导出 */
+/** 系统保留字段（_xxx_ 形式，如 _unixtimestamp_ / _source_ / _ip_）不参与表格展示与 CSV 导出 */
 const isVisibleField = (key: string) => !/^_.+_$/.test(key)
 
 const contentKeys = computed(() => {
@@ -78,8 +80,8 @@ const columnDefs = computed(() => {
   })
 })
 
-/** SLS 日志字段含 _time_ 时，在最左展示日志时间列 */
-const hasLogTime = computed(() => result.value?.logs.some((item) => '_time_' in item.contents) ?? false)
+/** SLS 日志字段含 _unixtimestamp_ 时，在最左展示日志时间列 */
+const hasLogTime = computed(() => result.value?.logs.some((item) => '_unixtimestamp_' in item.contents) ?? false)
 
 const shortcuts = [
   { text: '最近 15 分钟', value: () => shortRange(15) },
@@ -95,13 +97,13 @@ const formatTime = (epoch: number) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-/** 把 _time_（epoch 秒字符串）转成可读时间；非数字原样返回 */
+/** 把 _unixtimestamp_（epoch 纳秒字符串）转成可读时间；非数字原样返回 */
 const formatLogTime = (contents: Record<string, string>) => {
-  const raw = contents._time_
+  const raw = contents._unixtimestamp_
   if (!raw) return ''
   const epoch = Number(raw)
   if (!Number.isFinite(epoch)) return raw
-  return formatTime(epoch > 1e12 ? epoch / 1000 : epoch)
+  return formatTime(epoch / 1e9)
 }
 
 /** 日志时间分布直方图；主题切换时随 CSS 变量重建 option */
@@ -205,6 +207,7 @@ const resetQuery = () => {
   selectedTemplate.value = null
   result.value = null
   error.value = ''
+  tableExpanded.value = false
 }
 
 const csvCell = (value: string) => `"${value.replace(/"/g, '""')}"`
@@ -257,7 +260,7 @@ onMounted(loadLogstores)
 
     <el-alert v-if="optionsError" type="warning" :closable="false" class="block-gap">{{ optionsError }}</el-alert>
 
-    <div class="query-panel">
+    <div v-show="!tableExpanded" class="query-panel">
       <div class="field-row">
         <div class="field-item">
           <span class="field-label">日志库</span>
@@ -300,9 +303,7 @@ onMounted(loadLogstores)
             class="time-picker"
           />
         </div>
-      </div>
 
-      <div class="field-row">
         <div class="field-item">
           <span class="field-label">返回条数</span>
           <el-select v-model="limitChoice" style="width: 120px" @change="handleLimitChange">
@@ -350,10 +351,15 @@ onMounted(loadLogstores)
         <span>耗时 <b>{{ result.elapsed_ms }}</b> ms</span>
         <el-tag v-if="!result.completed" type="warning" size="small">结果被条数截断</el-tag>
         <el-tag v-if="result.histogram && !result.histogram.completed" type="warning" size="small">直方图未完整</el-tag>
+        <el-button v-if="result.logs.length" class="expand-toggle" size="small" @click="tableExpanded = !tableExpanded">
+          <el-icon><ScaleToOriginal v-if="tableExpanded" /><FullScreen v-else /></el-icon>
+          {{ tableExpanded ? '收起' : '展开' }}
+        </el-button>
       </div>
 
       <ChartCard
         v-if="histogramOption"
+        v-show="!tableExpanded"
         :option="histogramOption"
         height="180px"
         class="histogram-card"
@@ -401,10 +407,11 @@ onMounted(loadLogstores)
 .field-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .field-item { display: flex; align-items: center; gap: 6px; }
 .field-label { flex-shrink: 0; font-size: 13px; color: var(--el-text-color-regular); }
-.field-item-time { flex: 1 1 420px; min-width: 0; }
-.time-picker { flex: 1; min-width: 0; max-width: 480px; }
+.field-item-time { flex-shrink: 0; }
+.time-picker { width: 360px; --el-date-editor-datetimerange-width: 360px; }
 .query-input { margin-bottom: 10px; }
 .action-row { display: flex; gap: 10px; margin-left: auto; }
+.expand-toggle { margin-left: auto; }
 .result-area { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .summary { display: flex; gap: 18px; align-items: center; margin-bottom: 10px; flex-shrink: 0; font-size: 13px; color: var(--el-text-color-regular); }
 .summary b { font-family: monospace; color: var(--el-text-color-primary); }
