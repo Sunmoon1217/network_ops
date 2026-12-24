@@ -114,3 +114,31 @@ class AssetAccess(models.Model):
 
     def __str__(self):
         return f"{self.ci.ci_id} {self.access_type}/{self.purpose} {self.address or '-'}"
+
+
+class AccessCommand(models.Model):
+    """接入信息的常用命令：一条对应一种查询需求（如「接口检查」），可含一条或多条命令。"""
+
+    access = models.ForeignKey(
+        AssetAccess,
+        on_delete=models.CASCADE,
+        related_name="commands",
+        verbose_name="接入信息",
+    )
+    name = models.CharField(max_length=100, verbose_name="查询需求")
+    commands = models.JSONField(default=list, blank=True, verbose_name="命令列表", help_text='一条或多条命令，如 ["display version"]')
+    remark = models.TextField(blank=True, default="", verbose_name="备注")
+    sort_order = models.PositiveIntegerField(default=0, verbose_name="排序")
+    enabled = models.BooleanField(default=True, verbose_name="启用")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    class Meta:
+        verbose_name = "常用命令"
+        verbose_name_plural = verbose_name
+        ordering = ("access", "sort_order", "id")
+        constraints = (models.UniqueConstraint(fields=["access", "name"], name="uni_access_command_access_name"),)
+        indexes = (models.Index(fields=("access", "enabled"), name="acc_cmd_access_enabled_idx"),)
+
+    def __str__(self):
+        return f"{self.access_id} {self.name}"

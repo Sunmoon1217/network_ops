@@ -4,7 +4,7 @@ import pytest
 from django.db import IntegrityError, transaction
 from openpyxl import Workbook
 
-from assets.models import AssetAccess, CIType, ConfigurationItem, Device, DeviceGroup, DeviceGroupMember
+from assets.models import AccessCommand, AssetAccess, CIType, ConfigurationItem, Device, DeviceGroup, DeviceGroupMember
 from assets.services.access import (
     bulk_primary_addresses,
     ensure_ci_for_device,
@@ -92,6 +92,21 @@ def test_device_api_exposes_management_address_but_not_credentials(api_client):
     assert row["management_address"] == "10.0.0.50"
     assert "password" not in row
     assert "username" not in row
+
+
+@pytest.mark.django_db
+def test_access_commands_store_grouped_commands():
+    device = _device("ACC-CMD01")
+    access = _access(device, "ssh", "default", address="10.0.0.70")
+    AccessCommand.objects.create(access=access, name="接口检查", commands=["display interface brief", "display interface description"], sort_order=1)
+    AccessCommand.objects.create(access=access, name="版本信息", commands=["display version"])
+
+    assert list(access.commands.values_list("name", flat=True)) == ["版本信息", "接口检查"]
+    assert access.commands.get(name="接口检查").commands == ["display interface brief", "display interface description"]
+
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            AccessCommand.objects.create(access=access, name="接口检查", commands=["display version"])
 
 
 @pytest.mark.django_db
