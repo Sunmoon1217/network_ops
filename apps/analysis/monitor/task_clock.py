@@ -83,6 +83,7 @@ def record_submitted(task_id: str | None, name: str = "") -> None:
 
 
 def record_started(task_id: str | None, name: str = "", worker: str = "") -> None:
+    """记录任务开始时间戳（Redis 时钟，写失败只记 debug 不影响任务）。"""
     if not task_id:
         return
     try:

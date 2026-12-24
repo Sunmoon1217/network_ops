@@ -51,8 +51,11 @@ class CollationSafeIEndsWith(_UpperLhsMixin, IEndsWith):
 
 
 def register_collation_safe_lookups() -> None:
-    """覆盖内置 i-lookup 注册：Field 层管非 CharField 系（如 GenericIPAddressField），
-    CharField / TextField 层管自己的字典（MRO 上子类字典优先于 Field）。"""
+    """覆盖内置 i-lookup 注册：让字典查找落在类自己的 MRO 上。
+
+    Field 层管非 CharField 系（如 GenericIPAddressField），
+    CharField / TextField 层管自己的字典（MRO 上子类字典优先于 Field）。
+    """
     for field_cls in (Field, CharField, TextField):
         field_cls.register_lookup(CollationSafeIExact)
         field_cls.register_lookup(CollationSafeIContains)

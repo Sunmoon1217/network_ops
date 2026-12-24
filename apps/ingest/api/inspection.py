@@ -1,4 +1,6 @@
-"""巡检接口：统一目标增删改查（``inspection-targets/``）、历史明细只读
+"""巡检接口：巡检域的只读查询与目标维护端点。
+
+统一目标增删改查（``inspection-targets/``）、历史明细只读
 （``inspection-samples/``）、日统计只读（``inspection-metrics/``）、批次只读
 （``inspection-runs/``）、全局配置（``inspection-config/``）。
 

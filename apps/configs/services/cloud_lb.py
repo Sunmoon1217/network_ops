@@ -208,8 +208,9 @@ def apply_aliyun_group_backends(server_group_id: str, backends: list[dict]) -> i
 
 
 def apply_aliyun_instance_backends(load_balancer_id: str, backends: list[dict]) -> int:
-    """实例的默认后端服务器组按「先删后建」重建（逐实例任务，``DescribeLoadBalancerAttribute``
-    的 ``BackendServers``）；实例不存在抛 ``DoesNotExist``。
+    """实例的默认后端服务器组按「先删后建」重建（逐实例任务）。
+
+    数据源是 ``DescribeLoadBalancerAttribute`` 的 ``BackendServers``；实例不存在抛 ``DoesNotExist``。
 
     Returns:
         落库的后端数。
@@ -237,8 +238,9 @@ def apply_aliyun_instance_backends(load_balancer_id: str, backends: list[dict]) 
 
 
 def apply_aliyun_listeners(items: list[dict], *, account: str) -> dict[str, int]:
-    """监听身份行落库（账号级清单，一次拉全）：按响应里的 ``LoadBalancerId`` 归到实例名下，
-    每个实例按「先删后建」重建。
+    """监听身份行落库（账号级清单，一次拉全）。
+
+    按响应里的 ``LoadBalancerId`` 归到实例名下，每个实例按「先删后建」重建。
 
     实例行不存在（监听列表与实例列表并发、实例本轮已被删）的监听跳过并计数，下轮同步补齐；
     ``server_group_name`` 冗余组名从已落的组表回填（组清单任务晚到时由监听详情任务补）。

@@ -240,9 +240,7 @@ def _paginated(rows: list[dict], request):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def firewall_policies(request):
-    """防火墙主备策略合并列表：
-    GET /api/analysis/firewall-groups/policies/?group=&device=&action=&search=&ordering=&page=
-    """
+    """防火墙主备策略合并列表：GET /api/analysis/firewall-groups/policies/?group=&device=&action=&search=&ordering=&page="""
     rows = [row for group in _narrow_groups(request) for row in _merge_policies(group)]
     action = (request.query_params.get("action") or "").strip()
     if action:
@@ -257,9 +255,7 @@ def firewall_policies(request):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def firewall_nat_rules(request):
-    """防火墙主备 NAT 规则合并列表：
-    GET /api/analysis/firewall-groups/nat-rules/?group=&device=&nat_type=&search=&ordering=&page=
-    """
+    """防火墙主备 NAT 规则合并列表：GET /api/analysis/firewall-groups/nat-rules/?group=&device=&nat_type=&search=&ordering=&page="""
     rows = [row for group in _narrow_groups(request) for row in _merge_nat_rules(group)]
     nat_type = (request.query_params.get("nat_type") or "").strip()
     if nat_type:
@@ -274,7 +270,7 @@ def firewall_nat_rules(request):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def firewall_group_facets(request):
-    """过滤下拉选项：GET /api/analysis/firewall-groups/facets/
+    """防火墙主备组的过滤下拉选项：GET /api/analysis/firewall-groups/facets/
 
     ``groups`` 是主备组名 / 单机防火墙名；``actions`` / ``nat_types`` 取自策略与 NAT 的
     去重值。

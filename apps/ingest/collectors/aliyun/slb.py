@@ -108,8 +108,9 @@ def _backend(backend: dict) -> dict:
 
 
 def collect_instances(account: str) -> list[dict]:
-    """账号下全部 SLB 实例：``aliyunapi.slb.list`` 单次调用返回全量（不翻页），归一成实例行 dict
-    （不含监听与服务器组）。
+    """账号下全部 SLB 实例，归一成实例行 dict（不含监听与服务器组）。
+
+    ``aliyunapi.slb.list`` 单次调用返回全量（不翻页）。
     """
     api = AliyunASAPI(account)
     payload = api.call(aliyunapi.slb.list)
@@ -142,8 +143,9 @@ def collect_instances(account: str) -> list[dict]:
 
 
 def collect_listeners(account: str) -> list[dict]:
-    """账号下全部监听：``aliyunapi.slb.listeners``（``LoadBalancerId`` 可不填 = 全实例，NextToken
-    翻页一次拉全），归一监听身份行（响应里每条自带 ``LoadBalancerId``）。
+    """账号下全部监听，归一监听身份行（响应里每条自带 ``LoadBalancerId``）。
+
+    ``aliyunapi.slb.listeners``（``LoadBalancerId`` 可不填 = 全实例，NextToken 翻页一次拉全）。
 
     列表应答顺带 VServerGroupId / BackendServerPort 等字段，先带上落库；协议参数（健康检查 /
     会话保持 / TLS / ACL）以监听详情接口为准，由 ``collect_listener_detail`` 逐个补齐。
@@ -223,8 +225,9 @@ def collect_acls(account: str) -> list[dict]:
 
 
 def collect_server_groups(account: str, load_balancer_id: str) -> list[dict]:
-    """实例的服务器组清单：``aliyunapi.slb.vserver_groups`` 与 ``aliyunapi.slb.master_slave_server_groups`` 两个列表
-    接口合并，只归一身份（组 ID / 名称 / 类型）。
+    """实例的服务器组清单：只归一身份（组 ID / 名称 / 类型）。
+
+    由 ``aliyunapi.slb.vserver_groups`` 与 ``aliyunapi.slb.master_slave_server_groups`` 两个列表接口合并。
 
     后端成员要按组 ID 逐组查属性接口，由 ``collect_group_backends`` 采集（任务链里是独立的
     逐组任务）。
@@ -261,8 +264,9 @@ def collect_server_groups(account: str, load_balancer_id: str) -> list[dict]:
 
 
 def collect_instance_backends(account: str, load_balancer_id: str) -> list[dict]:
-    """实例的默认后端服务器组：``aliyunapi.slb.info``（``DescribeLoadBalancerAttribute``）的
-    ``BackendServers``——没挂服务器组的监听直接把流量打到这组成员上。
+    """实例的默认后端服务器组：没挂服务器组的监听直接把流量打到这组成员上。
+
+    数据源是 ``aliyunapi.slb.info``（``DescribeLoadBalancerAttribute``）的 ``BackendServers``。
     """
     payload = AliyunASAPI(account).call(aliyunapi.slb.info, LoadBalancerId=load_balancer_id)
     return [_backend(backend) for backend in _items(payload, "BackendServers", "BackendServer") if backend.get("ServerId") or backend.get("ServerIp")]
@@ -272,8 +276,9 @@ def collect_instance_backends(account: str, load_balancer_id: str) -> list[dict]
 
 
 def collect_group_backends(account: str, group_type: str, group_id: str) -> list[dict]:
-    """单服务器组的后端成员：普通组查 ``aliyunapi.slb.vserver_group_attribute``，主备组查
-    ``aliyunapi.slb.master_slave_server_group_attribute``；失败上抛由任务侧补失败记录。
+    """单服务器组的后端成员：失败上抛由任务侧补失败记录。
+
+    普通组查 ``aliyunapi.slb.vserver_group_attribute``，主备组查 ``aliyunapi.slb.master_slave_server_group_attribute``。
     """
     api = AliyunASAPI(account)
     if group_type == "master_slave":

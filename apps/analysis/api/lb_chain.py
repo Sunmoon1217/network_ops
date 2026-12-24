@@ -380,8 +380,7 @@ def _gtm_filter_monitor(qs, monitor: str):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def gtm_chains(request):
-    """域名解析关联链：
-    GET /api/analysis/lb-chain/gslb/?device=&rtype=&monitor=&search=&ordering=&page=
+    """域名解析关联链：GET /api/analysis/lb-chain/gslb/?device=&rtype=&monitor=&search=&ordering=&page=
 
     - ``rtype``：WideIP 记录类型精确过滤（下拉）；
     - ``monitor``：健康检查类型过滤，池/服务器/虚拟服务器三处 monitor 命中其一即可。

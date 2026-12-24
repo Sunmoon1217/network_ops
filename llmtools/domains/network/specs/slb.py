@@ -1,4 +1,6 @@
-"""SLB（F5 LTM / GTM）侧实体：虚拟服务器 / 池 / 池成员 / Profile / iRule / SNAT / 会话保持，
+"""SLB（F5 LTM / GTM）侧实体声明。
+
+涵盖虚拟服务器 / 池 / 池成员 / Profile / iRule / SNAT / 会话保持，
 以及 GTM 的数据中心 / 池 / 服务器 / 虚拟服务器 / 域名。
 
 这些表都挂在设备下（``ConfigBase``），业务键只在单台设备内唯一，所以一律 ``scoped=True``；

@@ -116,8 +116,9 @@ def rebuild_access_flows(self, stage_id):
 
 @shared_task(name=settings.INTERNET_SOFT_REBUILD_TASK)
 def refresh_internet_soft():
-    """重建软资产大表快照：beat 周期条目 internet-soft-rebuild 与
-    ``manage.py rebuild internet-soft`` 共用此任务，全量解析落 ``InternetSoftRow``。
+    """重建软资产大表快照：全量解析落 ``InternetSoftRow``。
+
+    beat 周期条目 internet-soft-rebuild 与 ``manage.py rebuild internet-soft`` 共用此任务。
 
     走默认 celery 队列（重计算，不进 fast 心跳队列）；重复执行幂等（delete + bulk_create）。
     """

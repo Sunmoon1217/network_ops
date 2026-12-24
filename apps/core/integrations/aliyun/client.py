@@ -128,6 +128,9 @@ def _call_error(spec: ApiSpec, endpoint: str, timeout: int, reason: str, triage:
     """出站失败统一成一条带上下文的错误：动作 / 方法 / 网关 / 超时都写进去。
 
     Args:
+        spec: 名称表项（``aliyunapi.<产品>.<动作>``），取 action 拼进错误文案。
+        endpoint: ASAPI 网关地址。
+        timeout: 本次调用的超时秒数。
         reason: 失败原因（SDK 异常文本，或空应答的说明）。方法取 EFFECTIVE_METHOD（真实出站口径），
             不用 spec.method——那只是产品 SDK 的记录值，写进错误里会把排障带偏。
         triage: 是否追加 TRIAGE 排查方向；空应答分不清网关不可达还是 action 未注册。

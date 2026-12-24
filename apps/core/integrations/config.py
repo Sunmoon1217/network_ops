@@ -54,7 +54,8 @@ def load_zabbix_config() -> dict[str, Any]:
 
 
 def load_aliyun_config() -> dict[str, Any]:
-    """阿里云连接配置：每个 ``instance`` 是一套账号（AK/SK 在该实例行的默认凭证上），
+    """阿里云连接配置：每个 ``instance`` 是一套账号（AK/SK 在该实例行的默认凭证上）。
+
     region / endpoints 沿用任一行。
 
     账号行被禁用、无凭证或 AK/SK 不全时，该账号视为未配置；全局 ``enabled`` 只表示
@@ -163,7 +164,8 @@ def load_autotask_config() -> dict[str, Any]:
 
 
 def load_dify_config() -> dict[str, Any]:
-    """Dify 知识库连接配置：API Key 在实例「默认且启用」凭证的 ``token`` 上，
+    """Dify 知识库连接配置：API Key 在实例「默认且启用」凭证的 ``token`` 上。
+
     dataset 与分段参数存实例行的 ``params``。
 
     ``params`` 缺项回落到与原 env 默认一致的值；base_url / API Key / dataset_id

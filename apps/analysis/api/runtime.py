@@ -12,6 +12,7 @@ from analysis.monitor.queue import collect, collect_backlog
 
 @api_view(["GET"])
 def queue_status(request):
+    """队列积压概览：各 celery 队列 + 访问流 Stream 的堆积情况。"""
     return Response(collect())
 
 

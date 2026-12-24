@@ -1,5 +1,7 @@
-"""分析域模型包：本文件只做 re-export，模型定义在 ``accessflow`` / ``alarm`` /
-``internet`` 子模块；``from analysis.models import X`` 与 ``app_label`` 保持不变。
+"""分析域模型包：本文件只做 re-export，模型定义在子模块。
+
+子模块有 ``accessflow`` / ``alarm`` / ``internet``；``from analysis.models import X``
+与 ``app_label`` 保持不变。
 
 ``InternetAnalysis``（按设备缓存）2026-12 随分析改资产驱动删除，同月改由
 ``InternetSoftRow``（软资产大表快照）承担落库。

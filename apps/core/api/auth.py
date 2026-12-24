@@ -61,6 +61,7 @@ def logout(request):
 
 @api_view(["GET"])
 def me(request):
+    """当前登录账号的基本信息与角色。"""
     u = User.objects.get(pk=request.user.pk)
     return Response(
         {

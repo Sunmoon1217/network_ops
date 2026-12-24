@@ -59,6 +59,8 @@ async def _fetch_list(path: str, label: str, resp_model: type[BaseModel], map_it
 
 
 async def fetch_case():
+    """拉取网络工单列表（中文响应字段映射成 Case DTO）。"""
+
     def to_case(resp: CaseResp) -> Case:
         return Case.model_validate(
             {
@@ -73,6 +75,8 @@ async def fetch_case():
 
 
 async def fetch_inspect():
+    """拉取设备巡检结果列表（CPU / 内存均值与峰值）。"""
+
     def to_inspect(resp: InspectResp) -> Inspect:
         return Inspect(
             name=resp.name,

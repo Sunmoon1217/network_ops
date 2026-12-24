@@ -231,7 +231,8 @@ def _build_rows(request) -> list[dict]:
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def ltm_groups(request):
-    """LTM 主备合并列表：
+    """LTM 主备合并列表。
+
     GET /api/analysis/ltm-groups/?group=&device=&protocol=&status=&search=&ordering=&page=
 
     ``group`` 同时接受组键（``group-3`` / ``device-7``）与组名。
@@ -245,7 +246,9 @@ def ltm_groups(request):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def ltm_group_facets(request):
-    """过滤下拉选项：GET /api/analysis/ltm-groups/facets/
+    """LTM 主备组的过滤下拉选项。
+
+    GET /api/analysis/ltm-groups/facets/
 
     ``groups`` 是主备组名 / 单机 SLB 名（页面按组过滤）；``protocols`` / ``statuses``
     取自 VS 的去重值。
@@ -265,8 +268,10 @@ def ltm_group_facets(request):
 
 
 def _flat_rows(rows: list[dict]) -> list[list]:
-    """扁平宽表：粒度规则与旧 SLB 导出一致（以链最深层为行、字段下填），
-    设备列是合并后的逗号拼接串；末列取该行路径上任一层的不一致。"""
+    """扁平宽表：粒度规则与旧 SLB 导出一致（以链最深层为行、字段下填）。
+
+    设备列是合并后的逗号拼接串；末列取该行路径上任一层的不一致。
+    """
     flat: list[list] = []
     for row in rows:
         vs_label = _join_ip_port(row["vs_address"], row["vs_port"]) if row["vs_address"] else row["name"]
@@ -299,9 +304,7 @@ def _flat_rows(rows: list[dict]) -> list[list]:
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def ltm_group_export(request):
-    """导出主备合并后的扁平宽表：
-    GET /api/analysis/ltm-groups/export/?group=&device=&protocol=&status=&search=
-    """
+    """导出主备合并后的扁平宽表：GET /api/analysis/ltm-groups/export/?group=&device=&protocol=&status=&search="""
     rows = _build_rows(request)
     return _xlsx_response(
         EXPORT_HEADERS,

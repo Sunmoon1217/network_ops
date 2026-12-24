@@ -15,6 +15,7 @@ from assets.services.access import ensure_ci_for_device
 
 @receiver(post_save, sender=Device, dispatch_uid="device_register_ci")
 def register_device_ci(sender, instance, created, raw, **kwargs):
+    """Device 保存后同步登记 CI 统一台账（raw 加载时跳过，避免迁移误触）。"""
     if raw:
         return
     ensure_ci_for_device(instance)

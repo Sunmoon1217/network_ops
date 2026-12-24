@@ -62,6 +62,8 @@ def sync_profiles(kind: str, account: str, prune: bool = False) -> dict:
 
     Args:
         kind: ``PROFILE_KINDS`` 的键（``certificates`` / ``acls``）。
+        account: 阿里云账号实例名。
+        prune: 是否删除本轮未采到的存量行。
     """
     collector = {"certificates": slb.collect_certificates, "acls": slb.collect_acls}[kind]
     items = collector(account)
@@ -146,8 +148,9 @@ def sync_listener_detail(account: str, load_balancer_id: str, port: str, protoco
 
 
 def run_sync(account: str | None = None, prune: bool = False, dry_run: bool = False) -> dict:
-    """全链同步（``manage.py sync_aliyun slb --sync`` / ``--dry-run`` 用）：逐账号顺序执行
-    全部步骤，与拆分任务链共用同一批 ``sync_*`` 函数。
+    """全链同步：逐账号顺序执行全部步骤，与拆分任务链共用同一批 ``sync_*`` 函数。
+
+    ``manage.py sync_aliyun slb --sync`` / ``--dry-run`` 用。
 
     ``dry_run`` 整体事务回滚（软资产刷新挂在事务提交后，回滚不会触发）；``account`` 语义同入口任务。
     """

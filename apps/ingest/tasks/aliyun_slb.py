@@ -87,7 +87,9 @@ def sync_aliyun_slb(account=None, prune=False):
 
 @shared_task(name=settings.ALIYUN_SLB_INSTANCES_TASK)
 def collect_aliyun_slb_instances(account: str, prune=False):
-    """实例列表任务（账号级）：DescribeLoadBalancers 一次拉全落库（prune 限本账号）→
+    """实例列表任务（账号级）：一次拉全落库并投后续任务。
+
+    DescribeLoadBalancers 一次拉全落库（prune 限本账号）→
     投监听清单任务 + 逐实例投服务器组清单 / 默认后端 / 健康与规则任务。
     """
     from ingest.services.slb_sync import sync_instances
@@ -118,7 +120,9 @@ def collect_aliyun_slb_instances(account: str, prune=False):
 
 @shared_task(name=settings.ALIYUN_SLB_LISTENERS_TASK)
 def collect_aliyun_slb_listeners(account: str, prune=False):
-    """监听清单任务（账号级、无参数）：DescribeLoadBalancerListeners 一次拉全 →
+    """监听清单任务（账号级、无参数）：一次拉全、落库并投后续任务。
+
+    DescribeLoadBalancerListeners 一次拉全 →
     按 LoadBalancerId 归到实例名下落库 → 逐监听投协议参数任务。
     """
     from ingest.services.slb_sync import sync_listeners
@@ -151,7 +155,9 @@ def collect_aliyun_slb_listeners(account: str, prune=False):
 
 @shared_task(name=settings.ALIYUN_SLB_SERVER_GROUPS_TASK)
 def collect_aliyun_slb_server_groups(account: str, load_balancer_id: str):
-    """服务器组清单任务（逐实例，需要 LoadBalancerId）：普通组 + 主备组两个列表接口 →
+    """服务器组清单任务（逐实例，需要 LoadBalancerId）：采清单并投后端任务。
+
+    普通组 + 主备组两个列表接口 →
     组身份行落库 → 逐组投后端任务。
     """
     from ingest.services.slb_sync import sync_server_groups
@@ -203,8 +209,9 @@ def collect_aliyun_slb_group_detail(account: str, load_balancer_id: str, server_
 
 @shared_task(name=settings.ALIYUN_SLB_INSTANCE_BACKENDS_TASK)
 def collect_aliyun_slb_instance_backends(account: str, load_balancer_id: str):
-    """实例默认后端任务（逐实例，需要 LoadBalancerId）：DescribeLoadBalancerAttribute 的
-    ``BackendServers``（没挂组的监听直接打这组成员）→ 先删后建。
+    """实例默认后端任务（逐实例，需要 LoadBalancerId）：采默认后端并先删后建。
+
+    数据源是 DescribeLoadBalancerAttribute 的 ``BackendServers``（没挂组的监听直接打这组成员）。
     """
     from ingest.services.slb_sync import sync_instance_backends
 

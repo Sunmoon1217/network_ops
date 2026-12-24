@@ -84,7 +84,7 @@ def create_document_by_file(filename: str, content: bytes, content_type: str = "
 
 
 def _create_payload() -> dict:
-    """建文档的 data 载荷：索引方式 + 分段规则。
+    r"""建文档的 data 载荷：索引方式 + 分段规则。
 
     分段规则默认 ``automatic``；``process_mode=custom`` 时按 ``segment_separator``
     （支持 ``\n`` ``\t`` 转义）与 ``segment_max_tokens`` 自定义——表格类文档常用

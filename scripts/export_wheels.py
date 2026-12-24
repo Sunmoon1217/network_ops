@@ -205,9 +205,9 @@ def _build_from_sdist(out_dir: Path, python_version: str, names: set[str]) -> No
 
 
 def _append_built_hashes(out_dir: Path) -> None:
-    """把本地构建 wheel 的 sha256 补录进 requirements.lock.txt 对应条目（幂等）。
+    r"""把本地构建 wheel 的 sha256 补录进 requirements.lock.txt 对应条目（幂等）。
 
-    重写文件时统一重建续行符（每块除末行外都以 ` \\` 结尾），修复历史孤儿 `--hash` 行。
+    重写文件时统一重建续行符（每块除末行外都以 ` \` 结尾），修复历史孤儿 `--hash` 行。
     """
     blocks: list[list[str]] = []
     for b in _read_entries(out_dir / "requirements.lock.txt"):

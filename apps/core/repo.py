@@ -170,6 +170,7 @@ def _notify_hash_remappers(hostname: str, mapping: dict[str, str]) -> None:
 
 
 def save_config(hostname: str, config_text: str, message: str = "") -> str:
+    """把配置原文提交进 Git 仓库，返回 commit hash（内容未变则返回现有 head hash）。"""
     repo = init_repo(hostname)
     config_file = _device_dir(hostname) / REPO_FILE
 
@@ -188,6 +189,7 @@ def save_config(hostname: str, config_text: str, message: str = "") -> str:
 
 
 def get_config(hostname: str, commit_hash: str | None = None) -> str | None:
+    """读设备配置原文；commit_hash 缺省读 HEAD，仓库或文件不存在返回 None。"""
     try:
         repo = init_repo(hostname)
     except ValueError:
@@ -233,6 +235,7 @@ def _resolve_commit(hostname: str, commit_hash: str | None) -> git.Commit | None
 
 
 def diff_configs(hostname: str, old_hash: str | None = None, new_hash: str | None = None) -> str | None:
+    """两个 commit 之间的配置 unified diff；hash 缺省分别取 HEAD~ / HEAD，任一侧取不到返回 None。"""
     import difflib
 
     new_c = _resolve_commit(hostname, new_hash)
@@ -264,6 +267,7 @@ def diff_configs(hostname: str, old_hash: str | None = None, new_hash: str | Non
 
 
 def get_history(hostname: str, limit: int = 20) -> list[dict]:
+    """设备配置的提交历史（hash / 时间 / 说明），最多 limit 条。"""
     try:
         repo = init_repo(hostname)
     except ValueError:

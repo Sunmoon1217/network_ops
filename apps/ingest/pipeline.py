@@ -220,8 +220,9 @@ def parse_collected_config(device, raw_config: str) -> dict | None:
 
 
 def persist_parsed_config(device, parsed_data: dict) -> tuple[int, int]:
-    """存储阶段：按设备类型分发 Saver 写库（与导入配置链不同，单个 Saver 失败直接上抛，
-    让阶段整体判失败）。
+    """存储阶段：按设备类型分发 Saver 写库（单个 Saver 失败直接上抛，让阶段整体判失败）。
+
+    与导入配置链不同，本链不做逐 Saver 容错。
 
     Returns:
         ``(created, updated)`` 合计行数。

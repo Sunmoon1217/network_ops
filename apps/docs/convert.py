@@ -239,8 +239,10 @@ def _convert_html(text: str, atts: dict[str, bytes]) -> ConversionResult:
 
 
 def _docx_blocks(doc: DocxDocument):
-    """按文档顺序产出块：``("heading", level, runs)`` / ``("para", runs)`` /
-    ``("table", rows)`` / ``("image", filename, blob)``；runs 是 (文本, 粗, 斜) 列表。"""
+    """按文档顺序产出块：``("heading", level, runs)`` / ``("para", runs)`` / ``("table", rows)`` / ``("image", filename, blob)``。
+
+    runs 是 (文本, 粗, 斜) 列表。
+    """
     for child in doc.element.body.iterchildren():
         if child.tag == qn("w:p"):
             para = DocxParagraph(child, doc)

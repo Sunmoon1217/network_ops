@@ -210,6 +210,7 @@ def to_dict(spec: EntitySpec, obj: Any, *, full: bool = False) -> dict[str, Any]
 
 
 def key_value(spec: EntitySpec, obj: Any) -> str:
+    """取对象的业务键值并转成字符串（None 归一成空串）。"""
     value = getattr(obj, spec.key, "")
     return "" if value is None else str(value)
 
@@ -265,10 +266,12 @@ def resolve_one(spec: EntitySpec, key: str, device: str = "") -> Any:
 
 
 def edges_from(node_type: str) -> list[Edge]:
+    """某类型出发的全部正向边。"""
     return [edge for edge in EDGES if edge.src == node_type]
 
 
 def edges_to(node_type: str) -> list[Edge]:
+    """指向某类型的全部反向边。"""
     return [edge for edge in EDGES if edge.dst == node_type]
 
 
@@ -282,6 +285,7 @@ def edge_named(node_type: str, name: str) -> Edge:
 
 
 def edge_options(node_type: str) -> list[str]:
+    """某类型可 include 的边名清单（去重排序，给报错提示用）。"""
     return sorted({edge.name for edge in edges_from(node_type)})
 
 

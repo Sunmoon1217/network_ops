@@ -80,7 +80,6 @@ def inspection_tick():
 
     ``last_dispatch_date`` 记录最近投递日，避免同一分钟重复 tick 或手工重试造成重复采集。
     """
-
     now = timezone.localtime()
     config = InspectionConfig.load()
     # 用 >= 而不是精确相等：worker 在时间点短暂不可用时，恢复后当天仍能补跑一次
@@ -133,8 +132,9 @@ def dispatch_inspection(date_start=None, date_end=None):
 
 @shared_task(bind=True, name=settings.INSPECTION_WRITE_TASK)
 def run_inspection_write_stage(self, stage_id):
-    """巡检写库阶段：读采集阶段的 payload → 落日表 / 批次 / 大屏物化（业务在
-    ``ingest.services.inspection_writer.write_inspection_payload``）。
+    """巡检写库阶段：读采集阶段的 payload → 落日表 / 批次 / 大屏物化。
+
+    业务在 ``ingest.services.inspection_writer.write_inspection_payload``。
 
     采集失败的 payload（``run.status == "failed"``）也会先落一条 failed 批次，
     再把阶段 / 任务收尾为失败——巡检页因此仍能看到当天的新鲜度。
@@ -189,8 +189,9 @@ def prune_inspection():
 
 @shared_task(bind=True, name=settings.INSPECTION_PRUNE_STAGE_TASK)
 def run_inspection_prune_stage(self, stage_id):
-    """巡检滚存阶段：删除业务日期早于保留期的历史明细、日统计与批次（业务在
-    ``ingest.services.inspection_writer.prune_inspection_data``）；保留期为 0 时跳过。
+    """巡检滚存阶段：删除业务日期早于保留期的历史明细、日统计与批次（保留期为 0 时跳过）。
+
+    业务在 ``ingest.services.inspection_writer.prune_inspection_data``。
 
     单阶段任务，成功/失败都直接反映到任务页；保留期读巡检配置（``InspectionConfig``
     页面可改，改完下一轮滚存即生效），``<= 0`` 走 ``skipped`` 收尾（任务成功但标注

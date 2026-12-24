@@ -365,7 +365,8 @@ def _build_rows(request) -> list[dict]:
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def gslb_clusters(request):
-    """GSLB 集群合并列表：
+    """GSLB 集群合并列表。
+
     GET /api/analysis/gslb-clusters/?device=&cluster=&rtype=&monitor=&search=&ordering=&page=
 
     ``cluster`` 同时接受集群键（``group-3`` / ``device-7``）与组名；``device`` 用在
@@ -380,7 +381,9 @@ def gslb_clusters(request):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def gslb_cluster_facets(request):
-    """过滤下拉选项：GET /api/analysis/gslb-clusters/facets/
+    """GSLB 集群的过滤下拉选项。
+
+    GET /api/analysis/gslb-clusters/facets/
 
     ``rtypes`` / ``monitors`` 与旧 GSLB 接口同口径（共用 ``gtm_facet_values``）；
     额外给 ``clusters``——GSLB 页面用「集群组名 / 单机设备名」做过滤器，而不是逐台设备。
@@ -389,9 +392,11 @@ def gslb_cluster_facets(request):
 
 
 def _cluster_flat_rows(rows: list[dict]) -> list[list]:
-    """扁平宽表：粒度规则与旧 GSLB 导出一致（以链最深层为行、字段下填），
+    """扁平宽表：粒度规则与旧 GSLB 导出一致（以链最深层为行、字段下填）。
+
     设备列是合并后的逗号拼接串；末列「配置不一致」取该行路径上任一层的不一致
-    （wideip / 池 / 成员），否则池内成员漂移会被 wideip 层的不一致掩盖。"""
+    （wideip / 池 / 成员），否则池内成员漂移会被 wideip 层的不一致掩盖。
+    """
     flat: list[list] = []
     for row in rows:
         wide = [row["device"], row["name"], row["rtype"] or "-", row["lb_mode"] or "-"]
@@ -434,9 +439,7 @@ def _cluster_flat_rows(rows: list[dict]) -> list[list]:
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def gslb_cluster_export(request):
-    """导出集群合并后的扁平宽表：
-    GET /api/analysis/gslb-clusters/export/?device=&cluster=&rtype=&monitor=&search=
-    """
+    """导出集群合并后的扁平宽表：GET /api/analysis/gslb-clusters/export/?device=&cluster=&rtype=&monitor=&search="""
     rows = _build_rows(request)
     return _xlsx_response(
         CLUSTER_EXPORT_HEADERS,

@@ -177,7 +177,8 @@ def route_collect(request):
 
 @api_view(["POST"])
 def route_collect_raw(request):
-    """路由采集（直接提交文本）: POST /api/analysis/trace/route-collect-raw/
+    """路由采集（直接提交文本）：POST /api/analysis/trace/route-collect-raw/
+
     Body: {"device_id": 1, "raw_text": "...", "vrf_name": "default"}
     """
     device_id = request.data.get("device_id")

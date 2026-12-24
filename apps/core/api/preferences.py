@@ -26,6 +26,7 @@ def _validate_key(key) -> str | None:
 @api_view(["GET", "PUT", "DELETE"])
 @permission_classes([IsAuthenticated])
 def preferences(request):
+    """按用户存取不透明 JSON KV（前端表格列宽偏好等）。"""
     user = request.user
 
     if request.method == "GET":

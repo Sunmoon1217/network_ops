@@ -1,5 +1,4 @@
-"""
-WSGI config for netops project.
+"""WSGI config for netops project.
 
 It exposes the WSGI callable as a module-level variable named ``application``.
 
