@@ -22,7 +22,7 @@ DCIM / 设备台账 / IPAM / CI 台账：
 | `ipam.py` | IPAM（软资产，T4 登记） | Tag, Subnet, IPAddress, SubnetUsageLog |
 | `topology.py` | 图数据（单模型） | Topology |
 | `ci.py` | 统一配置项体系（T1） | CIType, ConfigurationItem, `_CIExtension`, PhysicalServer, VirtualMachine, DatabaseInstance, ApplicationService |
-| `access.py` | 接入信息 | AccessType, AssetAccess |
+| `access.py` | 接入信息 | AccessType, AssetAccess, AccessCommand |
 | `registry.py` | 存量登记（T4） | CIObjectLink |
 | `relations.py` | 统一关系表（T3） | CIRelationship |
 | `soft_assets.py` | 软资产归并（T4） | DomainAsset, LoadBalancerService |
@@ -67,6 +67,11 @@ telnet 23 / winrm 5985）。
   `primary_address` / `bulk_primary_addresses` / `with_management_address` /
   `to_connector_kwargs`。HTTP 不提供任何凭据接口（只有 admin）。
 - 纯文本存储与 `core.IntegrationCredential` 一致，本轮不做加密；`options` 只放非敏感协议参数。
+- 常用命令在 `AccessCommand` 表：`access` 外键，一条对应一种查询需求（`name` + `commands`
+  JSON 列表，一条或多条命令），`(access, name)` 唯一，`sort_order` / `enabled` 控制顺序与
+  启用；后台在接入行 inline 维护。取数接口是 ingest 的 autotask 客户端
+  `fetch_device_display_info(mgt_ip)`（POST `/devices/device-display-info/`，payload
+  `{"distination_ip": ..., "config": "command"}`，外部字段拼写原样保留）。
 - Console 不是接入方式：反向串口 Console 交换机是独立的一对多关系，后续单独建表。
 
 `ConfigBase` 化的代价与 `LtmPoolMember` 的 `pool_name` 取舍见 [`ingest.md`](ingest.md)。

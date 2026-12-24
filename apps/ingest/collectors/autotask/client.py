@@ -82,6 +82,19 @@ async def fetch_inspect():
     return results
 
 
+async def fetch_device_display_info(mgt_ip: str) -> dict:
+    """按管理地址查设备展示信息（常用命令）；返回接口原始 JSON，由调用方按字段取用。"""
+    cfg = await _config()
+    url = f"{cfg['base_url']}/devices/device-display-info/"
+    # 外部接口字段原样拼写为 distination_ip，不要纠正
+    payload = {"distination_ip": mgt_ip, "config": "command"}
+    async with AsyncClient(timeout=cfg["timeout"]) as client:
+        response = await client.post(url, json=payload)
+        if response.status_code != 200:
+            raise RuntimeError(f"设备展示信息接口 HTTP {response.status_code}: {url}")
+        return response.json()
+
+
 async def fetch_line():
     """线路接口旧项目未实现；返回空列表而不是 None，调用方无需特判。"""
     return []

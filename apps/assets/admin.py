@@ -1,6 +1,7 @@
 from django.contrib import admin, messages
 
 from .models import (
+    AccessCommand,
     AliyunVPC,
     AliyunVRouterTable,
     AliyunVSwitch,
@@ -157,6 +158,12 @@ class DeviceAdmin(admin.ModelAdmin):
         self.message_user(request, f"已登记 {queryset.count()} 台设备进 CI 主表", level=messages.SUCCESS)
 
 
+class AccessCommandInline(admin.TabularInline):
+    model = AccessCommand
+    extra = 0
+    fields = ("name", "commands", "remark", "sort_order", "enabled")
+
+
 @admin.register(AssetAccess)
 class AssetAccessAdmin(admin.ModelAdmin):
     # 明文密码 / Token / 私钥不进列表，只在详情页查看 / 编辑
@@ -174,11 +181,22 @@ class AssetAccessAdmin(admin.ModelAdmin):
         "enabled",
         "updated_at",
     )
+    inlines = (AccessCommandInline,)
     list_filter = ("access_type", "purpose", "auth_type", "enabled", "created_at")
     autocomplete_fields = ("ci",)
     search_fields = ("ci__ci_id", "ci__name", "address", "username", "remark")
     list_select_related = ("ci",)
     date_hierarchy = "created_at"
+
+
+@admin.register(AccessCommand)
+class AccessCommandAdmin(admin.ModelAdmin):
+    list_display = ("id", "access", "name", "sort_order", "enabled", "updated_at")
+    list_filter = ("enabled", "access__access_type", "created_at")
+    autocomplete_fields = ("access",)
+    search_fields = ("name", "access__ci__ci_id", "access__ci__name", "remark")
+    list_select_related = ("access", "access__ci")
+    ordering = ("access", "sort_order", "id")
 
 
 class DeviceGroupMemberInline(admin.TabularInline):

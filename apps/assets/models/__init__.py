@@ -9,6 +9,7 @@ from .access import (
     AUTH_TYPE_CHOICES,
     DEFAULT_PORTS,
     PURPOSE_CHOICES,
+    AccessCommand,
     AccessType,
     AssetAccess,
 )
@@ -69,6 +70,7 @@ __all__ = [
     "AUTH_TYPE_CHOICES",
     "DEFAULT_PORTS",
     "PURPOSE_CHOICES",
+    "AccessCommand",
     "AccessType",
     "AssetAccess",
     "ASSET_KIND_CHOICES",
