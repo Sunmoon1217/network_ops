@@ -4,12 +4,18 @@
 字段（前端表格要 zhixing / shijian / status），不再只拷 case_no / title / shenqing。
 """
 
+from collections.abc import Callable
+from typing import Any, TypeVar
+
 from django.core.exceptions import ImproperlyConfigured
 from httpx2 import AsyncClient
+from pydantic import BaseModel
 
 from core.integrations.config import aload_autotask_config
 
-from .schemas import Case, CaseResp, Inspect, InspectResp
+from .schemas import Case, CaseResp, Inspect, InspectResp, LineFlow, LineFlowResp, Slb, SlbResp
+
+T = TypeVar("T")
 
 
 async def _config() -> dict:
@@ -25,63 +31,72 @@ async def ensure_configured() -> dict:
     return await _config()
 
 
-async def fetch_case():
-    results: list[Case] = []
+async def _get_json(path: str, label: str, *, timeout: float | None = None, allow_empty: bool = False) -> Any:
+    """GET ``{base_url}/{path}`` → 响应 JSON；非 200（或非 allow_empty 时返回空）直接报错。
+
+    ``timeout`` 是单接口覆盖值（秒），不给则用连接配置的 timeout。
+    """
     cfg = await _config()
-    url = f"{cfg['base_url']}/devices/search-network-gongdan"
+    url = f"{cfg['base_url']}/{path}"
     async with AsyncClient(timeout=cfg["timeout"]) as client:
-        response = await client.get(url)
+        response = await client.get(url, timeout=timeout or cfg["timeout"])
         if response.status_code != 200:
-            raise RuntimeError(f"工单接口 HTTP {response.status_code}: {url}")
+            raise RuntimeError(f"{label}接口 HTTP {response.status_code}: {url}")
 
-        data = response.json().get("message", [])
-        if not data:
-            raise RuntimeError(f"工单接口返回空数据: {url}")
+        data = response.json()
+        if not data and not allow_empty:
+            raise RuntimeError(f"{label}接口返回空数据: {url}")
+        return data
 
-        for item in data:
-            resp = CaseResp.model_validate(item)
-            results.append(
-                Case.model_validate(
-                    {
-                        **resp.model_dump(),
-                        "case_no": resp.gongdanhao,
-                        "title": resp.gongdan_title,
-                        "shenqing": resp.gongdan_appli,
-                    }
-                )
-            )
 
-    return results
+async def _fetch_list(path: str, label: str, resp_model: type[BaseModel], map_item: Callable[[Any], T], *, timeout: float | None = None) -> list[T]:
+    """列表型接口公共流程：取 ``message`` 数组 → 逐条校验 → 映射成目标 DTO。"""
+    data = await _get_json(path, label, timeout=timeout, allow_empty=True)
+    rows = data.get("message", [])
+    if not rows:
+        raise RuntimeError(f"{label}接口返回空数据")
+    return [map_item(resp_model.model_validate(item)) for item in rows]
+
+
+async def fetch_case():
+    def to_case(resp: CaseResp) -> Case:
+        return Case.model_validate(
+            {
+                **resp.model_dump(),
+                "case_no": resp.gongdanhao,
+                "title": resp.gongdan_title,
+                "shenqing": resp.gongdan_appli,
+            }
+        )
+
+    return await _fetch_list("devices/search-network-gongdan/", "工单", CaseResp, to_case)
 
 
 async def fetch_inspect():
-    results: list[Inspect] = []
-    cfg = await _config()
-    url = f"{cfg['base_url']}/devices/device-inspect"
-    async with AsyncClient(timeout=cfg["timeout"]) as client:
-        response = await client.get(url, timeout=300)
-        if response.status_code != 200:
-            raise RuntimeError(f"巡检接口 HTTP {response.status_code}: {url}")
+    def to_inspect(resp: InspectResp) -> Inspect:
+        return Inspect(
+            name=resp.name,
+            cpu_avg=resp.cpu_avg,
+            cpu_max=resp.cpu_max,
+            memory_avg=resp.memory_avg,
+            memory_max=resp.memory_max,
+        )
 
-        data = response.json().get("message", [])
-        if not data:
-            raise RuntimeError(f"巡检接口返回空数据: {url}")
-
-        for item in data:
-            resp = InspectResp.model_validate(item)
-            results.append(
-                Inspect(
-                    name=resp.name,
-                    cpu_avg=resp.cpu_avg,
-                    cpu_max=resp.cpu_max,
-                    memory_avg=resp.memory_avg,
-                    memory_max=resp.memory_max,
-                )
-            )
-
-    return results
+    return await _fetch_list("devices/device-inspect/", "巡检", InspectResp, to_inspect, timeout=300)
 
 
-async def fetch_line():
-    """线路接口旧项目未实现；返回空列表而不是 None，调用方无需特判。"""
-    return []
+async def fetch_line_flow():
+    """专线巡检：返回 (专线路数, 波分数)；线数对应旧项目的 message 条目数。
+
+    空 body 不算错，``LineFlowResp`` 带默认值，缺字段时采到全 0。
+    """
+    data = await _get_json("devices/line-flow/", "专线巡检", timeout=300, allow_empty=True)
+    resp = LineFlowResp.model_validate(data)
+    return LineFlow(lines=len(resp.message), wdm=resp.bofen_number)
+
+
+async def fetch_slb():
+    """千云 SLB 概数：实例数 + 监听数。"""
+    data = await _get_json("qianyun/get-slb-info/", "SLB", timeout=120)
+    resp = SlbResp.model_validate(data)
+    return Slb(instance=resp.slb_number, listener=resp.licencer_number)

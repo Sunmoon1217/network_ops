@@ -33,3 +33,26 @@ class Inspect(ExtraModel):
     cpu_max: int
     memory_avg: int
     memory_max: int
+
+
+class LineFlowResp(ExtraModel):
+    """专线巡检原始响应：message 是专线明细，zhuanxian/bofen_number 是线路与波分数。"""
+
+    message: list[dict] = []
+    zhuanxian_number: int = 0
+    bofen_number: int = 0
+
+
+class LineFlow(ExtraModel):
+    lines: int
+    wdm: int
+
+
+class SlbResp(ExtraModel):
+    slb_number: int
+    licencer_number: int
+
+
+class Slb(ExtraModel):
+    instance: int
+    listener: int
