@@ -69,9 +69,13 @@ onMounted(fetchAll)
 /** any 哨兵：归一固定成 0.0.0.0/0（与显式的 0.0.0.0/0 子网同键） */
 const isAnyAddr = (ip: string, prefix: number) => ip === '0.0.0.0' && prefix === 0
 
-/** 地址三段 → 展示串：any / `10.1.1.1-10.1.1.9`（范围）/ `10.0.0.0/24`（前缀） */
+/** 目的地址可能是域名；IP 文本才拼前缀/范围 */
+const isIpText = (value: string) => /^\d+\.\d+\.\d+\.\d+$/.test(value) || value.includes(':')
+
+/** 地址三段 → 展示串：any / 域名 / `10.1.1.1-10.1.1.9`（范围）/ `10.0.0.0/24`（前缀） */
 const addrLabel = (ip: string, prefix: number, rangeEnd: string) => {
   if (isAnyAddr(ip, prefix)) return 'any'
+  if (!isIpText(ip)) return ip
   if (rangeEnd) return `${ip} - ${rangeEnd}`
   return `${ip}/${prefix}`
 }

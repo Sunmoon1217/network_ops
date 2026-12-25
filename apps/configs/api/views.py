@@ -357,7 +357,7 @@ class GtmVServerViewSet(viewsets.ReadOnlyModelViewSet):
 class AddressBookViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = AddressBook.objects.select_related("device", "parent").all()
     serializer_class = AddressBookSerializer
-    search_fields = ("name", "device__hostname")
+    search_fields = ("name", "host", "device__hostname")
 
     def get_queryset(self):
         qs = super().get_queryset()

@@ -57,15 +57,21 @@ class _AbMatcher:
 
 
 def _preparse_addressbook(ab: AddressBook) -> _AbMatcher | None:
-    """把一条地址簿解析成匹配结构；字段缺失或格式非法时返回 None（该条永不命中）。"""
-    if ab.address_type == "host" and ab.ip_address:
+    """把一条地址簿解析成匹配结构；字段缺失或格式非法时返回 None。
+
+    ``host`` 类型是域名，不参与基于 IP 的路径匹配（返回 None）；单 IP 已归到
+    ``subnet``（前缀 32/128），按网段或单地址处理。
+    """
+    if ab.address_type == "subnet" and ab.ip_start:
         try:
-            return _AbMatcher("host", address=ipaddress.ip_address(ab.ip_address))
-        except ValueError:
-            return None
-    if ab.address_type == "subnet" and ab.ip_address and ab.ip_netmask:
-        try:
-            return _AbMatcher("subnet", network=ipaddress.ip_network(f"{ab.ip_address}/{ab.ip_netmask}", strict=False))
+            if ab.ip_netmask:
+                network = ipaddress.ip_network(f"{ab.ip_start}/{ab.ip_netmask}", strict=False)
+                return _AbMatcher("subnet", network=network)
+            start = ipaddress.ip_address(ab.ip_start)
+            end = ipaddress.ip_address(ab.ip_end or ab.ip_start)
+            if start == end:
+                return _AbMatcher("host", address=start)
+            return _AbMatcher("range", start=int(start), end=int(end))
         except ValueError:
             return None
     if ab.address_type == "range" and ab.ip_start and ab.ip_end:
@@ -268,16 +274,14 @@ class TraceIndex:
         ab = min((item for item in self._addressbooks if item.name == name), key=lambda item: item.pk, default=None)
         value: str | None = None
         if ab:
-            if ab.ip_address:
-                value = ab.ip_address
-            elif ab.ip_start:
-                value = ab.ip_start
+            if ab.ip_start:
+                value = str(ab.ip_start)
             else:
                 # children 已预取；这里显式按 pk 取首个，不依赖 children 的默认排序
                 children = self._ab_children.get(ab.pk) or []
                 child = min(children, key=lambda item: item.pk, default=None) if children else None
-                if child and child.ip_address:
-                    value = child.ip_address
+                if child and child.ip_start:
+                    value = str(child.ip_start)
         self._translated_ip[name] = value
         return value
 

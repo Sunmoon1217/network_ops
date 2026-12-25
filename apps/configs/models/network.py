@@ -410,18 +410,22 @@ class GtmVServer(ConfigBase):
 
 
 class AddressBook(ConfigBase):
-    """地址簿"""
+    """地址簿。
+
+    ``host`` 类型是域名（域名落 ``host`` 字段）；IP 形态都用 ``ip_start`` / ``ip_end``
+    表示——单 IP 归到 ``subnet``（前缀 32 / 128），子网带 ``ip_netmask``（前缀长度文本）。
+    """
 
     ADDRESS_TYPE_CHOICES = (
-        ("host", "主机"),
+        ("host", "域名"),
         ("subnet", "子网"),
         ("range", "地址范围"),
         ("addressbook", "地址簿"),
     )
     name = models.CharField(max_length=255, blank=True, null=True, verbose_name="名称")
     address_type = models.CharField(max_length=20, choices=ADDRESS_TYPE_CHOICES, verbose_name="地址类型")
-    ip_address = models.GenericIPAddressField(protocol="both", blank=True, null=True, verbose_name="地址")
-    ip_netmask = models.IntegerField(blank=True, null=True, verbose_name="子网掩码")
+    host = models.CharField(max_length=255, blank=True, default="", verbose_name="域名")
+    ip_netmask = models.CharField(max_length=10, blank=True, default="", verbose_name="前缀长度")
     ip_start = models.GenericIPAddressField(blank=True, null=True, verbose_name="起始地址")
     ip_end = models.GenericIPAddressField(blank=True, null=True, verbose_name="结束地址")
     parent = models.ForeignKey("self", on_delete=models.SET_NULL, null=True, blank=True, related_name="children", verbose_name="上级地址簿")

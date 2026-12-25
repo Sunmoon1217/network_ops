@@ -137,6 +137,30 @@ def test_search_matches_ip_and_port(client):
 
 
 @pytest.mark.django_db
+def test_domain_destination_flow_is_listed_and_searchable(client):
+    """目的域名流：dst_ip 存归一域名、后缀 0，搜索命中域名。"""
+    device = _device("_t_afapi_domain")
+    context = {
+        "device_id": device.pk,
+        "hostname": device.hostname,
+        "policy_pk": 1,
+        "policy_id": "1",
+        "name": "p-domain",
+        "action": "allow",
+        "order": 0,
+        "enabled": True,
+    }
+    key = ("10.0.0.1", 32, "", "*.example.com", 0, "", "tcp", "443", "", "", "allow")
+    upsert_flows([{"key": key, "contexts": {f"{device.pk}:1": context}}])
+
+    body = client.get(URL, {"search": "example.com"}).json()
+    assert body["count"] == 1
+    row = body["results"][0]
+    assert row["dst_ip"] == "*.example.com"
+    assert row["dst_prefix"] == 0
+
+
+@pytest.mark.django_db
 def test_old_version_hits_are_hidden(client):
     """旧策略 hash 的命中不算当前访问流（新版切换后、旧版清理前也不可见）。"""
     from analysis.models import AccessFlowHit, AccessFlowPolicy

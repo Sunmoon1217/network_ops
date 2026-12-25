@@ -8,6 +8,13 @@
 `from assets.models import X` 与 `app_label` 不变：模型类在包内换文件只影响 Python 路径，
 迁移只认 `app_label` + 模型名，历史迁移不受影响（2026-12 分组重构实测零迁移）。
 
+### 地址簿（`configs.AddressBook`）
+
+- `address_type="host"` 是**域名**（`host` 字段，如 `example.com` / `*.example.com`，由
+  `netops.utils.domain.canon_domain_or_none` 归一）；`ip_address` 列已删。
+- IP 形态统一用 `ip_start` / `ip_end`：单 IP 归 `subnet`（`ip_netmask="32"` / `"128"`），
+  子网带前缀长度文本，`range` 保持起止地址；`ip_netmask` 是文本列（展示/回溯用）。
+
 ### 模块分组（2026-12 重构）
 
 原 `network.py`（历史单文件 `models.py` 的搬运）按域拆成四个内聚文件；配置行

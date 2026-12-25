@@ -89,7 +89,7 @@ def test_covers_every_configbase_subclass():
 
     Interface.objects.create(device=device, interface="GE0/1")
     Vlan.objects.create(device=device, vid=10)
-    AddressBook.objects.create(device=device, name="any", address_type="host", ip_address="10.0.0.1")
+    AddressBook.objects.create(device=device, name="any", address_type="subnet", ip_start="10.0.0.1", ip_end="10.0.0.1", ip_netmask="32")
 
     _run("--all", "--yes")
 

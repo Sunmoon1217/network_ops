@@ -4,9 +4,38 @@ import ipaddress
 from logging import getLogger
 from typing import Any
 
+from netops.utils.domain import canon_domain_or_none
+
 from .base import BaseSaver, as_list, status_enabled
 
 logger = getLogger(__name__)
+
+
+def _single_ip_payload(ip: str) -> dict:
+    """单 IP 归一为 subnet（v4 /32、v6 /128），起止都写同一个地址。"""
+    version = ipaddress.ip_address(ip).version
+    return {"address_type": "subnet", "host": "", "ip_start": ip, "ip_end": ip, "ip_netmask": "32" if version == 4 else "128"}
+
+
+def _cidr_payload(network) -> dict:
+    """CIDR 网段 → 起止地址 + 前缀长度文本。"""
+    return {
+        "address_type": "subnet",
+        "host": "",
+        "ip_start": str(network.network_address),
+        "ip_end": str(network.broadcast_address),
+        "ip_netmask": str(network.prefixlen),
+    }
+
+
+def _domain_payload(domain: str) -> dict:
+    """域名地址条目：host 类型 + 域名，IP 字段留空。"""
+    return {"address_type": "host", "host": domain, "ip_start": None, "ip_end": None, "ip_netmask": ""}
+
+
+def _range_payload(start: str, end: str) -> dict:
+    return {"address_type": "range", "host": "", "ip_start": start, "ip_end": end, "ip_netmask": ""}
+
 
 # 各厂商表达"放行/拒绝"的用词不同，统一到 Policy.action 的 choices（allow / deny）
 _ACTION_ALIASES = {
@@ -68,7 +97,7 @@ class AddressBookSaver(BaseSaver):
             AddressBook,
             device,
             child_rows,
-            key_fields=("parent_id", "address_type", "ip_address", "ip_start"),
+            key_fields=("parent_id", "address_type", "host", "ip_start", "ip_end", "ip_netmask"),
             serializer_cls=AddressBookSerializer,
         )
         return (created + sub_created, updated + sub_updated)
@@ -89,9 +118,9 @@ class AddressBookSaver(BaseSaver):
             if payload:
                 payloads.append(payload)
         for value in self._values(body.get("host")):
-            address = self._safe_ip(value)
-            if address:
-                payloads.append({"address_type": "host", "ip_address": address})
+            payload = self._from_cidr_or_host(value)
+            if payload:
+                payloads.append(payload)
         for value in self._values(body.get("range")):
             payload = self._from_range(value)
             if payload:
@@ -113,20 +142,19 @@ class AddressBookSaver(BaseSaver):
         return as_list(value)
 
     def _from_cidr_or_host(self, value) -> dict | None:
-        """带 ``/`` 的当子网，否则当主机"""
-        text = str(value).strip()
+        """带 ``/`` 的当子网，否则依次按单 IP / 域名解析；非法返回 None。"""
+        text = str(value).strip().strip('"')
         if "/" in text:
             try:
                 network = ipaddress.ip_network(text, strict=False)
             except ValueError:
                 return None
-            return {
-                "address_type": "subnet",
-                "ip_address": str(network.network_address),
-                "ip_netmask": network.prefixlen,
-            }
+            return _cidr_payload(network)
         address = self._safe_ip(text)
-        return {"address_type": "host", "ip_address": address} if address else None
+        if address:
+            return _single_ip_payload(address)
+        domain = canon_domain_or_none(text)
+        return _domain_payload(domain) if domain else None
 
     def _from_range(self, value) -> dict | None:
         parts = [str(v) for v in self._values(value)]
@@ -135,7 +163,7 @@ class AddressBookSaver(BaseSaver):
         start, end = self._safe_ip(parts[0]), self._safe_ip(parts[1])
         if not start or not end:
             return None
-        return {"address_type": "range", "ip_start": start, "ip_end": end}
+        return _range_payload(start, end)
 
 
 class NatRuleSaver(BaseSaver):
@@ -180,7 +208,7 @@ class NatRuleSaver(BaseSaver):
         return (created, updated)
 
     def _ensure_address(self, device, value, name: str):
-        """把 IP 落成 AddressBook，供 NAT 规则的 M2M / 外键关联。
+        """把 IP 落成 AddressBook（单 IP 归 subnet），供 NAT 规则的 M2M / 外键关联。
 
         用 get_or_create 而不是覆盖：同名地址簿可能是人工维护的，不擅自改它的地址。
         """
@@ -189,12 +217,9 @@ class NatRuleSaver(BaseSaver):
         address = self._safe_ip(value)
         if not address:
             return None
-        book, _ = AddressBook.objects.get_or_create(
-            device=device,
-            name=name,
-            address_type="host",
-            defaults={"ip_address": address},
-        )
+        payload = _single_ip_payload(address)
+        defaults = {key: value for key, value in payload.items() if key != "address_type"}
+        book, _ = AddressBook.objects.get_or_create(device=device, name=name, address_type=payload["address_type"], defaults=defaults)
         return book
 
     def _describe(self, rule: dict) -> str:
@@ -497,25 +522,24 @@ class PolicySaver(BaseSaver):
             start, end = self._safe_ip(parts[0]), self._safe_ip(parts[1])
             if not start or not end:
                 return None
-            return {"name": f"{start}-{end}", "address_type": "range", "ip_start": start, "ip_end": end}
-        if kind == "host":
-            address = self._safe_ip(value)
-            return {"name": address, "address_type": "host", "ip_address": address} if address else None
+            return {"name": f"{start}-{end}", **_range_payload(start, end)}
 
-        # kind == "ip"：带 / 当子网，否则当主机
+        # kind == "ip"：带 / 当子网
         if "/" in value:
             try:
                 network = ipaddress.ip_network(value, strict=False)
             except ValueError:
                 return None
-            return {
-                "name": str(network),
-                "address_type": "subnet",
-                "ip_address": str(network.network_address),
-                "ip_netmask": network.prefixlen,
-            }
+            return {"name": str(network), **_cidr_payload(network)}
+
+        # kind == "host" / 不带 / 的 "ip"：单 IP 归 subnet，否则按域名
         address = self._safe_ip(value)
-        return {"name": address, "address_type": "host", "ip_address": address} if address else None
+        if address:
+            return {"name": address, **_single_ip_payload(address)}
+        domain = canon_domain_or_none(value)
+        if domain:
+            return {"name": domain, **_domain_payload(domain)}
+        return None
 
     def _collect_services(self, item: dict) -> list[str]:
         """取本条规则引用的服务名（单条规则内去重）。

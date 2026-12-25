@@ -38,7 +38,19 @@ def _device(hostname: str) -> Device:
 
 
 def _host(device: Device, ip: str) -> AddressBook:
-    return AddressBook.objects.create(device=device, name=f"h-{ip}", address_type="host", ip_address=ip)
+    version = ipaddress.ip_address(ip).version
+    return AddressBook.objects.create(
+        device=device,
+        name=f"h-{ip}",
+        address_type="subnet",
+        ip_start=ip,
+        ip_end=ip,
+        ip_netmask="32" if version == 4 else "128",
+    )
+
+
+def _domain(device: Device, host: str) -> AddressBook:
+    return AddressBook.objects.create(device=device, name=f"d-{host}", address_type="host", host=host)
 
 
 def _subnet(device: Device, cidr: str) -> AddressBook:
@@ -47,8 +59,9 @@ def _subnet(device: Device, cidr: str) -> AddressBook:
         device=device,
         name=f"s-{cidr}",
         address_type="subnet",
-        ip_address=str(network.network_address),
-        ip_netmask=network.prefixlen,
+        ip_start=str(network.network_address),
+        ip_end=str(network.broadcast_address),
+        ip_netmask=str(network.prefixlen),
     )
 
 
@@ -787,3 +800,52 @@ def device_policies_get(device, pk):
     from configs.signature import device_policies
 
     return device_policies(device).get(pk=pk)
+
+
+# 域名（仅目的侧）
+
+
+@pytest.mark.django_db
+def test_domain_destination_flows_into_key_and_normalizes():
+    """目的域名归一后进 dst_ip、前缀固定 0；通配符与精确域名是不同键。"""
+    device = _device("_t_af_domain")
+    src = _host(device, "10.0.0.1")
+    wildcard = _domain(device, "*.Example.COM.")
+    exact = _domain(device, "www.example.com")
+    svc = _service(device, "web", protocol="tcp", port="443")
+    _policy(device, "1", src=(src,), dst=(wildcard, exact), svc=(svc,))
+    rebuild_device(device)
+
+    keys = {_key(row) for row in _device_rows(device)}
+    assert ("10.0.0.1", 32, "", "*.example.com", 0, "", "tcp", "443", "", "", "allow") in keys
+    assert ("10.0.0.1", 32, "", "www.example.com", 0, "", "tcp", "443", "", "", "allow") in keys
+
+
+@pytest.mark.django_db
+def test_domain_source_is_rejected_and_does_not_amplify_to_any():
+    """源侧不支持域名：全是域名的策略不展开（不回退 any）；混合时只保留 IP 成员。"""
+    device = _device("_t_af_src_domain")
+    src_domain = _domain(device, "example.com")
+    src_ip = _host(device, "10.0.0.1")
+    dst = _host(device, "10.0.0.2")
+    _policy(device, "1", src=(src_domain,), dst=(dst,))
+    _policy(device, "2", src=(src_ip, src_domain), dst=(dst,), order=1)
+    rebuild_device(device)
+
+    rows = list(_device_rows(device))
+    assert rows, "混合源的策略仍应展开出 IP 流"
+    assert {row.src_ip for row in rows} == {"10.0.0.1"}
+    assert all(row.src_ip != "0.0.0.0" for row in rows), "含域名的源组不能放大成任意"
+
+
+@pytest.mark.django_db
+def test_address_book_hash_tracks_domain_members():
+    """域名成员进地址组 hash；归一后同域名的不同写法 hash 相同。"""
+    from configs.signature import address_book_hash
+
+    device = _device("_t_af_domain_hash")
+    upper = _domain(device, "*.Example.com")
+    lower = _domain(device, "*.example.com")
+    assert address_book_hash(upper) == address_book_hash(lower)
+    changed = _domain(device, "example.com")
+    assert address_book_hash(upper) != address_book_hash(changed)

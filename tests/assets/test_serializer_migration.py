@@ -28,10 +28,10 @@ def test_format_helpers_survive_merge():
     address = _format_address_entry(
         SimpleNamespace(
             address_type="subnet",
-            ip_start=None,
-            ip_end=None,
-            ip_address="10.0.0.0",
-            ip_netmask=24,
+            host="",
+            ip_start="10.0.0.0",
+            ip_end="10.0.0.255",
+            ip_netmask="24",
             name="办公网段",
         )
     )

@@ -63,7 +63,9 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 
 一条策略的三个维度是笛卡尔积（7×7×7 ≈ 343 行/策略），但**同一条访问流可能出现在多台
 设备、多条策略上**——所以唯一键是归一化后的**十一元组**（源 ip/prefix/range_end + 目的
-三段 + protocol/port/port2 + **service_name** + **action**）。命中关系拆成两张表：
+三段 + protocol/port/port2 + **service_name** + **action**）。目的三段的第一位可为域名
+（`dst_ip` 是文本列，域名形态固定 `(归一域名, 0, "")`，通配符 `*.` 前缀）；**源侧不支持
+域名**（遇域名成员过滤并告警，全为域名则整条策略不展开，不放大成 any）。命中关系拆成两张表：
 
 - `AccessFlowPolicy`：策略上下文快照，`(device_id, policy_pk)` 唯一，一条策略只存一份
   （hostname / policy_id / name / action / order / enabled）；`signature` 是**已应用策略
@@ -158,7 +160,8 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 `configs/signature.py` 是配置对象的**内容哈希**（通用入口 `object_hash(kind, payload)`：
 blake2b-128 hex 32 位，`kind` 区分对象域，后续 GTM/LTM 等对象域可复用）：
 
-- `address_book_hash`：归一展开后的地址三段集合（组递归展开、嵌套成员变化会传导）；
+- `address_book_hash`：归一展开后的地址三段集合（域名占 `(域名, 0, "")`；组递归展开、
+  嵌套成员变化会传导）；
 - `service_hash`：归一后的 `(protocol, port, port2, service_name)`（与展开同源）；
 - `policy_hash`：所引用地址簿/服务 hash 集合 + `action` + 上下文（含名称、order、enabled
   等，上下文变化也换 hash）→ 共享依赖变化自动传导到所有引用它的策略。**不包含 `policy_pk`**：

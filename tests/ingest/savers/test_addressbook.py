@@ -39,8 +39,7 @@ def test_address_book_parent_and_children():
     assert office.parent is None
     subnet = AddressBook.objects.get(device=device, parent=office)
     assert subnet.address_type == "subnet"
-    assert subnet.ip_address == "10.0.0.0"
-    assert subnet.ip_netmask == 24
+    assert (str(subnet.ip_start), str(subnet.ip_end), subnet.ip_netmask) == ("10.0.0.0", "10.0.0.255", "24")
 
 
 @pytest.mark.django_db
@@ -52,8 +51,8 @@ def test_host_and_range_entries():
     children = AddressBook.objects.filter(device=device, parent=web)
     assert children.count() == 3
 
-    hosts = sorted(str(ip) for ip in children.filter(address_type="host").values_list("ip_address", flat=True))
-    assert hosts == ["1.1.1.1", "2.2.2.2"]
+    singles = sorted((str(ip), prefix) for ip, prefix in children.filter(address_type="subnet").values_list("ip_start", "ip_netmask"))
+    assert singles == [("1.1.1.1", "32"), ("2.2.2.2", "32")]
 
     address_range = children.get(address_type="range")
     assert (str(address_range.ip_start), str(address_range.ip_end)) == ("3.3.3.1", "3.3.3.10")
@@ -79,7 +78,7 @@ def test_address_reference_goes_to_description():
 
     AddressBookSaver().save(device, parsed)
 
-    child = AddressBook.objects.get(device=device, address_type="host")
+    child = AddressBook.objects.get(device=device, ip_start="1.1.1.1")
     assert "引用: office, web" in child.description
 
 
@@ -90,20 +89,19 @@ def test_invalid_address_is_skipped():
     parsed = {"addresses": {"mixed": {"host": ["1.1.1.1", "not-an-ip"]}}}
 
     assert AddressBookSaver().save(device, parsed) == (2, 0)  # 1 个父 + 1 个有效子
-    assert AddressBook.objects.filter(device=device, address_type="host").count() == 1
+    assert AddressBook.objects.filter(device=device, address_type="subnet").count() == 1
 
 
 @pytest.mark.django_db
-def test_cidr_without_prefix_is_treated_as_host():
-    """不带 / 的 ip 按主机处理，带 / 的按子网处理"""
+def test_cidr_and_single_ip_become_subnet():
+    """带 / 的按子网（起止+前缀）；不带 / 的单 IP 归 subnet /32。"""
     device = Device.objects.create(hostname="_t_ab_cidr", device_type="firewall")
     parsed = {"addresses": {"mixed": {"ip": ["10.0.0.0/24", "10.0.0.5"]}}}
 
     AddressBookSaver().save(device, parsed)
 
-    entries = AddressBook.objects.filter(device=device, address_type__in=["subnet", "host"])
-    types = dict(entries.values_list("address_type", "ip_address"))
-    assert types == {"subnet": "10.0.0.0", "host": "10.0.0.5"}
+    entries = {(str(item.ip_start), str(item.ip_end), item.ip_netmask) for item in AddressBook.objects.filter(device=device, address_type="subnet")}
+    assert entries == {("10.0.0.0", "10.0.0.255", "24"), ("10.0.0.5", "10.0.0.5", "32")}
 
 
 @pytest.mark.django_db
@@ -115,7 +113,8 @@ def test_legacy_list_shape_with_name_field():
     assert AddressBookSaver().save(device, parsed) == (2, 0)
 
     parent = AddressBook.objects.get(device=device, name="legacy", address_type="addressbook")
-    assert AddressBook.objects.get(device=device, parent=parent).ip_address == "192.168.0.0"
+    child = AddressBook.objects.get(device=device, parent=parent)
+    assert (str(child.ip_start), str(child.ip_end), child.ip_netmask) == ("192.168.0.0", "192.168.0.255", "24")
 
 
 @pytest.mark.django_db
@@ -123,3 +122,18 @@ def test_empty_payload_is_noop():
     device = Device.objects.create(hostname="_t_ab_empty", device_type="firewall")
     assert AddressBookSaver().save(device, {}) == (0, 0)
     assert AddressBook.objects.filter(device=device).count() == 0
+
+
+@pytest.mark.django_db
+def test_domain_entries_use_host_field():
+    """host 关键字里域名进 host 字段并归一；同位置的 IP 仍归 subnet。"""
+    device = Device.objects.create(hostname="_t_ab_domain", device_type="firewall")
+    parsed = {"addresses": {"domains": {"host": ["Example.COM.", "*.Example.com", "10.0.0.9"]}}}
+
+    AddressBookSaver().save(device, parsed)
+
+    parent = AddressBook.objects.get(device=device, name="domains", address_type="addressbook")
+    children = AddressBook.objects.filter(device=device, parent=parent)
+    assert sorted(children.filter(address_type="host").values_list("host", flat=True)) == ["*.example.com", "example.com"]
+    ip_child = children.get(address_type="subnet")
+    assert (str(ip_child.ip_start), str(ip_child.ip_end), ip_child.ip_netmask) == ("10.0.0.9", "10.0.0.9", "32")

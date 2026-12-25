@@ -18,12 +18,15 @@ from typing import Any, Iterable
 
 from django.db.models import Prefetch
 
+from netops.utils.domain import canon_domain_or_none
+
 #: 协议维度的「任意」哨兵（protocol 字段的合法取值之一）
 ANY = "any"
 #: 地址维度的「任意」哨兵三段：0.0.0.0/0
 ANY_ADDR: tuple[str, int, str] = ("0.0.0.0", 0, "")
 
-#: 归一化后的地址三段：(ip, 前缀长度, 范围结束地址)
+#: 归一化后的地址三段：(ip 或域名, 前缀长度, 范围结束地址)
+#: 域名形态固定 `(域名, 0, "")`；源地址维度不应出现域名。
 AddrPart = tuple[str, int, str]
 #: 唯一键十一元组（展开结果的流键）
 ComboKey = tuple[str, int, str, str, int, str, str, str, str, str, str]
@@ -41,24 +44,50 @@ def host_part(ip: str) -> AddrPart:
     return (ip, 32 if ipaddress.ip_address(ip).version == 4 else 128, "")
 
 
-def addr_parts(book) -> list[AddrPart]:
-    """一条 AddressBook 记录 → 归一化后的地址三段列表（组会展开成多个成员）。"""
-    kind = book.address_type
-    if kind == "host":
-        ip = canon_ip(book.ip_address)
-        return [host_part(ip)] if ip else [ANY_ADDR]
-    if kind == "subnet":
-        if book.ip_address and book.ip_netmask is not None:
+def is_domain_part(part: AddrPart) -> bool:
+    """地址三段的第一位是否域名（非 IP；ANY 哨兵算 IP 形态）。"""
+    return canon_ip(part[0]) is None
+
+
+def _subnet_parts(book) -> list[AddrPart]:
+    """subnet 形态：有前缀按网段；无前缀但有起止按范围；否则按单 IP。"""
+    start = canon_ip(book.ip_start)
+    if not start:
+        return []
+    prefix_text = str(book.ip_netmask or "").strip()
+    if prefix_text:
+        try:
+            prefix = int(prefix_text)
+        except ValueError:
+            prefix = None
+        if prefix is not None:
             try:
-                network = ipaddress.ip_network(f"{book.ip_address}/{book.ip_netmask}", strict=False)
+                network = ipaddress.ip_network(f"{start}/{prefix}", strict=False)
                 return [(str(network.network_address), network.prefixlen, "")]
             except ValueError:
                 pass
-        ip = canon_ip(book.ip_address)
-        return [host_part(ip)] if ip else [ANY_ADDR]
+    end = canon_ip(book.ip_end)
+    if end and end != start:
+        return [(start, 0, end)]
+    return [host_part(start)]
+
+
+def addr_parts(book) -> list[AddrPart]:
+    """一条 AddressBook 记录 → 归一化后的地址三段列表（组会展开成多个成员）。
+
+    ``host`` 类型是域名，产出 ``(域名, 0, "")``；单 IP / 子网 / 范围都走 IP 三元组。
+    单条记录解析不出合法地址时返回空列表（不放大成 any），整体维度为空由
+    ``dim_parts`` 统一兜底。
+    """
+    kind = book.address_type
+    if kind == "host":
+        domain = canon_domain_or_none(book.host)
+        return [(domain, 0, "")] if domain else []
+    if kind == "subnet":
+        return _subnet_parts(book)
     if kind == "range":
         start, end = canon_ip(book.ip_start), canon_ip(book.ip_end)
-        return [(start, 0, end)] if start and end else [ANY_ADDR]
+        return [(start, 0, end)] if start and end else []
     if kind == "addressbook":
         parts: list[AddrPart] = []
         seen: set[AddrPart] = set()
