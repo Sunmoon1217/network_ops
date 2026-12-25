@@ -61,7 +61,7 @@ def _policy_diff(device) -> tuple[dict[int, str], list[int], list[int]]:
     return current, changed, removed
 
 
-def _apply_policies(device, current: dict[int, str], changed: list[int]):
+def _apply_policies(device, current: dict[int, str], changed: list[int], *, reset: bool = False):
     """按跨策略分片写库；返回 ``(flows, hits, 失败列表)``。
 
     同策略由设备锁 + 目标签名校验保证串行；分片写库失败不回滚其他已落库命中
@@ -93,6 +93,7 @@ def _apply_policies(device, current: dict[int, str], changed: list[int]):
             {policy.pk: current[policy.pk] for policy in policies},
             check_current=True,
             threads=threads,
+            reset=reset,
         )
     except Exception as exc:  # noqa: BLE001 - 收集后统一抛出
         errors.append((0, exc))
@@ -186,7 +187,7 @@ def rebuild_access_flows(self, stage_id):
                 removed_hits, removed_policies = delete_policy_state(device_id, removed)
                 logger.info("设备 %s 删除策略访问流状态: 策略=%d 命中=%d", device.hostname, removed_policies, removed_hits)
 
-            flows, hits, errors = _apply_policies(device, current, changed)
+            flows, hits, errors = _apply_policies(device, current, changed, reset=force)
             if errors:
                 detail = "；".join(f"策略 {policy_pk}: {exc}" if policy_pk else str(exc) for policy_pk, exc in errors)
                 update_stage_status(stage_id, "failed", error_message=detail[:2000])

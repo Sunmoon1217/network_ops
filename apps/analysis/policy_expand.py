@@ -353,6 +353,25 @@ def _delete_old_hits_for_rows(rows: list[AccessFlowPolicy]) -> int:
     return deleted
 
 
+def _clear_hits_for_policy_ids(policy_ids: Iterable[int]) -> int:
+    """清空一组策略行的全部命中并刷新受影响流的 has_hit，返回删除数（强制重建先清后写）。"""
+    ids = list(dict.fromkeys(int(policy_id) for policy_id in policy_ids))
+    deleted = 0
+    for start in range(0, len(ids), _CLEANUP_POLICY_BATCH):
+        group = ids[start : start + _CLEANUP_POLICY_BATCH]
+        while True:
+            hits = list(AccessFlowHit.objects.filter(policy_id__in=group).values_list("pk", "flow_key_id")[:_DELETE_BATCH])
+            if not hits:
+                break
+            pks = [item[0] for item in hits]
+            keys = [item[1] for item in hits]
+            with transaction.atomic():
+                count, _detail = AccessFlowHit.objects.filter(pk__in=pks).delete()
+                _refresh_has_hit(keys)
+            deleted += count or len(pks)
+    return deleted
+
+
 def _write_shard(rows_by_pk: dict[int, AccessFlowPolicy], targets: dict[int, str], shard: dict[ComboKey, list[int]]) -> tuple[int, int]:
     """一个分片：批量确保流行存在 + 批量写各策略命中（同一事务）。"""
     keys = list(shard.keys())
@@ -387,6 +406,7 @@ def apply_policies(
     check_current: bool = True,
     batch_size: int | None = None,
     threads: int | None = None,
+    reset: bool = False,
 ) -> PoliciesApplyResult:
     """把一批变化策略按跨策略分片写入访问流，最后批量切换签名。
 
@@ -394,6 +414,10 @@ def apply_policies(
     每片一个事务批量写流行与命中；首片同步写（小任务/单事务测试不启线程池），后续片按
     ``ACCESS_FLOW_WRITE_THREADS`` 并发写。全部片写完后校验各自目标签名（过期策略不切换
     并清掉本次新 hash 命中），批量更新 ``signature/context``，再批量清理旧版本命中。
+
+    ``reset=True``（强制重建）先清掉这些策略的旧命中再写——避免同版本 ``policy_hash`` 下
+    全量重写撞 ``INSERT IGNORE`` 重复键，同时保证被删掉的旧流命中不残留；代价是重建期间
+    该设备这部分访问流暂不可见（``has_hit`` 已回落）。
     """
     policy_list = list(policies)
     if not policy_list:
@@ -412,6 +436,17 @@ def apply_policies(
     )
 
     rows_by_pk = _ensure_policy_rows(device_id, [policy.pk for policy in policy_list])
+    cleared_hits = 0
+    if reset:
+        clear_started = time.perf_counter()
+        cleared_hits = _clear_hits_for_policy_ids([row.pk for row in rows_by_pk.values()])
+        logger.info(
+            "[访问流计时] 清空旧命中 设备=%s 策略=%d 命中=%d 耗时=%dms",
+            device.hostname,
+            len(rows_by_pk),
+            cleared_hits,
+            round((time.perf_counter() - clear_started) * 1000),
+        )
     shard: dict[ComboKey, list[int]] = {}
     pair_count = 0
     total_flows = 0
@@ -544,10 +579,10 @@ def apply_policies(
         row.signature = target
         row.context = _context_of(policy)
         valid_rows.append(row)
-        if previous and previous != target:
+        if not reset and previous and previous != target:
             cleanup_rows.append(row)
 
-    deleted_hits = 0
+    deleted_hits = cleared_hits
     if valid_rows:
         with transaction.atomic():
             AccessFlowPolicy.objects.bulk_update(valid_rows, ["signature", "context"], batch_size=500)
@@ -715,16 +750,16 @@ def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
     return (created_flows, 0)
 
 
-def rebuild_device(device) -> tuple[int, int]:
+def rebuild_device(device, *, threads: int | None = None) -> tuple[int, int]:
     """一台设备的完整重建（同步、进程内，``--sync`` / 测试入口）。
 
-    逐策略按当前内容签名写入（不校验 ConfigSignature），并删除已不存在的策略快照；
-    流表不清理，返回 ``(新建流数, 0)``。
+    按当前内容签名全量重写（先清旧命中、忽略 ConfigSignature），并删除已不存在的策略
+    快照；流表不清理，返回 ``(新建流数, 0)``。``threads=None`` 时用运行级配置。
     """
     started = time.perf_counter()
     policies = list(_device_policies(device))
     hashes = {policy.pk: policy_hash(policy) for policy in policies}
-    result = apply_policies(device, policies, hashes, check_current=False, threads=1)
+    result = apply_policies(device, policies, hashes, check_current=False, threads=threads, reset=True)
     created_total = result.created_flows
     stale_pks = list(AccessFlowPolicy.objects.filter(device_id=device.pk).exclude(policy_pk__in=list(hashes)).values_list("policy_pk", flat=True))
     if stale_pks:
