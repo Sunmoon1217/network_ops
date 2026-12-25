@@ -140,7 +140,7 @@ def test_retry_seconds_and_write_defaults_are_valid():
     assert SETTING_DEFAULTS["ACCESS_FLOW_RETRY_SECONDS"] == 2
     assert isinstance(SETTING_DEFAULTS["ACCESS_FLOW_WRITE_THREADS"], int)
     assert SETTING_DEFAULTS["ACCESS_FLOW_WRITE_THREADS"] >= 1
-    assert SETTING_DEFAULTS["ACCESS_FLOW_WRITE_BATCH"] > 0
+    assert SETTING_DEFAULTS["ACCESS_FLOW_SHARD_SIZE"] > 0
 
 
 def test_expected_retry_log_filter_drops_expected_waits_only():
@@ -301,7 +301,7 @@ def test_thread_pool_applies_multiple_policies(stage_factory, monkeypatch):
     real_get_int = config.get_int
 
     def _get_int(key: str) -> int:
-        if key in ("ACCESS_FLOW_WRITE_THREADS", "ACCESS_FLOW_WRITE_BATCH"):
+        if key in ("ACCESS_FLOW_WRITE_THREADS", "ACCESS_FLOW_SHARD_SIZE"):
             return 2
         return real_get_int(key)
 

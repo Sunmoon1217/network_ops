@@ -88,7 +88,7 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 
 ### 跨策略分片写库（`apply_policies`）
 
-变化策略的展开结果合并成固定大小分片（`ACCESS_FLOW_WRITE_BATCH` 个流键/片，片内可含
+变化策略的展开结果合并成固定大小分片（`ACCESS_FLOW_SHARD_SIZE` 个流键/片，片内可含
 多条策略），减少逐策略小批量写造成的 IO 往返：
 
 1. 批量取/建这批策略的 `AccessFlowPolicy` 行（新建时以 `signature=""` 占位，未切换前
@@ -212,7 +212,7 @@ celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，�
   `DeviceBusyWaitError` + `self.retry`（间隔 `ACCESS_FLOW_RETRY_SECONDS` 默认 2s，150 次上限），
   重试耗尽时把阶段明确置 `failed`（不再留在 running）；`netops.celery` 的过滤器在 Celery
   日志配置/prefork 子进程初始化后重挂，正常等待的 retry 行不刷屏；
-- **分片并发**：`ACCESS_FLOW_WRITE_BATCH`（默认 5000 流键/片）把变化策略的展开结果跨策略
+- **分片并发**：`ACCESS_FLOW_SHARD_SIZE`（默认 5000 流键/片）把变化策略的展开结果跨策略
   合并；首片同步写，后续片由 `ACCESS_FLOW_WRITE_THREADS`（默认 4）线程池并发写，每线程
   独立 Django DB 连接、结束 `connection.close()`。片间共享点只有 `AccessFlow` 的唯一
   `key_hash`（`INSERT IGNORE` 安全）与 InnoDB 唯一索引锁等待/死锁（需事务重试）；
