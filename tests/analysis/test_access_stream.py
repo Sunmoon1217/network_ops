@@ -18,6 +18,7 @@ from analysis.access_stream import (
     encode_message,
     handle_message,
     publish,
+    signature_key,
 )
 from analysis.management.commands.access_flow_consumer import Command as ConsumerCommand
 from analysis.policy_expand import collect_device_flows
@@ -65,6 +66,83 @@ def test_encode_decode_roundtrip_preserves_keys_and_contexts():
     assert context["device_id"] == device.pk
     assert context["hostname"] == device.hostname
     assert context["policy_id"] == "1"
+
+
+@pytest.mark.django_db
+def test_encode_decode_roundtrip_preserves_signatures_and_delta():
+    device = _device("_t_as_sig_rt")
+    _seed_policy(device)
+    fields = encode_message(
+        device,
+        collect_device_flows(device),
+        signatures='{"1":"abc"}',
+        mode="delta",
+        delta={"changed": [1], "removed": [2]},
+    )
+    batch = decode_batch(fields)
+    assert batch.signatures == '{"1":"abc"}'
+    assert batch.mode == "delta"
+    assert batch.changed_pks == [1]
+    assert batch.removed_pks == [2]
+
+
+@pytest.mark.django_db
+def test_handle_message_records_signature_after_success():
+    device = _device("_t_as_sig_rec")
+    _seed_policy(device)
+    client = _FakeClient()
+    fields = encode_message(device, collect_device_flows(device), signatures='{"1":"abc"}')
+    handle_message(fields, client=client)
+    assert client.kv[signature_key(device.pk)] == '{"1":"abc"}'
+
+
+@pytest.mark.django_db
+def test_multi_chunk_writes_signature_only_on_last(monkeypatch):
+    monkeypatch.setattr("analysis.access_stream._chunk_rows", lambda: 1)
+    monkeypatch.setattr("analysis.access_stream._chunk_bytes", lambda: 1024 * 1024)
+    device = _device("_t_as_sig_multi")
+    policy = _seed_policy(device)
+    extra = AddressBook.objects.create(device=device, name="s2", address_type="host", ip_address="10.0.0.9")
+    policy.source_addresses.add(extra)
+    flows = collect_device_flows(device)
+    chunks = [fields for fields, _count in encode_chunks(device, flows, batch_id="500", signatures='{"1":"sig"}')]
+    client = _FakeClient()
+
+    handle_message(chunks[0], client=client)
+    assert signature_key(device.pk) not in client.kv, "首片成功还不能标记整机签名"
+    handle_message(chunks[1], client=client)
+    assert client.kv[signature_key(device.pk)] == '{"1":"sig"}'
+
+
+@pytest.mark.django_db
+def test_delta_message_replaces_only_changed_policy():
+    import json
+
+    from analysis.models import AccessFlow
+    from analysis.policy_expand import iter_selected_flows
+
+    device = _device("_t_as_delta")
+    policy = _seed_policy(device)
+    handle_message(_message(device))
+
+    new_src = AddressBook.objects.create(device=device, name="s2", address_type="host", ip_address="10.0.0.9")
+    policy.source_addresses.set([new_src])
+    flows = list(iter_selected_flows(device, [policy.pk]))
+    signatures = json.dumps({str(policy.pk): "new"})
+    fields = encode_message(
+        device,
+        flows,
+        batch_id="700",
+        mode="delta",
+        delta={"changed": [policy.pk], "removed": []},
+        signatures=signatures,
+    )
+    client = _FakeClient()
+    handle_message(fields, client=client)
+
+    assert list(AccessFlow.objects.filter(hits__policy__device_id=device.pk).values_list("src_ip", flat=True)) == ["10.0.0.9"]
+    assert not AccessFlow.objects.filter(src_ip="10.0.0.1").exists()
+    assert client.kv[signature_key(device.pk)] == signatures
 
 
 def test_decode_legacy_nine_tuple_key_pads_action():

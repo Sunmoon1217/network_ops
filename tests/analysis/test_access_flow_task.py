@@ -61,12 +61,13 @@ def enable_access_flow_dispatch(monkeypatch):
 def stage_factory(db):
     """建一条「访问流重建」任务及其唯一阶段。"""
 
-    def _make(target_id=1, target_type="device"):
+    def _make(target_id=1, target_type="device", params=None):
         task = Task.objects.create(
             task_type=settings.ACCESS_FLOW_TASK_TYPE,
             target_type=target_type,
             target_id=target_id,
             target_label="_t_af_task",
+            params=params or {},
         )
         return Stage.objects.create(task=task, stage_type=settings.ACCESS_FLOW_TASK_TYPE)
 
@@ -162,7 +163,8 @@ def test_success_marks_stage_and_task_done(monkeypatch, stage_factory):
 
     monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
     monkeypatch.setattr("analysis.policy_expand.iter_device_flows", lambda _device: ["flow-1", "flow-2"])
-    monkeypatch.setattr("analysis.access_stream.publish", lambda d, flows: published.append((d.pk, list(flows))) or 2)
+    monkeypatch.setattr("analysis.access_stream.stored_signature", lambda _client, _device_id: None)
+    monkeypatch.setattr("analysis.access_stream.publish", lambda d, flows, **kwargs: published.append((d.pk, list(flows), kwargs)) or 2)
 
     @contextmanager
     def _free(_device_id, timeout=600):
@@ -179,7 +181,71 @@ def test_success_marks_stage_and_task_done(monkeypatch, stage_factory):
     assert stage.output_data == {"flows": 2}
     assert task.status == "success"
     assert task.completed_at is not None
-    assert published == [(device.pk, ["flow-1", "flow-2"])]
+    assert published == [(device.pk, ["flow-1", "flow-2"], {"signatures": "{}"})]
+
+
+@pytest.mark.django_db
+def test_unchanged_signature_skips_publish(monkeypatch, stage_factory):
+    """每策略签名与基线一致：未变策略不展开、不投递，阶段直接 success + skipped。"""
+    from assets.models import Device
+
+    device = Device.objects.create(hostname="_t_af_sig_skip", device_type="firewall")
+    stage = stage_factory(target_id=device.pk, params={"policy_hashes": {"1": "same", "2": "same2"}})
+    published: list = []
+
+    monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
+    monkeypatch.setattr("analysis.access_stream.stored_signature", lambda _client, _device_id: {1: "same", 2: "same2"})
+    monkeypatch.setattr("analysis.access_stream.publish", lambda *args, **kwargs: published.append(1) or 0)
+
+    @contextmanager
+    def _free(_device_id, timeout=600):
+        yield True
+
+    monkeypatch.setattr("analysis.access_stream.device_lock", _free)
+
+    assert rebuild_access_flows(stage.pk) == 0
+
+    assert published == []
+    stage.refresh_from_db()
+    assert stage.status == "success"
+    assert stage.output_data == {"skipped": "策略未变化"}
+
+
+@pytest.mark.django_db
+def test_delta_publishes_only_changed_and_removed_policies(monkeypatch, stage_factory):
+    """有基线且部分变化：只展开/投递变化策略，已删除策略随 delta 下发。"""
+    from assets.models import Device
+
+    device = Device.objects.create(hostname="_t_af_delta", device_type="firewall")
+    stage = stage_factory(target_id=device.pk, params={"policy_hashes": {"1": "new", "2": "same"}})
+    captured: dict = {}
+
+    def _publish(_device, flows, **kwargs):
+        captured["flows"] = list(flows)
+        captured["kwargs"] = kwargs
+        return 2
+
+    monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
+    monkeypatch.setattr("analysis.access_stream.stored_signature", lambda _client, _device_id: {1: "old", 2: "same", 3: "gone"})
+    monkeypatch.setattr("analysis.policy_expand.iter_selected_flows", lambda _device, pks: [f"flow-{pk}" for pk in pks])
+    monkeypatch.setattr("analysis.access_stream.publish", _publish)
+
+    @contextmanager
+    def _free(_device_id, timeout=600):
+        yield True
+
+    monkeypatch.setattr("analysis.access_stream.device_lock", _free)
+
+    assert rebuild_access_flows(stage.pk) == 2
+
+    assert captured["flows"] == ["flow-1"]
+    kwargs = captured["kwargs"]
+    assert kwargs["mode"] == "delta"
+    assert kwargs["delta"] == {"changed": [1], "removed": [3]}
+    assert kwargs["signatures"] == '{"1":"new","2":"same"}'
+    stage.refresh_from_db()
+    assert stage.status == "success"
+    assert stage.output_data == {"flows": 2, "delta": {"changed": 1, "removed": 1}}
 
 
 @pytest.mark.django_db

@@ -231,6 +231,69 @@ def test_expand_is_cartesian_product_with_single_context():
 
 
 @pytest.mark.django_db
+def test_device_policy_hashes_stable_and_track_changes():
+    """对象 hash（addressbook/service）+ policy 引用它们：任一对象变化都传导到策略签名。"""
+    from configs.signature import address_book_hash, device_policy_hashes, service_hash
+
+    device = _device("_t_af_sig")
+    child = _host(device, "10.0.0.1")
+    group = _group(device, "grp", (child,))
+    dst = _host(device, "10.0.0.2")
+    svc = _service(device, "http", protocol="tcp", port="80")
+    policy = _policy(device, "1", src=(group,), dst=(dst,), svc=(svc,))
+
+    first = device_policy_hashes(device)
+    assert device_policy_hashes(device) == first
+    assert set(first) == {policy.pk}
+    group_hash = address_book_hash(group)
+    service_sig = service_hash(svc)
+
+    extra = _host(device, "10.0.0.9")
+    AddressBook.objects.filter(pk=extra.pk).update(parent=group)
+    group = AddressBook.objects.get(pk=group.pk)
+    assert address_book_hash(group) != group_hash, "地址组新增成员应改变对象 hash"
+    second = device_policy_hashes(device)
+    assert second != first, "引用对象 hash 变化应传导到策略签名"
+
+    Policy.objects.filter(pk=policy.pk).update(enabled=False)
+    third = device_policy_hashes(device)
+    assert third != second, "策略 context 变化应改变签名"
+
+    Service.objects.filter(pk=svc.pk).update(port="8080")
+    assert service_hash(Service.objects.get(pk=svc.pk)) != service_sig, "服务端口变化应改变对象 hash"
+    assert device_policy_hashes(device) != third, "服务 hash 变化应传导到策略签名"
+
+
+@pytest.mark.django_db
+def test_reset_policies_replaces_only_target_policy():
+    """策略增量：只删/写变化策略的命中，未变策略与共享流保留。"""
+    from analysis.policy_expand import iter_selected_flows, prune_empty_flows, reset_policies
+
+    device = _device("_t_af_delta")
+    src1, src2, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.5"), _host(device, "10.0.0.2")
+    svc = _service(device, "http", protocol="tcp", port="80")
+    policy1 = _policy(device, "1", src=(src1,), dst=(dst,), svc=(svc,))
+    policy2 = _policy(device, "2", src=(src2,), dst=(dst,), svc=(svc,), order=1)
+    rebuild_device(device)
+
+    new_src = _host(device, "10.0.0.9")
+    policy1.source_addresses.set([new_src])
+    flows = list(iter_selected_flows(device, [policy1.pk]))
+    _created, _updated, candidates = reset_policies(device.pk, flows, [policy1.pk], [])
+    prune_empty_flows(candidates)
+
+    assert set(AccessFlow.objects.filter(hits__policy__policy_pk=policy1.pk).values_list("src_ip", flat=True)) == {"10.0.0.9"}
+    assert set(AccessFlow.objects.filter(hits__policy__policy_pk=policy2.pk).values_list("src_ip", flat=True)) == {"10.0.0.5"}
+
+    # 删除策略：命中与快照消失，空流被清理，另一条策略不动
+    _created, _updated, candidates = reset_policies(device.pk, [], [], [policy2.pk])
+    prune_empty_flows(candidates)
+    assert not AccessFlowHit.objects.filter(policy__policy_pk=policy2.pk).exists()
+    assert not AccessFlowPolicy.objects.filter(device_id=device.pk, policy_pk=policy2.pk).exists()
+    assert set(AccessFlow.objects.filter(hits__policy__device_id=device.pk).values_list("src_ip", flat=True)) == {"10.0.0.9"}
+
+
+@pytest.mark.django_db
 def test_upsert_merges_same_key_across_devices():
     """跨设备同键聚合成一行：contexts 两条、device_ids 两台——聚合审计的前提"""
     key = ("10.0.0.1", 32, "", "10.0.0.2", 32, "", "tcp", "80", "", "", "allow")

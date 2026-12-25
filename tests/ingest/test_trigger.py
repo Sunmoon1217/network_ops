@@ -112,12 +112,15 @@ def test_policy_saver_triggers_rebuild(settings, monkeypatch, django_capture_on_
             {"rules": [{"rule_id": "1", "action": "permit", "src-ip": ["192.168.1.1"], "dst-host": ["10.0.0.1"]}]},
         )
 
-    assert calls == [
-        (
-            settings.ACCESS_FLOW_TASK_TYPE,
-            {"target_type": "device", "target_id": device.pk, "target_label": device.hostname},
-        )
-    ]
+    assert len(calls) == 1
+    task_type, kwargs = calls[0]
+    assert task_type == settings.ACCESS_FLOW_TASK_TYPE
+    assert kwargs["target_type"] == "device"
+    assert kwargs["target_id"] == device.pk
+    assert kwargs["target_label"] == device.hostname
+    policy_hashes = kwargs["params"]["policy_hashes"]
+    assert len(policy_hashes) == 1, "每策略签名随任务参数下发，worker 据此做增量 diff"
+    assert all(len(sig) == 32 for sig in policy_hashes.values())
 
 
 @pytest.mark.django_db

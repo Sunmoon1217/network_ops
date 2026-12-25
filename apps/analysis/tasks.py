@@ -7,6 +7,7 @@ configs 侧只调 ``core.tasks.create_task``，不 import 本模块（依赖方�
 参数取舍与背压理由见 handbook/analysis.md
 """
 
+import json
 import logging
 
 from celery import shared_task
@@ -24,6 +25,61 @@ class BackpressureWaitError(Exception):
 
 class DeviceBusyWaitError(Exception):
     """同设备重建锁被占（预期等待）：同上。"""
+
+
+def _task_policy_hashes(task, device) -> dict[int, str]:
+    """任务参数里的每策略签名（PolicySaver 写库后算好下发）；缺省回退按当前模型算。"""
+    from configs.signature import device_policy_hashes
+
+    params = getattr(task, "params", None) or {}
+    raw = params.get("policy_hashes") if isinstance(params, dict) else None
+    if isinstance(raw, dict) and raw:
+        try:
+            return {int(pk): str(sig) for pk, sig in raw.items()}
+        except (TypeError, ValueError):
+            pass
+    return device_policy_hashes(device)
+
+
+def _deliver_incremental(device, task, stage_id, retry_seconds: int, retry):
+    """按每策略签名与基线 diff：未变跳过、变化策略只发增量；无基线回退整机全量。
+
+    返回 ``(published, 是否已收尾)``：已收尾（跳过/增量）时调用方直接返回；False 时继续整机发布。
+    """
+    from analysis.access_stream import get_redis, publish, stored_signature
+    from analysis.policy_expand import iter_device_flows, iter_selected_flows
+    from core.tasks import update_stage_status
+
+    current = _task_policy_hashes(task, device)
+    signatures_json = json.dumps({str(pk): sig for pk, sig in sorted(current.items())}, sort_keys=True, separators=(",", ":"))
+    try:
+        stored = stored_signature(get_redis(), device.pk)
+    except Exception:
+        stored = None
+
+    if stored is not None:
+        added = sorted(pk for pk in current if pk not in stored)
+        removed = sorted(pk for pk in stored if pk not in current)
+        changed = sorted(pk for pk in current if pk in stored and current[pk] != stored[pk])
+        if not added and not removed and not changed:
+            logger.info("设备 %s 策略未变化，跳过访问流重建: stage=%s", device.hostname, stage_id)
+            update_stage_status(stage_id, "success", output_data={"skipped": "策略未变化"})
+            return (0, True)
+        targets = sorted({*added, *changed})
+        delta = {"changed": targets, "removed": removed}
+        try:
+            published = publish(device, iter_selected_flows(device, targets), signatures=signatures_json, mode="delta", delta=delta)
+        except Exception as exc:
+            raise retry(exc=exc, countdown=retry_seconds)
+        logger.info("设备 %s 访问流增量已投递: 变化策略=%d 删除策略=%d 流=%s", device.hostname, len(targets), len(removed), published)
+        update_stage_status(stage_id, "success", output_data={"flows": published, "delta": {"changed": len(targets), "removed": len(removed)}})
+        return (published, True)
+
+    try:
+        published = publish(device, iter_device_flows(device), signatures=signatures_json)
+    except Exception as exc:
+        raise retry(exc=exc, countdown=retry_seconds)
+    return (published, False)
 
 
 @shared_task(
@@ -64,8 +120,7 @@ def rebuild_access_flows(self, stage_id):
         update_stage_status(stage_id, "failed", error_message="任务缺少设备目标")
         raise ValueError("访问流重建任务缺少设备目标")
 
-    from analysis.access_stream import backlog, device_lock, publish
-    from analysis.policy_expand import iter_device_flows
+    from analysis.access_stream import backlog, device_lock
     from assets.models import Device
 
     retry_seconds = max(1, config.get_int("ACCESS_FLOW_RETRY_SECONDS"))
@@ -96,11 +151,10 @@ def rebuild_access_flows(self, stage_id):
                 update_stage_status(stage_id, "success", output_data={"skipped": "设备已删除"})
                 return 0
 
-            try:
-                published = publish(device, iter_device_flows(device))
-            except Exception as exc:
-                # redis 不可达等瞬时故障：转成重试，acks_late 兜底（进程死了也能重投）
-                raise self.retry(exc=exc, countdown=retry_seconds)
+            # 按策略签名 diff：未变跳过、变化策略只重建相关流；无基线回退整机全量
+            published, finished = _deliver_incremental(device, task, stage_id, retry_seconds, self.retry)
+            if finished:
+                return published
     except (Retry, BackpressureWaitError, DeviceBusyWaitError):
         # 让路重试：阶段/任务都保持 running，由 Celery 重投同一阶段
         raise
