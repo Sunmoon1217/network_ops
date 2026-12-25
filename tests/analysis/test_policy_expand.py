@@ -953,8 +953,8 @@ def test_apply_policies_reapply_cleans_old_hits():
 
 
 @pytest.mark.django_db
-def test_force_same_signature_diffs_only_changed_hits():
-    """强制重建且签名未变：只补缺失命中和删多余命中，不重写已有命中。"""
+def test_force_same_signature_clears_and_rewrites():
+    """强制重建且签名未变：清空该策略旧命中后按展开重写，多余命中随之清掉。"""
     from analysis.policy_expand import apply_policies
     from configs.signature import device_policies, policy_hash
 
