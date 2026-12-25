@@ -407,3 +407,16 @@ CODE_IMAGE=network-ops-code:<旧SHA> docker compose -f docker/compose.yml up -d 
 
 换源构建加 `--build-arg APT_MIRROR=... --build-arg UV_DEFAULT_INDEX=...`（uv 不读 pip 配置，
 换源后必须重新 `uv lock`，见 [`settings.md`](settings.md) 与技能 `uv-package-and-lockfile`）。
+
+### 静态资源与流式警告（`netops/whitenoise_asgi.py`）
+
+UvicornWorker 跑 ASGI 时，Django 的 `ASGIHandler` 对每个 `streaming=True` 的响应都按异步消费；
+whitenoise 命中静态文件返回的 `WhiteNoiseFileResponse` 携带**同步**文件迭代器，于是每请求一次就
+打一条 `Warning: StreamingHttpResponse must consume synchronous iterators...`（伴随全量缓冲，
+内容本身不会坏）。实测只有**非 `text/*` 后缀**才告警（`.js.map` / 无扩展名 `LICENSE`；
+`.LICENSE.txt` 判 `text/plain` 反而静默），所以它出现得很稀疏。
+
+`NetopsWhiteNoiseMiddleware` 把该响应物化（`streaming=False` + 一次读入设 `content`），让
+handler 走非流式发送路径——与原警告路径行为等价（本来就是 `sync_to_async(list)` 全量缓冲），
+只是不再告警；静态文件体积小，无内存风险。WSGI（`manage.py runserver` 的 WSGI 模式、gunicorn
+sync worker）不经过这条路径，不受影响。上游若给 whitenoise 加上原生 ASGI 支持，本模块可整体删除。

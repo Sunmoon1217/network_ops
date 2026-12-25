@@ -6,7 +6,7 @@ from django.conf import settings
 def test_whitenoise_middleware_sits_right_after_security():
     """whitenoise 必须紧跟 SecurityMiddleware（官方要求，也保证在会话/CSRF 之前拦截 /static/）。"""
     middleware = settings.MIDDLEWARE
-    assert middleware.index("whitenoise.middleware.WhiteNoiseMiddleware") == middleware.index("django.middleware.security.SecurityMiddleware") + 1
+    assert middleware.index("netops.whitenoise_asgi.NetopsWhiteNoiseMiddleware") == middleware.index("django.middleware.security.SecurityMiddleware") + 1
 
 
 def test_static_storage_is_whitenoise_compressed():
