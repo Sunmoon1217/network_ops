@@ -34,6 +34,10 @@ ANY_ADDR: tuple[str, int, str] = ("0.0.0.0", 0, "")
 _CHUNK = 500
 #: 命中关系一次 bulk 写入/更新的批量
 _HIT_BATCH = 500
+#: 流关系一次 INSERT 的批量（行数多、单行小，放大到 2000 少几轮写入）
+_HIT_WRITE_BATCH = 2000
+#: 关系写入前按 flow_key 排序分组的流数上限（整片 6500 行一次排序，太大时分段控内存）
+_HIT_GROUP = 5000
 #: 空流清理的 id 批量（比 _CHUNK 大：孤儿判定走 pk + 命中表索引，批量大些少几轮）
 _PRUNE_CHUNK = 2000
 #: key_hash 单列 IN 查询的批量（比 _CHUNK 大：单列 IN 2000 个参数约 70KB，少几轮往返）
@@ -367,15 +371,15 @@ def _upsert_hits(flow_keys: dict[ComboKey, str], policy_map: dict[tuple[int, int
 
     flow 身份是 ``key_hash``，policy 仍是快照代理 id；同一 ``(flow_key, policy)`` 跨片
     不会重复（片内按流键聚合），重放/重投由唯一约束忽略。因为不查已有关系，无法精确
-    统计「变更流数」（``updated`` 恒 0）。每块先按 ``flow_key`` 排序再插入，缓解随机
-    hash 导致 ``(flow_key, policy)`` 唯一索引页分裂（前几片慢的根因之一）。
+    统计「变更流数」（``updated`` 恒 0）。整片按 ``flow_key`` 排序后分组写入（2000 行/
+    批），减少往返并缓解随机 hash 在 ``(flow_key, policy)`` 唯一索引上的页分裂。
     """
-    keys = list(merged)
+    ordered = sorted(merged, key=lambda item: flow_keys[item])
     written = 0
-    for start in range(0, len(keys), _CHUNK):
-        chunk = sorted(keys[start : start + _CHUNK], key=lambda item: flow_keys[item])
+    for start in range(0, len(ordered), _HIT_GROUP):
+        group = ordered[start : start + _HIT_GROUP]
         desired: dict[tuple[str, int], AccessFlowHit] = {}
-        for key in chunk:
+        for key in group:
             flow_key = flow_keys[key]
             for context_key, context in merged[key]["contexts"].items():
                 device_id, policy_pk = _hit_identity(context_key, context)
@@ -383,7 +387,7 @@ def _upsert_hits(flow_keys: dict[ComboKey, str], policy_map: dict[tuple[int, int
                 desired[(flow_key, policy_row_id)] = AccessFlowHit(flow_key_id=flow_key, policy_id=policy_row_id)
         if desired:
             rows = sorted(desired.values(), key=lambda row: (row.flow_key_id, row.policy_id))
-            AccessFlowHit.objects.bulk_create(rows, batch_size=_HIT_BATCH, ignore_conflicts=True)
+            AccessFlowHit.objects.bulk_create(rows, batch_size=_HIT_WRITE_BATCH, ignore_conflicts=True)
             written += len(rows)
     return written
 
