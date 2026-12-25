@@ -368,21 +368,36 @@ def _delete_old_hits_for_rows(rows: list[AccessFlowPolicy]) -> int:
 
 
 def _clear_hits_for_policy_ids(policy_ids: Iterable[int]) -> int:
-    """清空一组策略行的全部命中并刷新受影响流的 has_hit，返回删除数（强制重建先清后写）。"""
+    """清空一组策略行的全部命中并刷新受影响流的 has_hit，返回删除数（强制重建先清后写）。
+
+    按策略组分批：先收集受影响 flow_key，再整组一条 DELETE（不再是逐 5000 行 fetch+delete
+    的多轮往返），提交后再分批刷新 has_hit。
+    """
     ids = list(dict.fromkeys(int(policy_id) for policy_id in policy_ids))
     deleted = 0
+    collect_ms = delete_ms = refresh_ms = 0
     for start in range(0, len(ids), _CLEANUP_POLICY_BATCH):
         group = ids[start : start + _CLEANUP_POLICY_BATCH]
-        while True:
-            hits = list(AccessFlowHit.objects.filter(policy_id__in=group).values_list("pk", "flow_key_id")[:_DELETE_BATCH])
-            if not hits:
-                break
-            pks = [item[0] for item in hits]
-            keys = [item[1] for item in hits]
-            with transaction.atomic():
-                count, _detail = AccessFlowHit.objects.filter(pk__in=pks).delete()
-                _refresh_has_hit(keys)
-            deleted += count or len(pks)
+        collect_started = time.perf_counter()
+        with transaction.atomic():
+            keys = list(AccessFlowHit.objects.filter(policy_id__in=group).order_by().values_list("flow_key_id", flat=True).distinct())
+            collect_ms += (time.perf_counter() - collect_started) * 1000
+            delete_started = time.perf_counter()
+            count, _detail = AccessFlowHit.objects.filter(policy_id__in=group).delete()
+            delete_ms += (time.perf_counter() - delete_started) * 1000
+            deleted += count or len(keys)
+        refresh_started = time.perf_counter()
+        _refresh_has_hit(keys)
+        refresh_ms += (time.perf_counter() - refresh_started) * 1000
+    if ids:
+        logger.info(
+            "[访问流计时] 清命中明细 策略=%d 命中=%d 收集=%dms 删除=%dms 刷新=%dms",
+            len(ids),
+            deleted,
+            round(collect_ms),
+            round(delete_ms),
+            round(refresh_ms),
+        )
     return deleted
 
 
