@@ -236,21 +236,27 @@ def _ensure_policy_row(device_id: int, policy_pk: int) -> AccessFlowPolicy:
     return row
 
 
-def _refresh_has_hit(flow_keys: Iterable[str]) -> None:
-    """按当前命中关系刷新一批流的 ``has_hit`` 标记（有命中=True，无命中=False）。"""
+def _mark_has_hit_true(flow_keys: Iterable[str]) -> None:
+    """把一批流的 ``has_hit`` 置 True（命中写入并切换生效后调用）。"""
     keys = list(dict.fromkeys(str(key) for key in flow_keys if key))
     for start in range(0, len(keys), _DELETE_BATCH):
         chunk = keys[start : start + _DELETE_BATCH]
-        live = AccessFlow.objects.filter(key_hash__in=chunk)
-        live.filter(hits__isnull=True, has_hit=True).update(has_hit=False)
-        live.filter(hits__isnull=False, has_hit=False).update(has_hit=True)
+        AccessFlow.objects.filter(key_hash__in=chunk, has_hit=False).update(has_hit=True)
+
+
+def _refresh_has_hit(flow_keys: Iterable[str]) -> None:
+    """命中删除后把已无命中的流 ``has_hit`` 回落 False（仍被其他命中引用的保持 True）。"""
+    keys = list(dict.fromkeys(str(key) for key in flow_keys if key))
+    for start in range(0, len(keys), _DELETE_BATCH):
+        chunk = keys[start : start + _DELETE_BATCH]
+        AccessFlow.objects.filter(key_hash__in=chunk, hits__isnull=True, has_hit=True).update(has_hit=False)
 
 
 def _refresh_policy_has_hit(policy_id: int, policy_hash: str) -> None:
-    """刷新某策略当前版本命中涉及流的 ``has_hit`` 标记（切换生效后调用）。"""
+    """把某策略当前版本命中涉及流的 ``has_hit`` 置 True（切换生效后调用）。"""
     keys = list(AccessFlowHit.objects.filter(policy_id=policy_id, policy_hash=policy_hash).values_list("flow_key_id", flat=True).distinct())
     for start in range(0, len(keys), 5000):
-        _refresh_has_hit(keys[start : start + 5000])
+        _mark_has_hit_true(keys[start : start + 5000])
 
 
 def _delete_hits_matching(policy_id: int, policy_hash: str) -> int:
@@ -480,7 +486,7 @@ def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
             hit_rows.append(AccessFlowHit(flow_key_id=digest, policy_id=policy_id, policy_hash=signature))
     if hit_rows:
         AccessFlowHit.objects.bulk_create(hit_rows, batch_size=_HIT_WRITE_BATCH, ignore_conflicts=True)
-        _refresh_has_hit(key_map.values())
+        _mark_has_hit_true(key_map.values())
     return (created_flows, 0)
 
 
