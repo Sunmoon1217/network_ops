@@ -10,25 +10,24 @@
 
 from __future__ import annotations
 
-import ipaddress
 import time
 from itertools import product
 from logging import getLogger
-from typing import Any, Iterable
+from typing import Iterable
 
 from django.db import transaction
-from django.db.models import Prefetch
 
 from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy, flow_key_hash
+from configs.signature import ANY
+from configs.signature import ANY_ADDR as ANY_ADDR
+from configs.signature import ComboKey as ComboKey
+from configs.signature import context_of as _context_of
+from configs.signature import device_policies as _device_policies
+from configs.signature import dim_parts as _dim_parts
+from configs.signature import policy_action as _policy_action
+from configs.signature import service_parts as service_parts
 
 logger = getLogger(__name__)
-
-#: 协议维度的「任意」哨兵（protocol 字段的合法取值之一）
-ANY = "any"
-
-#: 地址维度的「任意」哨兵三段：0.0.0.0/0。与显式的 0.0.0.0/0 子网同键——语义本就
-#: 相同，聚到一行是期望行为（见 AccessFlow 的 docstring）
-ANY_ADDR: tuple[str, int, str] = ("0.0.0.0", 0, "")
 
 #: 按 key 分块查已存在行时的块大小：OR 出上千个键会把 SQL 撑爆
 _CHUNK = 500
@@ -56,126 +55,6 @@ _KEY_FIELDS = (
     "action",
 )
 
-#: 归一化后的地址三段：(ip, 前缀长度, 范围结束地址)
-AddrPart = tuple[str, int, str]
-#: 唯一键十一元组：(源ip, 源前缀, 源范围尾, 目的ip, 目的前缀, 目的范围尾,
-#: 协议, 起始端口, 结束端口, 占位服务名, 动作)——占位服务名是「解析依据为服务名」
-#: 的内置/无定义段服务的键位（protocol 固定 any、端口两段空），非占位流恒为空串
-ComboKey = tuple[str, int, str, str, int, str, str, str, str, str, str]
-
-
-def _canon_ip(value: Any) -> str | None:
-    """IP 规范化：IPv6 大小写/压缩写法必须落到同一个键。委托给 ``netops.utils.ip``。"""
-    from netops.utils.ip import canon_ip_or_none
-
-    return canon_ip_or_none(value)
-
-
-def _host_part(ip: str) -> AddrPart:
-    """单 IP → 三段（前缀长度按地址族取满：v4=32、v6=128）。"""
-    return (ip, 32 if ipaddress.ip_address(ip).version == 4 else 128, "")
-
-
-def _addr_parts(book) -> list[AddrPart]:
-    """一条 AddressBook 记录 → 归一化后的地址三段列表（组会展开成多个成员）。"""
-    kind = book.address_type
-    if kind == "host":
-        ip = _canon_ip(book.ip_address)
-        return [_host_part(ip)] if ip else [ANY_ADDR]
-    if kind == "subnet":
-        if book.ip_address and book.ip_netmask is not None:
-            try:
-                network = ipaddress.ip_network(f"{book.ip_address}/{book.ip_netmask}", strict=False)
-                return [(str(network.network_address), network.prefixlen, "")]
-            except ValueError:
-                pass
-        ip = _canon_ip(book.ip_address)
-        return [_host_part(ip)] if ip else [ANY_ADDR]
-    if kind == "range":
-        start, end = _canon_ip(book.ip_start), _canon_ip(book.ip_end)
-        # range 没有前缀语义，prefix 固定 0；区分度靠 range_end 非空
-        return [(start, 0, end)] if start and end else [ANY_ADDR]
-    if kind == "addressbook":
-        # 组展开成成员；空组（占位记录或解析还没填内容）按 any——宁可标「任意」也不丢策略
-        parts: list[AddrPart] = []
-        seen: set[AddrPart] = set()
-        for child in book.children.all():
-            for part in _addr_parts(child):
-                if part not in seen:
-                    seen.add(part)
-                    parts.append(part)
-        return parts or [ANY_ADDR]
-    return [ANY_ADDR]
-
-
-def _dim_parts(books: Iterable) -> list[AddrPart]:
-    """一个地址维度（M2M 查询集）→ 去重后的三段列表；空维度回退 ``[ANY_ADDR]``。"""
-    parts: list[AddrPart] = []
-    seen: set[AddrPart] = set()
-    for book in books:
-        for part in _addr_parts(book):
-            if part not in seen:
-                seen.add(part)
-                parts.append(part)
-    return parts or [ANY_ADDR]
-
-
-def service_parts(service) -> tuple[str, str, str, str]:
-    """一条 Service → ``(protocol, port, port2, service_name)``。
-
-    protocol 取值与 ``Service.protocol`` 同一套（空值归 any）；port2 表示范围结束，
-    与 port 相同或为空时归一成空串（``80-80`` 就是单端口）；icmp 等无端口的服务
-    两段皆空。端口归一委托 ``netops.utils.ports.normalize_port``。
-
-    占位记录（内置服务 / 服务组等没有定义段的引用）以**服务名**作为解析依据：
-    返回 ``(any, "", "", 名字)``——名字进键，不与真正的 any 流混键、审计口径
-    不被放大；协议字段恒 any 是「解析不出协议端口」的忠实表达。
-    """
-    from netops.utils.ports import normalize_port
-
-    if service.placeholder:
-        return (ANY, "", "", str(service.name).strip().lower())
-
-    protocol = str(service.protocol or "").strip().lower() or ANY
-    if protocol == "icmp":
-        # ICMP 无端口语义：存量行可能带着模板误抓的 type 值（icmp/8），出口处统一归空，
-        # 保证这条流与其它设备真正的 icmp 行同键聚合
-        return (protocol, "", "", "")
-    port, port2 = normalize_port(service.port, service.port2)
-    return (protocol, port, port2, "")
-
-
-def _context_of(policy) -> dict[str, Any]:
-    """一条策略 → 它在这行 contexts 里的载荷（设备信息冗余进来，查询时免 join）。"""
-    return {
-        "device_id": policy.device_id,
-        "hostname": policy.device.hostname,
-        "policy_pk": policy.pk,
-        # Policy.policy_id 是设备内的策略编号（与 pk 不是一回事），两个都留
-        "policy_id": policy.policy_id,
-        "name": policy.name,
-        "action": policy.action,
-        "order": policy.order,
-        "enabled": policy.enabled,
-    }
-
-
-def _device_policies(device):
-    """一台设备的策略查询集（prefetch 地址组与端口定义，按 order 排序）。"""
-    from configs.models import AddressBook, Policy
-
-    return (
-        Policy.objects.filter(device=device)
-        .select_related("device")
-        .prefetch_related(
-            # 组成员要随组一起取，否则 _addr_parts 里逐本书查 children 是 N+1
-            Prefetch("source_addresses", queryset=AddressBook.objects.prefetch_related("children")),
-            Prefetch("destination_addresses", queryset=AddressBook.objects.prefetch_related("children")),
-            "services",
-        )
-        .order_by("order")
-    )
-
 
 def iter_policy_flows(policy):
     """一条策略 → 流式笛卡尔积；逐条产出 ``{"key", "contexts"}``，不整批物化。"""
@@ -185,11 +64,7 @@ def iter_policy_flows(policy):
 
     context_key = f"{policy.device_id}:{policy.pk}"
     context = _context_of(policy)
-    # action 归一进键：模型 choices 管不到「没走序列化器的手工数据」，与端口归一
-    # 同哲学——出口处兜一次底，键值恒为小写 allow/deny
-    action = str(policy.action or "allow").strip().lower() or "allow"
-    if action not in ("allow", "deny"):
-        action = "allow"
+    action = _policy_action(policy)
     for source, destination, service in product(sources, destinations, services):
         yield {"key": (*source, *destination, *service, action), "contexts": {context_key: context}}
 
@@ -202,6 +77,15 @@ def expand_policy(policy) -> list[dict]:
 def iter_device_flows(device):
     """一台设备 → 逐策略流式展开的流条目（不整机合并，投递侧按片消费）。"""
     for policy in _device_policies(device):
+        yield from iter_policy_flows(policy)
+
+
+def iter_selected_flows(device, policy_pks: Iterable[int]):
+    """只展开指定 pk 的策略（策略增量的流条目来源）。"""
+    pks = list(dict.fromkeys(policy_pks))
+    if not pks:
+        return
+    for policy in _device_policies(device).filter(pk__in=pks):
         yield from iter_policy_flows(policy)
 
 
@@ -534,6 +418,28 @@ def reset_device(device_id: int, flows: list[dict]) -> tuple[int, int, list[str]
         round((time.perf_counter() - started) * 1000),
     )
     return (created, updated, candidate_ids)
+
+
+def _drop_policy_state(device_id: int, changed_pks: Iterable[int], removed_pks: Iterable[int]) -> list[str]:
+    """删掉变化/删除策略的旧命中关系与（仅删除的）策略快照，返回旧候选 flow_key。"""
+    target = sorted({*changed_pks, *removed_pks})
+    if not target:
+        return []
+    candidates = list(AccessFlowHit.objects.filter(policy__device_id=device_id, policy__policy_pk__in=target).values_list("flow_key_id", flat=True).distinct())
+    AccessFlowHit.objects.filter(policy__device_id=device_id, policy__policy_pk__in=target).delete()
+    removed = list(dict.fromkeys(removed_pks))
+    if removed:
+        AccessFlowPolicy.objects.filter(device_id=device_id, policy_pk__in=removed).delete()
+    return candidates
+
+
+def reset_policies(device_id: int, flows: list[dict], changed_pks: Iterable[int], removed_pks: Iterable[int]) -> tuple[int, int, list[str]]:
+    """策略增量首片：删变化/删除策略旧命中并写入变化策略的新流，返回 ``(新建, 更新, 候选旧流 key_hash)``。"""
+    merged = _merge_flows(flows)
+    with transaction.atomic():
+        candidates = _drop_policy_state(device_id, changed_pks, removed_pks)
+        created, updated, _flow_keys, _policy_map = _upsert_merged(merged)
+    return created, updated, candidates
 
 
 def _delete_stale_device_hits(

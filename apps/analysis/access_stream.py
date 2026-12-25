@@ -17,7 +17,7 @@ import os
 import socket
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from logging import getLogger
 from typing import Any, Iterable, Iterator, cast
@@ -38,6 +38,10 @@ BATCH_KEY_PREFIX = "access_flow:batch:"
 CLEARED_KEY_PREFIX = "access_flow:cleared:"
 #: 多片批次首片留下的旧候选流 key_hash（32 位 hex），末片写入后再清理未再命中的旧流
 ORPHANS_KEY_PREFIX = "access_flow:orphans:"
+#: 上次成功重建的设备每策略签名（JSON dict）：worker 发布前 diff，未变化的策略不重建
+SIGNATURE_KEY_PREFIX = "access_flow:signature:"
+#: 本次批次首片带来的签名（多片批次末片成功后再提升为基线）
+PENDING_SIGNATURE_KEY_PREFIX = "access_flow:signature_pending:"
 _BATCH_TTL = 7 * 24 * 3600
 #: 载荷告警线：单片超过就在生产侧点名（正常按配置切片后应远低于此值）
 _WARN_PAYLOAD_BYTES = 5 * 1024 * 1024
@@ -55,6 +59,13 @@ class FlowBatch:
     seq: int
     last: bool
     flows: list[dict]
+    #: 生产侧算出的每策略签名 JSON（旧消息缺省 None）；随首片带，成功后写基线
+    signatures: str | None = None
+    #: full（整机）/ delta（策略增量）
+    mode: str = "full"
+    #: delta 模式：需重写命中的策略 pk 与要删除的策略 pk
+    changed_pks: list[int] = field(default_factory=list)
+    removed_pks: list[int] = field(default_factory=list)
 
 
 def as_str(value) -> str:
@@ -130,6 +141,33 @@ def cleared_key(device_id: int, batch_id: str) -> str:
     return f"{CLEARED_KEY_PREFIX}{device_id}:{batch_id}"
 
 
+def signature_key(device_id: int) -> str:
+    return f"{SIGNATURE_KEY_PREFIX}{device_id}"
+
+
+def pending_signature_key(device_id: int, batch_id: str) -> str:
+    return f"{PENDING_SIGNATURE_KEY_PREFIX}{device_id}:{batch_id}"
+
+
+def decode_signatures(raw) -> dict[int, str] | None:
+    """签名 JSON → ``{policy_pk: sig}``；缺失/解析失败返回 None（按无基线处理）。"""
+    if raw is None:
+        return None
+    text = raw.decode() if isinstance(raw, bytes) else str(raw)
+    try:
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            return None
+        return {int(pk): str(sig) for pk, sig in data.items()}
+    except (TypeError, ValueError):
+        return None
+
+
+def stored_signature(client, device_id: int) -> dict[int, str] | None:
+    """读上次成功重建的设备每策略签名（无/损坏则 None）；调用方负责处理 Redis 异常。"""
+    return decode_signatures(client.get(signature_key(device_id)))
+
+
 def orphans_key(device_id: int, batch_id: str) -> str:
     return f"{ORPHANS_KEY_PREFIX}{device_id}:{batch_id}"
 
@@ -182,10 +220,20 @@ def _context_width(context: dict) -> int:
     return len(json.dumps(context, separators=(",", ":"), ensure_ascii=False)) + 8
 
 
-def _chunk_fields(device, batch_id: str, seq: int, last: bool, policies: dict[int, dict], flow_policies: dict[tuple, list[int]]) -> dict[str, str]:
+def _chunk_fields(
+    device,
+    batch_id: str,
+    seq: int,
+    last: bool,
+    policies: dict[int, dict],
+    flow_policies: dict[tuple, list[int]],
+    signatures: str | None = None,
+    mode: str = "full",
+    delta: dict | None = None,
+) -> dict[str, str]:
     flow_wire = [[list(key), pks] for key, pks in flow_policies.items()]
     policy_wire = list(policies.values())
-    return {
+    fields = {
         "device_id": str(device.pk),
         "hostname": device.hostname,
         "batch_id": batch_id,
@@ -195,13 +243,29 @@ def _chunk_fields(device, batch_id: str, seq: int, last: bool, policies: dict[in
         "policies": json.dumps(policy_wire, separators=(",", ":"), ensure_ascii=False),
         "flows": json.dumps(flow_wire, separators=(",", ":"), ensure_ascii=False),
     }
+    if seq == 0:
+        if mode and mode != "full":
+            fields["mode"] = mode
+        if delta is not None:
+            fields["delta"] = json.dumps(delta, separators=(",", ":"), ensure_ascii=False)
+        if signatures is not None:
+            fields["signatures"] = signatures
+    return fields
 
 
-def encode_chunks(device, flows: Iterable[dict], *, batch_id: str | None = None) -> Iterator[tuple[dict[str, str], int]]:
+def encode_chunks(
+    device,
+    flows: Iterable[dict],
+    *,
+    batch_id: str | None = None,
+    signatures: str | None = None,
+    mode: str = "full",
+    delta: dict | None = None,
+) -> Iterator[tuple[dict[str, str], int]]:
     """流条目 → Stream 分片消息；产出 ``(fields, 本片流条目数)``。
 
     单条消息的行数 / 近似字节数受 ``ACCESS_FLOW_CHUNK_ROWS`` 与 ``ACCESS_FLOW_CHUNK_BYTES``
-    约束；上下文只在首次出现的片里带一份。
+    约束；上下文只在首次出现的片里带一份；``signatures`` / ``mode`` / ``delta`` 只在首片带。
     """
     batch_id = batch_id or new_batch_id()
     max_rows, max_bytes = _chunk_rows(), _chunk_bytes()
@@ -211,7 +275,7 @@ def encode_chunks(device, flows: Iterable[dict], *, batch_id: str | None = None)
 
     def take(last: bool) -> tuple[dict[str, str], int]:
         nonlocal policies, flow_policies, rows, approximate
-        fields = _chunk_fields(device, batch_id, seq, last, policies, flow_policies)
+        fields = _chunk_fields(device, batch_id, seq, last, policies, flow_policies, signatures=signatures, mode=mode, delta=delta)
         count = len(flow_policies)
         policies = {}
         flow_policies = {}
@@ -251,7 +315,15 @@ def encode_chunks(device, flows: Iterable[dict], *, batch_id: str | None = None)
         yield take(True)
 
 
-def encode_message(device, flows: list[dict], *, batch_id: str | None = None) -> dict[str, str]:
+def encode_message(
+    device,
+    flows: list[dict],
+    *,
+    batch_id: str | None = None,
+    signatures: str | None = None,
+    mode: str = "full",
+    delta: dict | None = None,
+) -> dict[str, str]:
     """把一批流条目编码成单片消息（测试 / 小载荷用；生产者投递走 ``publish`` 分片）。"""
     policies: dict[int, dict] = {}
     flow_policies: dict[tuple, list[int]] = {}
@@ -264,21 +336,29 @@ def encode_message(device, flows: list[dict], *, batch_id: str | None = None) ->
                 policies[policy_pk] = {**context, "device_id": context.get("device_id", device.pk), "hostname": context.get("hostname", device.hostname)}
             if policy_pk not in pks:
                 pks.append(policy_pk)
-    return _chunk_fields(device, batch_id or new_batch_id(), 0, True, policies, flow_policies)
+    return _chunk_fields(device, batch_id or new_batch_id(), 0, True, policies, flow_policies, signatures=signatures, mode=mode, delta=delta)
 
 
-def publish(device, flows: Iterable[dict], client=None) -> int:
+def publish(
+    device,
+    flows: Iterable[dict],
+    client=None,
+    *,
+    signatures: str | None = None,
+    mode: str = "full",
+    delta: dict | None = None,
+) -> int:
     """按片把一台设备的流条目投递到 Stream，返回投递的流条目数。
 
     发布前先登记该设备的最新批次 ID；发布中途失败由任务重试时换新批次，消费者据此跳过
-    旧批次残留分片。
+    旧批次残留分片。``signatures`` 随首片传递，消费成功后写回 Redis 供下次 diff 比对。
     """
     client = client or get_redis()
     batch_id = new_batch_id()
     client.set(batch_key(device.pk), batch_id, ex=_BATCH_TTL)
     started = time.perf_counter()
     chunks = rows = total_bytes = max_bytes = 0
-    for fields, count in encode_chunks(device, flows, batch_id=batch_id):
+    for fields, count in encode_chunks(device, flows, batch_id=batch_id, signatures=signatures, mode=mode, delta=delta):
         size = sum(len(value.encode()) for value in fields.values())
         client.xadd(STREAM, cast("Any", fields), maxlen=stream_maxlen(), approximate=True)
         chunks += 1
@@ -337,6 +417,17 @@ def decode_batch(fields: dict) -> FlowBatch:
     seq = int(seq_raw.decode() if isinstance(seq_raw, bytes) else seq_raw) if seq_raw is not None else 0
     last_raw = _field(fields, "last")
     last = True if last_raw is None else as_str(last_raw) == "1"
+    signatures_raw = _field(fields, "signatures")
+    signatures = None if signatures_raw is None else as_str(signatures_raw)
+    mode_raw = _field(fields, "mode")
+    mode = "full" if mode_raw is None else as_str(mode_raw)
+    changed_pks: list[int] = []
+    removed_pks: list[int] = []
+    delta_raw = _field(fields, "delta")
+    if delta_raw is not None:
+        delta = json.loads(_field_text(fields, "delta"))
+        changed_pks = [int(value) for value in delta.get("changed", [])]
+        removed_pks = [int(value) for value in delta.get("removed", [])]
 
     flows: list[dict] = []
     if _field(fields, "policies") is not None:
@@ -362,7 +453,18 @@ def decode_batch(fields: dict) -> FlowBatch:
                 filled = {**context, "device_id": device_id, "hostname": hostname}
                 context_map[f"{device_id}:{filled['policy_pk']}"] = filled
             flows.append({"key": _normalize_key(raw_key), "contexts": context_map})
-    return FlowBatch(device_id=device_id, hostname=hostname, batch_id=batch_id, seq=seq, last=last, flows=flows)
+    return FlowBatch(
+        device_id=device_id,
+        hostname=hostname,
+        batch_id=batch_id,
+        seq=seq,
+        last=last,
+        flows=flows,
+        signatures=signatures,
+        mode=mode,
+        changed_pks=changed_pks,
+        removed_pks=removed_pks,
+    )
 
 
 def decode_message(fields: dict) -> tuple[int, list[dict]]:
@@ -395,13 +497,67 @@ def _is_stale_batch(client, device_id: int, batch_id: str) -> bool:
     return False
 
 
-def handle_message(fields: dict, client=None) -> tuple[int, int]:
-    """消费一条消息：分片增量合并；单片 / 旧格式消息整机差量同步。
+def _promote_signature(client, device_id: int, batch_id: str) -> None:
+    """末片成功：把首片暂存的每策略签名提升为基线并删暂存 key。"""
+    key = pending_signature_key(device_id, batch_id)
+    raw = client.get(key)
+    if raw is not None:
+        client.set(signature_key(device_id), raw)
+        client.delete(key)
 
-    多片批次首片（seq=0）清设备旧关系/策略并写入，把旧候选流 id 存进 ``access_flow:orphans``
-    并盖「首片已入库」标记；后续片缺标记时抛 ``ChunkWaitingError``（consumer 不 ack，等重投）；
-    末片（last=1）写入后再按候选清理本轮未再命中的旧流并删 key；批次版本过期直接跳过。
-    首片重投时见到候选标记说明首次已重置，直接按增量重放，不覆盖候选。
+
+def _finish_batch(batch: FlowBatch, client) -> None:
+    """末片成功：按候选清理旧空流并提升签名基线。"""
+    if batch.batch_id is None:
+        return
+    from analysis.policy_expand import prune_empty_flows
+
+    key = orphans_key(batch.device_id, batch.batch_id)
+    raw = client.get(key)
+    if raw is None:
+        logger.info("访问流末片无候选标记（可能旧版本首片已直接清理）: device=%s batch=%s", batch.device_id, batch.batch_id)
+    else:
+        prune_empty_flows(decode_candidate_ids(raw))
+        client.delete(key)
+    _promote_signature(client, batch.device_id, batch.batch_id)
+
+
+def _handle_delta(batch: FlowBatch, client) -> tuple[int, int]:
+    """策略增量消息：首片删变化/删除策略旧命中并写新片；末片清旧空流、提升签名。"""
+    from analysis.policy_expand import prune_empty_flows, reset_policies, upsert_flows
+
+    batch_id = batch.batch_id
+    if batch_id is None:
+        return (0, 0)
+    if batch.seq == 0:
+        key = orphans_key(batch.device_id, batch_id) if batch_id else None
+        if client is not None and key is not None and client.exists(key):
+            client.set(cleared_key(batch.device_id, batch_id), "1", ex=_BATCH_TTL)
+            created, updated = upsert_flows(batch.flows)
+        else:
+            created, updated, candidate_ids = reset_policies(batch.device_id, batch.flows, batch.changed_pks, batch.removed_pks)
+            if client is not None and key is not None:
+                client.set(key, encode_candidate_ids(candidate_ids), ex=_BATCH_TTL)
+                client.set(cleared_key(batch.device_id, batch_id), "1", ex=_BATCH_TTL)
+            else:
+                prune_empty_flows(candidate_ids)
+        if batch.last and client is not None and batch_id is not None:
+            _finish_batch(batch, client)
+        return (created, updated)
+    if client is not None and batch_id is not None and not client.exists(cleared_key(batch.device_id, batch_id)):
+        raise ChunkWaitingError(f"设备 {batch.device_id} 批次 {batch_id} 首片尚未入库，暂不处理 seq={batch.seq}")
+    created, updated = upsert_flows(batch.flows)
+    if batch.last and client is not None and batch_id is not None:
+        _finish_batch(batch, client)
+    return (created, updated)
+
+
+def handle_message(fields: dict, client=None) -> tuple[int, int]:
+    """消费一条消息：整机分片（full）或策略增量（delta），单片/旧格式整机差量同步。
+
+    首片（seq=0）写候选旧流 key_hash 与「首片已入库」标记、暂存本次签名；后片缺标记抛
+    ``ChunkWaitingError``；末片清理候选并提升签名基线；批次版本过期直接跳过。
+    delta 首片只删变化/删除策略的旧命中、写入变化策略的新流（未变策略不动）。
     """
     started = time.perf_counter()
     batch = decode_batch(fields)
@@ -412,10 +568,22 @@ def handle_message(fields: dict, client=None) -> tuple[int, int]:
         logger.warning("跳过过期访问流批次: device=%s batch=%s", batch.device_id, batch.batch_id)
         return (0, 0)
 
+    if client is not None and batch.signatures and batch.seq == 0 and batch.batch_id is not None:
+        client.set(pending_signature_key(batch.device_id, batch.batch_id), batch.signatures, ex=_BATCH_TTL)
+
+    if batch.mode == "delta" and batch.batch_id is not None:
+        return _handle_delta(batch, client)
+
     from analysis.policy_expand import prune_empty_flows, reset_device, sync_device, upsert_flows
 
     if batch.batch_id is None or (batch.seq == 0 and batch.last):
-        return sync_device(batch.device_id, batch.flows)
+        result = sync_device(batch.device_id, batch.flows)
+        if client is not None and batch.signatures:
+            if batch.batch_id is None:
+                client.set(signature_key(batch.device_id), batch.signatures)
+            else:
+                _promote_signature(client, batch.device_id, batch.batch_id)
+        return result
     if batch.seq == 0:
         key = orphans_key(batch.device_id, batch.batch_id)
         if client is not None and client.exists(key):
@@ -432,13 +600,7 @@ def handle_message(fields: dict, client=None) -> tuple[int, int]:
         raise ChunkWaitingError(f"设备 {batch.device_id} 批次 {batch.batch_id} 首片尚未入库，暂不处理 seq={batch.seq}")
     created, updated = upsert_flows(batch.flows)
     if batch.last and client is not None:
-        key = orphans_key(batch.device_id, batch.batch_id)
-        raw = client.get(key)
-        if raw is None:
-            logger.info("访问流末片无候选标记（可能旧版本首片已直接清理）: device=%s batch=%s", batch.device_id, batch.batch_id)
-        else:
-            prune_empty_flows(decode_candidate_ids(raw))
-            client.delete(key)
+        _finish_batch(batch, client)
     return (created, updated)
 
 

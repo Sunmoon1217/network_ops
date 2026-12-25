@@ -95,8 +95,8 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 流表的 `updated_at` 不再随关系新增/策略变化刷新（无业务消费，原每片 100~350ms 的纯写放大）；
 模型默认排序改为 `(-created_at, -pk)`，字段与接口形状保留为行保存时间。
 
-多片批次的首片**不再立即清空流**：旧流候选 id 暂存 Redis（`access_flow:orphans:<device>:<batch>`，
-int64 小端二进制，447K 个约 3.6MB），末片写入后再 `prune_empty_flows` 清理本轮未再命中的旧流
+多片批次的首片**不再立即清空流**：旧流候选 key_hash 暂存 Redis（`access_flow:orphans:<device>:<batch>`，
+16 字节/个紧凑二进制，447K 个约 7.2MB），末片写入后再 `prune_empty_flows` 清理本轮未再命中的旧流
 并删 key——本轮仍命中的旧流直接复用，避免「删了又建」与 pk 抖动。首片重投时见到候选标记
 说明首次已重置，直接按增量重放、不覆盖候选；无 client 的 `--sync` 由 `rebuild_device` 在末片后清理。
 判死/过期批次的候选 key 随 TTL（7 天）过期，残留空流由下一轮重建或手工 `rebuild --sync` 收敛。
@@ -134,8 +134,11 @@ int64 小端二进制，447K 个约 3.6MB），末片写入后再 `prune_empty_f
 （单片仍走 `sync_device` 差量，超阈值后首片 reset + 后续 upsert + 末片清空流），管理命令不再整机物化。
 多片共用 `batch_id` 与 `seq/last`，消费侧首片写成功后才盖 `access_flow:cleared:<device>:<batch>`，
 后片缺标记抛 `ChunkWaitingError`（不 ack 等重投）；`access_flow:batch:<device>` 记最新批次版本，
-过期批次分片直接跳过。**滚动升级注意**：旧 consumer 的首片会立即清空流（不写候选 key），混部时
-建议停 consumer 整体切换（wire 格式未变）。
+过期批次分片直接跳过。**滚动升级注意**：旧 consumer 的首片会立即清空流（不写候选 key）；
+旧 consumer 也不认识 `mode=delta`（会把增量片当整机片，整机清空后只写变化策略的流，未变策略的命中
+会被误删且基线不提升）。混部必须按「停 worker 与 consumer → 清空 `access_flow` 队列与
+`access_flow_stream` → 一起上线」执行；若已发生混部误删，删掉 `access_flow:signature:<device>`
+让下一轮回退整机全量。
 
 ### 哈希身份（`key_hash` / `flow_key`，2026-12，3a）
 
@@ -153,6 +156,39 @@ int64 小端二进制，447K 个约 3.6MB），末片写入后再 `prune_empty_f
   线上大表（千万级 hits）的回填与加约束需维护窗口。
 - 规范化规则冻结：`flow_key_hash` 算法一旦上线不能改（改规则等于全量重算 `key_hash`）。
 
+### 配置对象哈希与按策略增量重建（2026-12）
+
+`configs/signature.py` 是配置对象的**内容哈希**（通用入口 `object_hash(kind, payload)`：blake2b-128
+hex 32 位，`kind` 区分对象域，后续 GTM/LTM 等对象域直接复用）：
+
+- `address_book_hash`：归一展开后的地址三段集合（组递归展开、嵌套成员变化会传导）；
+- `service_hash`：归一后的 `(protocol, port, port2, service_name)`（占位服务按名、ICMP 清端口、
+  端口范围归一等规则与展开同源）；
+- `policy_hash`：**引用**所引用的地址簿/服务对象 hash 集合 + `action` + 上下文（含名称、order、
+  enabled 等，上下文变了流快照也要变）→ 共享依赖变化自动传导到所有引用它的策略。
+
+归一函数（`addr_parts` / `dim_parts` / `service_parts` / `policy_action` / `context_of` /
+`device_policies`）统一放在 `configs.signature`，`analysis.policy_expand` 反向 import 复用，
+保证 Saver 与展开用同一套规则、不漂移。
+
+Saver 顺序由 `configs.savers.registry.build_saver_payloads` 固定：
+`ServiceSaver(10) → AddressBookSaver(20) → PolicySaver(30)`，其余 Saver(100)——Policy 必须最后写，
+它落库后立即 `device_policy_hashes(device)` 算出 `{policy_pk: hash}`，作为任务参数
+`task.params["policy_hashes"]` 随 `request_rebuild(..., params=...)` 下发给 worker（任务缺该参数时
+回退按当前模型现算）。
+
+**增量判定**（worker `_deliver_incremental`）：
+
+- 基线存 Redis `access_flow:signature:<device>`（JSON `{policy_pk: hash}`，无 TTL），只在批次
+  **末片成功后**由首片暂存的 `access_flow:signature_pending:<device>:<batch>` 提升而来；
+- 无基线（首次/升级后）→ 整机全量发布（`mode=full`）；
+- 与基线 diff：全空 → 直接置 stage success（output `{"skipped": "策略未变化"}`）、不投消息；
+  否则 `mode=delta`，首片携带 `delta={"changed": [pk...], "removed": [pk...]}` 与最新签名，
+  只展开并发布变化/新增策略的流。
+- 消费侧 delta 首片 `reset_policies`：同事务删掉变化+删除策略的旧命中关系、删掉删除策略的
+  `AccessFlowPolicy` 快照、写入变化策略的新流（未变化策略的命中关系不动）；旧候选流末片
+  `prune_empty_flows` 清理，签名基线同末片提升。重投/多片语义与整机路径一致。
+
 ### `AccessFlowPolicy` 与单写者（2026-12 结论，暂不改）
 
 `AccessFlowPolicy` 是 `Policy` 在展开时点的上下文快照，内容与流展开、流键无关，
@@ -166,13 +202,15 @@ int64 小端二进制，447K 个约 3.6MB），末片写入后再 `prune_empty_f
 ## 三、访问流链路
 
 ```
-configs.trigger（配置保存，事务提交后建 core.Task：access_flow_rebuild）
+configs.trigger（配置保存，事务提交后建 core.Task：access_flow_rebuild，params 带 policy_hashes）
      │
 celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，多进程并行）
-    逐策略流式展开 → 按片 XADD（batch_id/seq/last，policies 单独去重，flows 只带 policy_pk）
+    与签名基线 diff → 未变跳过 / 变化策略 mode=delta / 无基线整机全量
+    按片 XADD（batch_id/seq/last，首片带 mode/delta/signatures；policies 单独去重，flows 只带 policy_pk）
                                       │
 access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
-    XREADGROUP → 单片/旧格式整机 sync_device；多片首片 reset_device + 后片 upsert_flows
+    XREADGROUP → full：单片/旧格式 sync_device，多片首片 reset_device + 后片 upsert_flows
+    → delta：首片 reset_policies + 后片 upsert_flows；末片清候选并提升签名基线
     → 入库成功才 XACK
 ```
 
@@ -248,7 +286,8 @@ Redis 不可达时 `backlog()` 返回 0（不背压）：真正的失败会在�
 **兼容旧 wire 格式**：升级前的消息是九元组（没有 action 一位），消费侧按 `allow` 兜底；
 旧整机消息（无 `batch_id/policies`）仍按整机 `sync_device` 处理。**新 wire 仅新 consumer 认识**，
 滚动升级前必须停 worker、清空 `access_flow` 队列与 `access_flow_stream` 再一起上线（否则旧
-consumer 会把新 `flows` 里的 policy_pk 列表当上下文遍历崩掉）。
+consumer 会把新 `flows` 里的 policy_pk 列表当上下文遍历崩掉）；2026-12 的策略增量消息
+（`mode` / `delta` / `signatures` 字段）同理，旧 consumer 还会把增量误当整机清数据。
 
 ### 任务名、任务类型与依赖方向
 
