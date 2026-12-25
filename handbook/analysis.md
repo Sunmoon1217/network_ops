@@ -206,7 +206,8 @@ celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，�
 - **不再有 Redis Stream / 独立 consumer / 单写者**：worker 自己直接写库，任务成功即写库
   成功，失败由 Celery `acks_late` + 重试/下次配置变更收敛；
 - **同设备互斥**：`analysis.flow_runtime.device_lock`（Redis `access_flow:device:<id>`，
-  TTL 120s、后台线程每 30s `extend` 续期、`blocking=False`）保住同设备同策略串行——长任务
+  TTL 120s、后台线程每 30s `extend` 续期、`blocking=False`；锁构造必须 `thread_local=False`，
+  否则续期线程读不到 acquire 写的 token）保住同设备同策略串行——长任务
   不会被 TTL 误过期，进程被杀后残留锁最多 120s（小于 150×2s 重试预算）；拿不到锁转
   `DeviceBusyWaitError` + `self.retry`（间隔 `ACCESS_FLOW_RETRY_SECONDS` 默认 2s，150 次上限），
   重试耗尽时把阶段明确置 `failed`（不再留在 running）；`netops.celery` 的过滤器在 Celery
