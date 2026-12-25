@@ -950,3 +950,35 @@ def test_apply_policies_reapply_cleans_old_hits():
     old_flow = AccessFlow.objects.get(src_ip="10.0.0.1")
     assert old_flow.has_hit is False
     assert AccessFlow.objects.get(src_ip="10.0.0.9").has_hit is True
+
+
+@pytest.mark.django_db
+def test_force_same_signature_diffs_only_changed_hits():
+    """强制重建且签名未变：只补缺失命中和删多余命中，不重写已有命中。"""
+    from analysis.policy_expand import apply_policies
+    from configs.signature import device_policies, policy_hash
+
+    device = _device("_t_af_force_diff")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    loaded = device_policies(device).get(pk=policy.pk)
+    sig = policy_hash(loaded)
+    apply_policies(device, [loaded], {policy.pk: sig}, check_current=False, threads=1)
+    row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy.pk)
+    flow = AccessFlow.objects.get(src_ip="10.0.0.1")
+    AccessFlowHit.objects.filter(policy=row).delete()
+
+    other = AccessFlow.objects.create(src_ip="10.9.9.9", src_prefix=32, dst_ip="10.0.0.2", dst_prefix=32, protocol="tcp", action="allow")
+    AccessFlowHit.objects.create(flow_key=other, policy=row, policy_hash=sig)
+    AccessFlow.objects.filter(pk=other.pk).update(has_hit=True)
+
+    result = apply_policies(device, [loaded], {policy.pk: sig}, check_current=False, threads=1, reset=True)
+
+    assert result.flows == 1
+    assert result.hits == 1, "只补回缺失的那条命中"
+    assert result.deleted_hits == 1, "只删多余的那条命中"
+    assert set(AccessFlowHit.objects.filter(policy=row).values_list("flow_key_id", flat=True)) == {flow.key_hash}
+    flow.refresh_from_db()
+    other.refresh_from_db()
+    assert flow.has_hit is True
+    assert other.has_hit is False
