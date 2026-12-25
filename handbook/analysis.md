@@ -84,6 +84,10 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 走 covering index——10 万键回查 30s → 2.5s（MySQL 8.0 实测，`scripts/bench_accessflow_io.py`
 可复跑）。策略快照只按本批 `(device_id, policy_pk)` 回查，不再整设备全量查两次。
 
+首片重置的清理路径有分段计时（`[访问流计时] 重置清理`：收集 / 删关系 / 删策略 / 清空流），
+空流清理改用 `hits__isnull`（LEFT JOIN 判空）+ 2000 id 一批，不再用 `Count` 聚合与 survivors
+二次查询；每片写库另有 `写库细分`（流 / 策略 / 关系 / 触碰）计时，内网定位耗时看这两条。
+
 几个容易忽略的归一规则：
 
 - 地址维度的「任意」哨兵是 `("0.0.0.0", 0, "")`，与显式 `0.0.0.0/0` 同键——语义相同；

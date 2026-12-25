@@ -17,7 +17,7 @@ from logging import getLogger
 from typing import Any, Iterable, cast
 
 from django.db import connection, transaction
-from django.db.models import Count, Prefetch
+from django.db.models import Prefetch
 from django.utils import timezone
 
 from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy
@@ -35,6 +35,8 @@ ANY_ADDR: tuple[str, int, str] = ("0.0.0.0", 0, "")
 _CHUNK = 500
 #: 命中关系一次 bulk 写入/更新的批量
 _HIT_BATCH = 500
+#: 空流清理的 id 批量（比 _CHUNK 大：孤儿判定走 pk + 命中表索引，批量大些少几轮）
+_PRUNE_CHUNK = 2000
 _KEY_FIELDS = (
     "src_ip",
     "src_prefix",
@@ -417,14 +419,30 @@ def _touch_flows(flow_ids: Iterable[int]) -> int:
 
 def _upsert_merged(merged: dict[ComboKey, dict]) -> tuple[int, int, dict[ComboKey, int], dict[tuple[int, int], int]]:
     """合并写入流行、策略上下文与关系，返回 ``(新建流数, 变更流数, 流映射, 策略映射)``。"""
+    started = time.perf_counter()
     flow_ids, created_keys = _ensure_flows(merged)
+    flows_ms = (time.perf_counter() - started) * 1000
+    started = time.perf_counter()
     new_flow_ids = {flow_ids[key] for key in created_keys}
     policy_map, changed_policy_ids = _ensure_policies(merged)
+    policies_ms = (time.perf_counter() - started) * 1000
+    started = time.perf_counter()
     touched = _upsert_hits(flow_ids, policy_map, merged, new_flow_ids)
     if changed_policy_ids:
         linked = AccessFlowHit.objects.filter(policy_id__in=changed_policy_ids).values_list("flow_id", flat=True).distinct()
         touched.update(int(flow_id) for flow_id in linked if int(flow_id) not in new_flow_ids)
+    hits_ms = (time.perf_counter() - started) * 1000
+    started = time.perf_counter()
     updated = _touch_flows(touched)
+    touch_ms = (time.perf_counter() - started) * 1000
+    logger.info(
+        "[访问流计时] 写库细分 键=%d 流=%dms 策略=%dms 关系=%dms 触碰=%dms",
+        len(merged),
+        round(flows_ms),
+        round(policies_ms),
+        round(hits_ms),
+        round(touch_ms),
+    )
     return len(created_keys), updated, flow_ids, policy_map
 
 
@@ -451,19 +469,25 @@ def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
 
 
 def _prune_empty_flows(flow_ids: Iterable[int]) -> int:
-    """删掉已无命中关系的流行，并刷新仍有其它命中的流行时间戳；返回删除行数。"""
+    """删掉已无命中关系的流行，并刷新仍有其它命中的流行时间戳；返回删除行数。
+
+    孤儿判定用 ``hits__isnull``（LEFT JOIN 后判空）代替 ``Count`` 聚合：批量放大到
+    2000 个 id，只走主键与命中表索引，也不再为 survivors 二次查询（首片重置清理
+    百万级旧流时，逐 500 的聚合是耗时大头）。
+    """
     ids = list(dict.fromkeys(flow_ids))
     if not ids:
         return 0
     deleted = 0
     now = timezone.now()
-    for start in range(0, len(ids), _CHUNK):
-        chunk = ids[start : start + _CHUNK]
-        orphans = list(AccessFlow.objects.filter(pk__in=chunk).annotate(hit_count=Count("hits")).filter(hit_count=0).values_list("pk", flat=True))
+    for start in range(0, len(ids), _PRUNE_CHUNK):
+        chunk = ids[start : start + _PRUNE_CHUNK]
+        orphans = list(AccessFlow.objects.filter(pk__in=chunk, hits__isnull=True).values_list("pk", flat=True))
         if orphans:
             AccessFlow.objects.filter(pk__in=orphans).delete()
             deleted += len(orphans)
-            survivors = list(AccessFlow.objects.filter(pk__in=chunk).exclude(pk__in=orphans).values_list("pk", flat=True))
+            orphan_set = set(orphans)
+            survivors = [pk for pk in chunk if pk not in orphan_set]
         else:
             survivors = chunk
         if survivors:
@@ -473,10 +497,29 @@ def _prune_empty_flows(flow_ids: Iterable[int]) -> int:
 
 def _remove_device_state(device_id: int) -> tuple[int, int]:
     """删掉一台设备的全部命中关系与策略快照并清理空流行，返回 ``(删除命中数, 删除流数)``。"""
+    started = time.perf_counter()
     candidate_ids = list(AccessFlowHit.objects.filter(policy__device_id=device_id).values_list("flow_id", flat=True).distinct())
+    collected_ms = (time.perf_counter() - started) * 1000
+    started = time.perf_counter()
     deleted_hits, _ = AccessFlowHit.objects.filter(policy__device_id=device_id).delete()
+    deleted_hits_ms = (time.perf_counter() - started) * 1000
+    started = time.perf_counter()
     AccessFlowPolicy.objects.filter(device_id=device_id).delete()
+    deleted_policies_ms = (time.perf_counter() - started) * 1000
+    started = time.perf_counter()
     deleted_flows = _prune_empty_flows(candidate_ids)
+    prune_ms = (time.perf_counter() - started) * 1000
+    logger.info(
+        "[访问流计时] 重置清理 设备=%d 候选流=%d 删命中=%d 删流=%d 收集=%dms 删关系=%dms 删策略=%dms 清空流=%dms",
+        device_id,
+        len(candidate_ids),
+        deleted_hits,
+        deleted_flows,
+        round(collected_ms),
+        round(deleted_hits_ms),
+        round(deleted_policies_ms),
+        round(prune_ms),
+    )
     return deleted_hits, deleted_flows
 
 
@@ -498,9 +541,18 @@ def remove_device_context(device_id: int) -> int:
 def reset_device(device_id: int, flows: list[dict]) -> tuple[int, int]:
     """多片批次首片：同一事务里清掉该设备旧状态并写入本片（后续片只增量 upsert）。"""
     merged = _merge_flows(flows)
+    started = time.perf_counter()
     with transaction.atomic():
         _remove_device_state(device_id)
         created, updated, _flow_ids, _policy_map = _upsert_merged(merged)
+    logger.info(
+        "[访问流计时] reset 设备=%d 键=%d 新建=%d 更新=%d 耗时=%dms",
+        device_id,
+        len(merged),
+        created,
+        updated,
+        round((time.perf_counter() - started) * 1000),
+    )
     return (created, updated)
 
 
