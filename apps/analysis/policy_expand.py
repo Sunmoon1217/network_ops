@@ -217,10 +217,14 @@ def _with_db_retry(func, attempts: int = 3):
 
 
 def _ensure_flow_keys(keys: Iterable[ComboKey]) -> tuple[dict[ComboKey, str], int]:
-    """确保本批流键都有 ``AccessFlow`` 行，返回 ``({key: key_hash}, 新建行数)``。"""
+    """确保本批流键都有 ``AccessFlow`` 行，返回 ``({key: key_hash}, 新建行数)``。
+
+    按 ``key_hash`` 排序后再查/写，批量插入落在唯一索引连续区间，避免随机页写入。
+    """
     unique = list(dict.fromkeys(keys))
     flow_keys = {key: flow_key_hash(key) for key in unique}
-    existing = _existing_flow_hashes(flow_keys.values())
+    unique.sort(key=flow_keys.__getitem__)
+    existing = _existing_flow_hashes(flow_keys[key] for key in unique)
     created_keys = [key for key in unique if flow_keys[key] not in existing]
     for start in range(0, len(created_keys), _FLOW_WRITE_BATCH):
         chunk = created_keys[start : start + _FLOW_WRITE_BATCH]
@@ -382,28 +386,30 @@ def _clear_hits_for_policy_ids(policy_ids: Iterable[int]) -> int:
     return deleted
 
 
-def _write_shard(rows_by_pk: dict[int, AccessFlowPolicy], targets: dict[int, str], shard: dict[ComboKey, list[int]]) -> tuple[int, int]:
-    """一个分片：批量确保流行存在 + 批量写各策略命中（同一事务）。"""
+def _write_shard(rows_by_pk: dict[int, AccessFlowPolicy], targets: dict[int, str], shard: dict[ComboKey, list[int]], *, mark_hits: bool = False) -> tuple[int, int]:
+    """一个分片：批量确保流行存在 + 批量写各策略命中（同一事务，按 key_hash 排序写入）。"""
     keys = list(shard.keys())
     with transaction.atomic():
         key_map, created = _ensure_flow_keys(keys)
         hit_rows = [
             AccessFlowHit(flow_key_id=key_map[key], policy_id=rows_by_pk[policy_pk].pk, policy_hash=targets[policy_pk])
-            for key, policy_pks in shard.items()
-            for policy_pk in policy_pks
+            for key, policy_pks in sorted(shard.items(), key=lambda item: key_map[item[0]])
+            for policy_pk in sorted(policy_pks)
         ]
         if hit_rows:
             AccessFlowHit.objects.bulk_create(hit_rows, batch_size=_HIT_WRITE_BATCH, ignore_conflicts=True)
+        if mark_hits:
+            _mark_has_hit_true(key_map.values())
     return created, len(hit_rows)
 
 
-def _write_shard_inline(rows_by_pk: dict[int, AccessFlowPolicy], targets: dict[int, str], shard: dict[ComboKey, list[int]]) -> tuple[int, int]:
-    return _with_db_retry(lambda: _write_shard(rows_by_pk, targets, shard))
+def _write_shard_inline(rows_by_pk: dict[int, AccessFlowPolicy], targets: dict[int, str], shard: dict[ComboKey, list[int]], *, mark_hits: bool = False) -> tuple[int, int]:
+    return _with_db_retry(lambda: _write_shard(rows_by_pk, targets, shard, mark_hits=mark_hits))
 
 
-def _write_shard_threaded(rows_by_pk: dict[int, AccessFlowPolicy], targets: dict[int, str], shard: dict[ComboKey, list[int]]) -> tuple[int, int]:
+def _write_shard_threaded(rows_by_pk: dict[int, AccessFlowPolicy], targets: dict[int, str], shard: dict[ComboKey, list[int]], *, mark_hits: bool = False) -> tuple[int, int]:
     try:
-        return _with_db_retry(lambda: _write_shard(rows_by_pk, targets, shard))
+        return _with_db_retry(lambda: _write_shard(rows_by_pk, targets, shard, mark_hits=mark_hits))
     finally:
         connection.close()
 
@@ -418,16 +424,17 @@ def apply_policies(
     threads: int | None = None,
     reset: bool = False,
 ) -> PoliciesApplyResult:
-    """把一批变化策略按跨策略分片写入访问流，最后批量切换签名。
+    """把一批策略按跨策略分片写入/收敛到访问流，最后批量切换签名。
 
     展开流式进行，按 ``ACCESS_FLOW_SHARD_SIZE`` 个流键合并成片（片内可含多条策略），
-    每片一个事务批量写流行与命中；首片同步写（小任务/单事务测试不启线程池），后续片按
-    ``ACCESS_FLOW_WRITE_THREADS`` 并发写。全部片写完后校验各自目标签名（过期策略不切换
-    并清掉本次新 hash 命中），批量更新 ``signature/context``，再批量清理旧版本命中。
+    每片一个事务批量写流行与命中（按 key_hash 排序）；首片同步写（小任务/单事务测试不启
+    线程池），后续片按 ``ACCESS_FLOW_WRITE_THREADS`` 并发写。全部片写完后校验各自目标
+    签名（过期策略不切换并清掉本次新 hash 命中），批量更新 ``signature/context``，再批量
+    清理旧版本命中。
 
-    ``reset=True``（强制重建）先清掉这些策略的旧命中再写——避免同版本 ``policy_hash`` 下
-    全量重写撞 ``INSERT IGNORE`` 重复键，同时保证被删掉的旧流命中不残留；代价是重建期间
-    该设备这部分访问流暂不可见（``has_hit`` 已回落）。
+    ``reset=True``（强制重建 / ``--sync``）：已应用签名与目标相同的策略走**差异收敛**——
+    读出该策略现有目标版本命中键，与新展开逐键比较，只写新增命中、删多余命中（全量不变
+    时零写入）；签名不同的策略仍按新建版本写入、切换后清旧命中。
     """
     policy_list = list(policies)
     if not policy_list:
@@ -446,17 +453,16 @@ def apply_policies(
     )
 
     rows_by_pk = _ensure_policy_rows(device_id, [policy.pk for policy in policy_list])
-    cleared_hits = 0
-    if reset:
-        clear_started = time.perf_counter()
-        cleared_hits = _clear_hits_for_policy_ids([row.pk for row in rows_by_pk.values()])
-        logger.info(
-            "[访问流计时] 清空旧命中 设备=%s 策略=%d 命中=%d 耗时=%dms",
-            device.hostname,
-            len(rows_by_pk),
-            cleared_hits,
-            round((time.perf_counter() - clear_started) * 1000),
-        )
+    diff_policies: list = []
+    write_policies: list = []
+    for policy in policy_list:
+        row = rows_by_pk[policy.pk]
+        target = target_map.get(policy.pk, "")
+        if reset and row.signature and row.signature == target:
+            diff_policies.append(policy)
+        else:
+            write_policies.append(policy)
+
     shard: dict[ComboKey, list[int]] = {}
     pair_count = 0
     total_flows = 0
@@ -499,7 +505,11 @@ def apply_policies(
         total_hits += hits
         log_shard_done(meta["number"], meta["keys"], created, hits, meta["started"])
 
-    def flush(current_shard: dict[ComboKey, list[int]], current_pairs: int) -> None:
+    def drain_all() -> None:
+        while in_flight:
+            drain_one()
+
+    def flush(current_shard: dict[ComboKey, list[int]], current_pairs: int, *, mark_hits: bool = False) -> None:
         nonlocal created_flows, total_hits, pool, first_written, shard_no
         if not current_shard:
             return
@@ -517,7 +527,7 @@ def apply_policies(
         )
         args = (rows_by_pk, target_map, current_shard)
         if not first_written or worker_threads <= 1:
-            created, hits = _write_shard_inline(*args)
+            created, hits = _write_shard_inline(*args, mark_hits=mark_hits)
             created_flows += created
             total_hits += hits
             first_written = True
@@ -525,30 +535,89 @@ def apply_policies(
             return
         if pool is None:
             pool = ThreadPoolExecutor(max_workers=worker_threads, thread_name_prefix="af-shard")
-        in_flight[pool.submit(_write_shard_threaded, *args)] = {"number": shard_no, "keys": keys, "started": shard_started}
+        in_flight[pool.submit(_write_shard_threaded, *args, mark_hits=mark_hits)] = {
+            "number": shard_no,
+            "keys": keys,
+            "started": shard_started,
+        }
         if len(in_flight) >= worker_threads * 2:
             drain_one()
 
+    def add_to_shard(key: ComboKey, policy_pk: int) -> None:
+        nonlocal pair_count
+        bucket = shard.get(key)
+        if bucket is None:
+            shard[key] = [policy_pk]
+            pair_count += 1
+        elif policy_pk not in bucket:
+            bucket.append(policy_pk)
+            pair_count += 1
+
+    diff_rows: list[AccessFlowPolicy] = []
+    diff_deleted = 0
+    diff_started = time.perf_counter()
     successful = False
     try:
-        for policy in policy_list:
+        # 1) 强制重建：已应用签名与目标一致的策略走差异收敛（只改不一致的命中）
+        for policy in diff_policies:
+            policy_pk = policy.pk
+            row = rows_by_pk[policy_pk]
+            target = target_map[policy_pk]
+            old_keys = set(AccessFlowHit.objects.filter(policy_id=row.pk, policy_hash=target).order_by().values_list("flow_key_id", flat=True))
+            for flow in iter_policy_flows(policy):
+                key: ComboKey = flow["key"]
+                total_flows += 1
+                digest = flow_key_hash(key)
+                if digest in old_keys:
+                    old_keys.discard(digest)
+                    continue
+                add_to_shard(key, policy_pk)
+                if len(shard) >= batch or pair_count >= batch:
+                    flush(shard, pair_count, mark_hits=True)
+                    shard = {}
+                    pair_count = 0
+            if old_keys:
+                stale_keys = list(old_keys)
+                for start in range(0, len(stale_keys), _DELETE_BATCH):
+                    chunk = stale_keys[start : start + _DELETE_BATCH]
+                    count, _detail = AccessFlowHit.objects.filter(policy_id=row.pk, policy_hash=target, flow_key_id__in=chunk).delete()
+                    diff_deleted += count or len(chunk)
+                    _refresh_has_hit(chunk)
+            row.context = _context_of(policy)
+            diff_rows.append(row)
+        if shard:
+            flush(shard, pair_count, mark_hits=True)
+            shard = {}
+            pair_count = 0
+        drain_all()
+        diff_hits = total_hits
+        if diff_policies:
+            logger.info(
+                "[访问流计时] 强制重建差异完成 设备=%s 策略=%d 流=%d 新增命中=%d 删除命中=%d 耗时=%dms",
+                device.hostname,
+                len(diff_policies),
+                total_flows,
+                diff_hits,
+                diff_deleted,
+                round((time.perf_counter() - diff_started) * 1000),
+            )
+        diff_hit_count = diff_hits
+
+        # 2) 变化/新建策略：按新版本 hash 分片写入，旧版本命中保留到切换后清理
+        for policy in write_policies:
             policy_pk = policy.pk
             for flow in iter_policy_flows(policy):
                 key: ComboKey = flow["key"]
                 total_flows += 1
-                bucket = shard.get(key)
-                if bucket is None:
-                    shard[key] = [policy_pk]
-                    pair_count += 1
-                elif policy_pk not in bucket:
-                    bucket.append(policy_pk)
-                    pair_count += 1
+                add_to_shard(key, policy_pk)
                 if len(shard) >= batch or pair_count >= batch:
                     flush(shard, pair_count)
                     shard = {}
                     pair_count = 0
         if shard:
             flush(shard, pair_count)
+            shard = {}
+            pair_count = 0
         logger.info(
             "[访问流计时] 分片展开完成 设备=%s 流=%d 分片=%d 剩余分片=%d 耗时=%dms",
             device.hostname,
@@ -557,13 +626,12 @@ def apply_policies(
             len(in_flight),
             round((time.perf_counter() - started) * 1000),
         )
-        while in_flight:
-            drain_one()
+        drain_all()
         logger.info(
-            "[访问流计时] 分片全部完成 设备=%s 新建流=%d 命中=%d 耗时=%dms，开始切换签名",
+            "[访问流计时] 分片全部完成 设备=%s 新建流=%d 新写命中=%d 耗时=%dms，开始切换签名",
             device.hostname,
             created_flows,
-            total_hits,
+            total_hits - diff_hit_count,
             round((time.perf_counter() - started) * 1000),
         )
         successful = True
@@ -575,7 +643,7 @@ def apply_policies(
     valid_rows: list[AccessFlowPolicy] = []
     cleanup_rows: list[AccessFlowPolicy] = []
     stale_rows: list[tuple[AccessFlowPolicy, str]] = []
-    for policy in policy_list:
+    for policy in write_policies:
         row = rows_by_pk[policy.pk]
         target = target_map[policy.pk]
         if check_current:
@@ -589,18 +657,22 @@ def apply_policies(
         row.signature = target
         row.context = _context_of(policy)
         valid_rows.append(row)
-        if not reset and previous and previous != target:
+        if previous and previous != target:
             cleanup_rows.append(row)
 
-    deleted_hits = cleared_hits
-    if valid_rows:
+    deleted_hits = diff_deleted
+    if valid_rows or diff_rows:
         with transaction.atomic():
-            AccessFlowPolicy.objects.bulk_update(valid_rows, ["signature", "context"], batch_size=500)
-            _mark_switched_has_hit([row.pk for row in valid_rows])
+            if diff_rows:
+                AccessFlowPolicy.objects.bulk_update(diff_rows, ["context"], batch_size=500)
+            if valid_rows:
+                AccessFlowPolicy.objects.bulk_update(valid_rows, ["signature", "context"], batch_size=500)
+                _mark_switched_has_hit([row.pk for row in valid_rows])
         logger.info(
-            "[访问流计时] 签名切换完成 设备=%s 切换=%d 待清旧命中策略=%d 耗时=%dms",
+            "[访问流计时] 签名切换完成 设备=%s 切换=%d 差异策略=%d 待清旧命中策略=%d 耗时=%dms",
             device.hostname,
             len(valid_rows),
+            len(diff_rows),
             len(cleanup_rows),
             round((time.perf_counter() - started) * 1000),
         )
@@ -615,7 +687,7 @@ def apply_policies(
         total_flows,
         created_flows,
         total_hits,
-        len(valid_rows),
+        len(valid_rows) + len(diff_rows),
         len(stale_rows),
         deleted_hits,
         round((time.perf_counter() - started) * 1000),
@@ -624,7 +696,7 @@ def apply_policies(
         flows=total_flows,
         created_flows=created_flows,
         hits=total_hits,
-        switched=len(valid_rows),
+        switched=len(valid_rows) + len(diff_rows),
         stale=len(stale_rows),
         deleted_hits=deleted_hits,
     )
