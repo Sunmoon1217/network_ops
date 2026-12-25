@@ -191,6 +191,24 @@ def test_first_run_writes_flows_and_signature(stage_factory):
 
 
 @pytest.mark.django_db
+def test_force_flag_rebuilds_without_signature_change(stage_factory):
+    """强制重建：签名未变也重写流/命中，输出带 forced 标记。"""
+    device = _device("_t_af_force")
+    _policy(device, "1")
+    sync_policy_signatures(device)
+    rebuild_access_flows(stage_factory(target_id=device.pk).pk)
+    stage = stage_factory(target_id=device.pk, params={"force": True})
+
+    flows = rebuild_access_flows(stage.pk)
+
+    assert flows == 1
+    stage.refresh_from_db()
+    assert stage.status == "success"
+    assert stage.output_data["forced"] is True
+    assert stage.output_data["policies"] == 1
+
+
+@pytest.mark.django_db
 def test_missing_config_signature_falls_back_to_model(stage_factory):
     """升级存量设备没有 ConfigSignature：不能误判为策略全删，应回退按当前模型计算并重建。"""
     device = _device("_t_af_no_sig")

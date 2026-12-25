@@ -15,16 +15,22 @@ from core import config
 logger = getLogger(__name__)
 
 
-def request_rebuild(device_id: int, hostname: str = "") -> None:
-    """事务提交后建一条「访问流重建」任务（任务页可见；开关关闭时静默跳过）。"""
-    if not config.get_bool("ACCESS_FLOW_DISPATCH"):
+def request_rebuild(device_id: int, hostname: str = "", *, force: bool = False) -> None:
+    """事务提交后建一条「访问流重建」任务（任务页可见；开关关闭时静默跳过）。
+
+    ``force=True`` 时忽略投递总开关并把 ``force`` 写进任务参数，任务侧不因签名未变跳过。
+    """
+    if not force and not config.get_bool("ACCESS_FLOW_DISPATCH"):
         return
 
     def _submit() -> None:
         from core.tasks import create_task
 
         try:
-            create_task(settings.ACCESS_FLOW_TASK_TYPE, target_type="device", target_id=device_id, target_label=hostname)
+            if force:
+                create_task(settings.ACCESS_FLOW_TASK_TYPE, params={"force": True}, target_type="device", target_id=device_id, target_label=hostname)
+            else:
+                create_task(settings.ACCESS_FLOW_TASK_TYPE, target_type="device", target_id=device_id, target_label=hostname)
         except Exception:
             logger.warning("投递 AccessFlow 重建任务失败（可用 manage.py rebuild access-flows 手工补）: device=%s", device_id, exc_info=True)
 

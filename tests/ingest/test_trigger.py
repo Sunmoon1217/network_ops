@@ -53,6 +53,25 @@ def test_request_rebuild_creates_task(settings, monkeypatch, django_capture_on_c
 
 
 @pytest.mark.django_db
+def test_request_rebuild_force_bypasses_switch_and_sets_param(settings, monkeypatch, django_capture_on_commit_callbacks):
+    """强制重建：忽略投递开关，并把 force 写进任务参数。"""
+    from configs.trigger import request_rebuild
+
+    calls = _patch_create(monkeypatch)
+    monkeypatch.setattr("core.config.get_bool", lambda key: False)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        request_rebuild(7, "fw-7", force=True)
+
+    assert calls == [
+        (
+            settings.ACCESS_FLOW_TASK_TYPE,
+            {"target_type": "device", "target_id": 7, "target_label": "fw-7", "params": {"force": True}},
+        )
+    ]
+
+
+@pytest.mark.django_db
 def test_request_rebuild_creates_visible_task_row(settings, monkeypatch, django_capture_on_commit_callbacks):
     """真实走 create_task：Task + Stage 落库，任务页能查到「排队中」的记录。"""
     from analysis.tasks import rebuild_access_flows
