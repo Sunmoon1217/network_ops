@@ -97,6 +97,8 @@ class AccessFlow(models.Model):
     # 进唯一约束（空串是值，与 range_end 同哲学——NULL 不参与约束会漏重复行）
     service_name = models.CharField(max_length=255, blank=True, default="", verbose_name="占位服务名")
     action = models.CharField(max_length=10, choices=ACTION_CHOICES, verbose_name="动作")
+    #: 是否有命中关系（旧版本清理后可能回落 False）；流表只增不删，列表/计数按它走索引过滤
+    has_hit = models.BooleanField(default=False, verbose_name="有命中")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     # 关系重建不再刷新（原排序依据改用 created_at；字段保留为行保存时间）
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
@@ -122,6 +124,7 @@ class AccessFlow(models.Model):
                 name="uni_accessflow_action_key",
             ),
         )
+        indexes = (models.Index(fields=["has_hit", "-created_at", "-id"], name="idx_af_has_hit_order"),)
         ordering = ("-created_at", "-pk")
 
     def save(self, *args, **kwargs):

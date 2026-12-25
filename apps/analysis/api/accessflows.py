@@ -5,16 +5,11 @@
 过滤参数 ``?device=`` / ``?policy=`` / ``?action=`` / ``?search=`` 都命中索引。
 """
 
-from django.db.models import Exists, F, OuterRef, Prefetch
+from django.db.models import F, Prefetch
 from rest_framework import serializers, viewsets
 from rest_framework.exceptions import ValidationError
 
 from analysis.models import AccessFlow, AccessFlowHit
-
-
-def _active_hits():
-    """当前生效版本的命中关系（新版本切换前旧版本仍可见）。"""
-    return AccessFlowHit.objects.filter(flow_key_id=OuterRef("key_hash"), policy_hash=F("policy__signature"))
 
 
 class AccessFlowSerializer(serializers.ModelSerializer):
@@ -65,16 +60,18 @@ class AccessFlowViewSet(viewsets.ReadOnlyModelViewSet):
     ordering_fields = ("src_ip", "dst_ip", "protocol", "port", "service_name", "action", "updated_at")
 
     def get_queryset(self):
-        queryset = AccessFlow.objects.filter(Exists(_active_hits()))
+        # 流表只增不删：按维护好的 has_hit 标记走复合索引（has_hit, -created_at, -id）过滤空流
+        queryset = AccessFlow.objects.filter(has_hit=True)
         device = self._int_param("device")
         policy = self._int_param("policy")
         if device is not None or policy is not None:
-            hits = _active_hits()
+            # 设备/策略过滤由命中侧驱动（只取当前版本命中），避免对全表做相关子查询
+            hits = AccessFlowHit.objects.filter(policy_hash=F("policy__signature"))
             if device is not None:
                 hits = hits.filter(policy__device_id=device)
             if policy is not None:
                 hits = hits.filter(policy__policy_pk=policy)
-            queryset = queryset.filter(Exists(hits))
+            queryset = queryset.filter(key_hash__in=hits.values("flow_key_id"))
         action = self.request.query_params.get("action")
         if action:
             if action not in ("allow", "deny"):

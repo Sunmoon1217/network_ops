@@ -153,3 +153,23 @@ def test_old_version_hits_are_hidden(client):
     body = client.get(URL).json()
     assert body["count"] == 1
     assert body["results"][0]["device_ids"] == [device.pk]
+
+
+@pytest.mark.django_db
+def test_empty_flow_without_hit_is_not_listed(client):
+    """流表只增不删：没有命中关系的流（has_hit=False）不进列表与计数。"""
+    AccessFlow.objects.create(
+        src_ip="192.0.2.99",
+        src_prefix=32,
+        dst_ip="192.0.2.100",
+        dst_prefix=32,
+        protocol="tcp",
+        port="9999",
+        action="allow",
+    )
+    device = _device("_t_afapi_empty")
+    _seed(device, 1)
+
+    body = client.get(URL).json()
+    assert body["count"] == 1
+    assert body["results"][0]["port"] == "80"
