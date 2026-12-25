@@ -3,14 +3,13 @@
 访问流重建是 ``core.Task`` 的单阶段任务（任务页可查），任务名与任务类型名的唯一定义处
 分别是 ``settings.ACCESS_FLOW_TASK`` / ``settings.ACCESS_FLOW_TASK_TYPE``；
 worker 在设备锁内对比 configs 当前策略签名与 ``AccessFlowPolicy.signature``（已应用），
-把变化策略交给线程池按策略并发直接写库（策略内串行、策略间并行）。
+把变化策略的展开结果跨策略合并成固定大小分片批量写库（worker 内线程池并发写分片）。
 软资产大表重建不走 core.Task：成功不打扰、失败由 Celery 记 FAILURE（worker 日志可查）。
 参数取舍与并发模型见 handbook/analysis.md
 """
 
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from celery import shared_task
 from celery.exceptions import Retry
@@ -62,29 +61,13 @@ def _policy_diff(device) -> tuple[dict[int, str], list[int], list[int]]:
     return current, changed, removed
 
 
-def _apply_one(device, policy, target_signature: str):
-    """单策略写库任务（在线程池线程里执行；结束后释放该线程的 DB 连接）。"""
-    from analysis.policy_expand import _close_thread_connection, apply_policy
-
-    try:
-        return apply_policy(device, policy, target_signature, check_current=True)
-    finally:
-        _close_thread_connection()
-
-
-def _apply_one_inline(device, policy, target_signature: str):
-    """顺序模式下的单策略写库（不关闭主线程连接）。"""
-    from analysis.policy_expand import apply_policy
-
-    return apply_policy(device, policy, target_signature, check_current=True)
-
-
 def _apply_policies(device, current: dict[int, str], changed: list[int]):
-    """按策略并发写库；返回 ``(flows, hits, 失败列表)``。
+    """按跨策略分片写库；返回 ``(flows, hits, 失败列表)``。
 
-    同策略由设备锁 + 目标签名校验保证串行；不同策略线程池并发。某个策略失败不回滚其他
-    已完成策略（它们的 signature 已切换，重试时 diff 自动跳过）；失败会交给上层抛错。
+    同策略由设备锁 + 目标签名校验保证串行；分片写库失败不回滚其他已落库命中
+    （签名未切换，重试时 diff 仍会命中它们，重放幂等）。失败交给上层把阶段置失败。
     """
+    from analysis.policy_expand import apply_policies
     from configs.signature import device_policies
 
     if not changed:
@@ -99,33 +82,23 @@ def _apply_policies(device, current: dict[int, str], changed: list[int]):
     if not policies:
         return (0, 0, [])
 
-    threads = min(_write_threads(), len(policies))
+    threads = _write_threads()
     started = time.perf_counter()
-    total_flows = total_hits = 0
     errors: list[tuple[int, Exception]] = []
+    result = None
+    try:
+        result = apply_policies(
+            device,
+            policies,
+            {policy.pk: current[policy.pk] for policy in policies},
+            check_current=True,
+            threads=threads,
+        )
+    except Exception as exc:  # noqa: BLE001 - 收集后统一抛出
+        errors.append((0, exc))
 
-    if threads <= 1:
-        for policy in policies:
-            try:
-                result = _apply_one_inline(device, policy, current[policy.pk])
-            except Exception as exc:  # noqa: BLE001 - 收集后统一抛出
-                errors.append((policy.pk, exc))
-                continue
-            total_flows += result.flows
-            total_hits += result.hits
-    else:
-        with ThreadPoolExecutor(max_workers=threads, thread_name_prefix="af-write") as pool:
-            futures = {pool.submit(_apply_one, device, policy, current[policy.pk]): policy.pk for policy in policies}
-            for future in as_completed(futures):
-                policy_pk = futures[future]
-                try:
-                    result = future.result()
-                except Exception as exc:  # noqa: BLE001 - 收集后统一抛出
-                    errors.append((policy_pk, exc))
-                    continue
-                total_flows += result.flows
-                total_hits += result.hits
-
+    total_flows = result.flows if result else 0
+    total_hits = result.hits if result else 0
     logger.info(
         "[访问流计时] 设备=%s 策略写库完成 变化策略=%d 线程=%d 流=%d 命中=%d 失败=%d 耗时=%dms",
         device.hostname,
@@ -207,7 +180,7 @@ def rebuild_access_flows(self, stage_id):
 
             flows, hits, errors = _apply_policies(device, current, changed)
             if errors:
-                detail = "；".join(f"策略 {policy_pk}: {exc}" for policy_pk, exc in errors)
+                detail = "；".join(f"策略 {policy_pk}: {exc}" if policy_pk else str(exc) for policy_pk, exc in errors)
                 update_stage_status(stage_id, "failed", error_message=detail[:2000])
                 raise RuntimeError(f"访问流策略写库失败: {detail}")
 

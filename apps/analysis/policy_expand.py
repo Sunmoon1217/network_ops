@@ -2,10 +2,11 @@
 
 写库模型（2026-12）：策略签名就是版本，命中表 ``AccessFlowHit`` 带 ``policy_hash``：
 
-- 每条策略独立处理（策略内串行），worker 线程池按策略并发写库；
+- 已变化策略的展开结果**跨策略合并成固定大小分片**（``ACCESS_FLOW_WRITE_BATCH`` 个流键/
+  片，片内可含多条策略），每片一个事务批量写流行与命中，减少逐策略小批量的 IO；
 - 新版本命中先按 ``policy_hash=target`` 批量写入（``INSERT IGNORE``），旧版本命中仍可见；
-- 该策略全部流写完后再一次更新 ``AccessFlowPolicy.signature/context`` 切换生效；
-- 切换后清理同策略旧 hash 命中（``AccessFlow`` 流表不删，空流由查询过滤）；
+- 全部分片写完后批量切换每条策略的 ``AccessFlowPolicy.signature/context``；
+- 切换后批量清理旧 hash 命中（``AccessFlow`` 流表不删，空流由查询过滤）；
 - ``AccessFlowPolicy.signature`` 同时是 worker 增量对比的「已应用签名」基线。
 
 键语义、归一规则与增量链路见 handbook/analysis.md
@@ -14,15 +15,17 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from itertools import product
 from logging import getLogger
 from typing import Iterable
 
 from django.db import connection, transaction
+from django.db.models import F, Q
 
 from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy, flow_key_hash
-from configs.signature import ANY, is_domain_part, object_hash, policy_hash
+from configs.signature import ANY, current_policy_signatures, is_domain_part, object_hash, policy_hash
 from configs.signature import ANY_ADDR as ANY_ADDR
 from configs.signature import ComboKey as ComboKey
 from configs.signature import context_of as _context_of
@@ -33,16 +36,18 @@ from configs.signature import service_parts as service_parts
 
 logger = getLogger(__name__)
 
-#: 按 key 分块查已存在行时的块大小：OR 出上千个键会把 SQL 撑爆
-_CHUNK = 500
+#: 按 key 分块查已存在/写入流时的块大小（5000 个占位符在 MySQL/PG 上限内）
+_CHUNK = 2000
 #: 命中关系一次 bulk 写入的批量
-_HIT_WRITE_BATCH = 2000
-#: 清理旧命中/旧版本的批量
-_DELETE_BATCH = 2000
+_HIT_WRITE_BATCH = 5000
+#: 清理旧命中/刷新 has_hit 的批量
+_DELETE_BATCH = 5000
+#: 清理旧命中时一批处理的策略行数（Q OR 条件不宜无限拼）
+_CLEANUP_POLICY_BATCH = 50
 #: 空流清理的批量（仅管理/维护工具显式调用）
 _PRUNE_CHUNK = 2000
-#: 写库每批流条数默认值（运行级配置 ACCESS_FLOW_WRITE_BATCH 可覆盖）
-_DEFAULT_WRITE_BATCH = 1000
+#: 写库分片默认流键数（运行级配置 ACCESS_FLOW_WRITE_BATCH 可覆盖）
+_DEFAULT_WRITE_BATCH = 5000
 #: 空流判空用的列（保留给手工清理/兼容）
 _KEY_FIELDS = (
     "src_ip",
@@ -67,6 +72,18 @@ class PolicyApplyResult:
     created_flows: int = 0
     hits: int = 0
     applied: bool = True
+
+
+@dataclass
+class PoliciesApplyResult:
+    """一批策略（跨策略分片）写库结果。"""
+
+    flows: int = 0
+    created_flows: int = 0
+    hits: int = 0
+    switched: int = 0
+    stale: int = 0
+    deleted_hits: int = 0
 
 
 def _source_parts(policy) -> list:
@@ -246,14 +263,32 @@ def _write_batch_size() -> int:
     return value if value > 0 else _DEFAULT_WRITE_BATCH
 
 
-def _ensure_policy_row(device_id: int, policy_pk: int) -> AccessFlowPolicy:
-    """取/建策略上下文行；新建行先以空 signature/context 占位，切换时才生效。"""
-    row, _created = AccessFlowPolicy.objects.get_or_create(
-        device_id=device_id,
-        policy_pk=policy_pk,
-        defaults={"context": {}, "signature": ""},
-    )
-    return row
+def _ensure_policy_rows(device_id: int, policy_pks: Iterable[int]) -> dict[int, AccessFlowPolicy]:
+    """批量取/建策略上下文行；新建行先以空 signature/context 占位。"""
+    pks = list(dict.fromkeys(int(pk) for pk in policy_pks))
+    if not pks:
+        return {}
+    rows = {row.policy_pk: row for row in AccessFlowPolicy.objects.filter(device_id=device_id, policy_pk__in=pks)}
+    missing = [pk for pk in pks if pk not in rows]
+    if missing:
+        AccessFlowPolicy.objects.bulk_create(
+            [AccessFlowPolicy(device_id=device_id, policy_pk=pk, context={}, signature="") for pk in missing],
+            batch_size=500,
+            ignore_conflicts=True,
+        )
+        rows = {row.policy_pk: row for row in AccessFlowPolicy.objects.filter(device_id=device_id, policy_pk__in=pks)}
+    return rows
+
+
+def _write_threads() -> int:
+    """写库分片并发线程数（运行级配置；非法值回落 4）。"""
+    from core import config
+
+    try:
+        value = config.get_int("ACCESS_FLOW_WRITE_THREADS")
+    except Exception:
+        return 4
+    return value if value > 0 else 4
 
 
 def _mark_has_hit_true(flow_keys: Iterable[str]) -> None:
@@ -272,57 +307,208 @@ def _refresh_has_hit(flow_keys: Iterable[str]) -> None:
         AccessFlow.objects.filter(key_hash__in=chunk, hits__isnull=True, has_hit=True).update(has_hit=False)
 
 
-def _refresh_policy_has_hit(policy_id: int, policy_hash: str) -> None:
-    """把某策略当前版本命中涉及流的 ``has_hit`` 置 True（切换生效后调用）。"""
-    keys = list(AccessFlowHit.objects.filter(policy_id=policy_id, policy_hash=policy_hash).values_list("flow_key_id", flat=True).distinct())
-    for start in range(0, len(keys), 5000):
-        _mark_has_hit_true(keys[start : start + 5000])
+def _mark_switched_has_hit(policy_ids: list[int]) -> None:
+    """切换生效后按命中子查询一次把相关流 has_hit 置 True（只碰尚未标记的行）。"""
+    if not policy_ids:
+        return
+    matching = AccessFlowHit.objects.filter(policy_id__in=policy_ids).filter(policy_hash=F("policy__signature")).values("flow_key_id")
+    AccessFlow.objects.filter(has_hit=False, key_hash__in=matching).update(has_hit=True)
 
 
-def _delete_hits_matching(policy_id: int, policy_hash: str) -> int:
-    """分批删除某策略某 hash 的命中行并刷新流 has_hit，返回删除数。"""
+def _delete_hits_version(policy_id: int, policy_hash: str) -> int:
+    """删除某策略某版本命中的全部行（过期目标版本清理；不涉及 has_hit 刷新）。"""
     deleted = 0
     while True:
-        rows = list(AccessFlowHit.objects.filter(policy_id=policy_id, policy_hash=policy_hash).values_list("pk", "flow_key_id")[:_DELETE_BATCH])
-        if not rows:
+        ids = list(AccessFlowHit.objects.filter(policy_id=policy_id, policy_hash=policy_hash).values_list("pk", flat=True)[:_DELETE_BATCH])
+        if not ids:
             break
-        ids = [row[0] for row in rows]
-        keys = [row[1] for row in rows]
-        with transaction.atomic():
-            count, _detail = AccessFlowHit.objects.filter(pk__in=ids).delete()
-            _refresh_has_hit(keys)
+        count, _detail = AccessFlowHit.objects.filter(pk__in=ids).delete()
         deleted += count or len(ids)
     return deleted
 
 
-def _delete_old_hits(policy_id: int, current_hash: str) -> int:
-    """切换成功后分批清理该策略旧 hash 的命中（只删命中，不删流），并刷新流 has_hit。"""
+def _delete_old_hits_for_rows(rows: list[AccessFlowPolicy]) -> int:
+    """切换后分批清理一组策略的旧版本命中（只删命中、不删流），返回删除数。"""
     deleted = 0
-    while True:
-        rows = list(AccessFlowHit.objects.filter(policy_id=policy_id).exclude(policy_hash=current_hash).values_list("pk", "flow_key_id")[:_DELETE_BATCH])
-        if not rows:
-            break
-        ids = [row[0] for row in rows]
-        keys = [row[1] for row in rows]
-        with transaction.atomic():
-            count, _detail = AccessFlowHit.objects.filter(pk__in=ids).delete()
-            _refresh_has_hit(keys)
-        deleted += count or len(ids)
+    for start in range(0, len(rows), _CLEANUP_POLICY_BATCH):
+        group = rows[start : start + _CLEANUP_POLICY_BATCH]
+        group_ids = [row.pk for row in group]
+        keep = Q()
+        for row in group:
+            keep |= Q(policy_id=row.pk, policy_hash=row.signature)
+        queryset = AccessFlowHit.objects.filter(policy_id__in=group_ids).exclude(keep)
+        while True:
+            hits = list(queryset.values_list("pk", "flow_key_id")[:_DELETE_BATCH])
+            if not hits:
+                break
+            ids = [item[0] for item in hits]
+            keys = [item[1] for item in hits]
+            with transaction.atomic():
+                count, _detail = AccessFlowHit.objects.filter(pk__in=ids).delete()
+                _refresh_has_hit(keys)
+            deleted += count or len(ids)
     return deleted
 
 
-def _stale_signature(device_id: int, policy_pk: int, target_signature: str, policy) -> bool:
-    """目标签名已不是 configs 当前签名（配置在执行期间又变）→ 视为过期。
+def _write_shard(rows_by_pk: dict[int, AccessFlowPolicy], targets: dict[int, str], shard: dict[ComboKey, list[int]]) -> tuple[int, int]:
+    """一个分片：批量确保流行存在 + 批量写各策略命中（同一事务）。"""
+    keys = list(shard.keys())
+    with transaction.atomic():
+        key_map, created = _ensure_flow_keys(keys)
+        hit_rows = [
+            AccessFlowHit(flow_key_id=key_map[key], policy_id=rows_by_pk[policy_pk].pk, policy_hash=targets[policy_pk])
+            for key, policy_pks in shard.items()
+            for policy_pk in policy_pks
+        ]
+        if hit_rows:
+            AccessFlowHit.objects.bulk_create(hit_rows, batch_size=_HIT_WRITE_BATCH, ignore_conflicts=True)
+    return created, len(hit_rows)
 
-    升级存量设备没有 ConfigSignature 行时回退按当前传入策略模型算 hash（与 worker
-    回退口径一致），避免所有策略被误判过期。
+
+def _write_shard_inline(rows_by_pk: dict[int, AccessFlowPolicy], targets: dict[int, str], shard: dict[ComboKey, list[int]]) -> tuple[int, int]:
+    return _with_db_retry(lambda: _write_shard(rows_by_pk, targets, shard))
+
+
+def _write_shard_threaded(rows_by_pk: dict[int, AccessFlowPolicy], targets: dict[int, str], shard: dict[ComboKey, list[int]]) -> tuple[int, int]:
+    try:
+        return _with_db_retry(lambda: _write_shard(rows_by_pk, targets, shard))
+    finally:
+        connection.close()
+
+
+def apply_policies(
+    device,
+    policies: Iterable,
+    targets: dict[int, str],
+    *,
+    check_current: bool = True,
+    batch_size: int | None = None,
+    threads: int | None = None,
+) -> PoliciesApplyResult:
+    """把一批变化策略按跨策略分片写入访问流，最后批量切换签名。
+
+    展开流式进行，按 ``ACCESS_FLOW_WRITE_BATCH`` 个流键合并成片（片内可含多条策略），
+    每片一个事务批量写流行与命中；首片同步写（小任务/单事务测试不启线程池），后续片按
+    ``ACCESS_FLOW_WRITE_THREADS`` 并发写。全部片写完后校验各自目标签名（过期策略不切换
+    并清掉本次新 hash 命中），批量更新 ``signature/context``，再批量清理旧版本命中。
     """
-    from configs.signature import current_policy_signature
+    policy_list = list(policies)
+    if not policy_list:
+        return PoliciesApplyResult()
+    device_id = device.pk
+    target_map = {int(pk): str(sig or "") for pk, sig in targets.items()}
+    batch = batch_size or _write_batch_size()
+    worker_threads = _write_threads() if threads is None else threads
+    started = time.perf_counter()
 
-    current = current_policy_signature(device_id, policy_pk)
-    if current is None:
-        current = policy_hash(policy)
-    return current != target_signature
+    rows_by_pk = _ensure_policy_rows(device_id, [policy.pk for policy in policy_list])
+    shard: dict[ComboKey, list[int]] = {}
+    pair_count = 0
+    total_flows = 0
+    created_flows = 0
+    total_hits = 0
+    pool = None
+    in_flight: dict = {}
+    first_written = False
+
+    def drain_one() -> None:
+        nonlocal created_flows, total_hits
+        future = next(as_completed(in_flight))
+        del in_flight[future]
+        created, hits = future.result()
+        created_flows += created
+        total_hits += hits
+
+    def flush(current_shard: dict[ComboKey, list[int]]) -> None:
+        nonlocal created_flows, total_hits, pool, first_written
+        if not current_shard:
+            return
+        args = (rows_by_pk, target_map, current_shard)
+        if not first_written or worker_threads <= 1:
+            created, hits = _write_shard_inline(*args)
+            created_flows += created
+            total_hits += hits
+            first_written = True
+            return
+        if pool is None:
+            pool = ThreadPoolExecutor(max_workers=worker_threads, thread_name_prefix="af-shard")
+        in_flight[pool.submit(_write_shard_threaded, *args)] = None
+        if len(in_flight) >= worker_threads * 2:
+            drain_one()
+
+    successful = False
+    try:
+        for policy in policy_list:
+            policy_pk = policy.pk
+            for flow in iter_policy_flows(policy):
+                key: ComboKey = flow["key"]
+                total_flows += 1
+                bucket = shard.get(key)
+                if bucket is None:
+                    shard[key] = [policy_pk]
+                    pair_count += 1
+                elif policy_pk not in bucket:
+                    bucket.append(policy_pk)
+                    pair_count += 1
+                if len(shard) >= batch or pair_count >= batch:
+                    flush(shard)
+                    shard = {}
+                    pair_count = 0
+        if shard:
+            flush(shard)
+        while in_flight:
+            drain_one()
+        successful = True
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=not successful)
+
+    latest = current_policy_signatures(device_id) if check_current else {}
+    valid_rows: list[AccessFlowPolicy] = []
+    stale_rows: list[tuple[AccessFlowPolicy, str]] = []
+    for policy in policy_list:
+        row = rows_by_pk[policy.pk]
+        target = target_map[policy.pk]
+        if check_current:
+            current = latest.get(policy.pk)
+            if current is None:
+                current = policy_hash(policy)
+            if current != target:
+                stale_rows.append((row, target))
+                continue
+        row.signature = target
+        row.context = _context_of(policy)
+        valid_rows.append(row)
+
+    deleted_hits = 0
+    if valid_rows:
+        with transaction.atomic():
+            AccessFlowPolicy.objects.bulk_update(valid_rows, ["signature", "context"], batch_size=500)
+            _mark_switched_has_hit([row.pk for row in valid_rows])
+        deleted_hits += _delete_old_hits_for_rows(valid_rows)
+    for row, target in stale_rows:
+        _delete_hits_version(row.pk, target)
+
+    logger.info(
+        "[访问流计时] 设备=%s 分片写库 策略=%d 流=%d 新建流=%d 命中=%d 切换=%d 过期=%d 清旧命中=%d 耗时=%dms",
+        device.hostname,
+        len(policy_list),
+        total_flows,
+        created_flows,
+        total_hits,
+        len(valid_rows),
+        len(stale_rows),
+        deleted_hits,
+        round((time.perf_counter() - started) * 1000),
+    )
+    return PoliciesApplyResult(
+        flows=total_flows,
+        created_flows=created_flows,
+        hits=total_hits,
+        switched=len(valid_rows),
+        stale=len(stale_rows),
+        deleted_hits=deleted_hits,
+    )
 
 
 def apply_policy(
@@ -333,76 +519,21 @@ def apply_policy(
     check_current: bool = True,
     batch_size: int | None = None,
 ) -> PolicyApplyResult:
-    """把一条策略的展开结果按 ``target_signature`` 版本写入访问流（策略级原子切换）。
-
-    先按流批量写入新 hash 的命中（旧版本命中保持可见），全部写完后原子更新
-    ``AccessFlowPolicy.signature/context`` 切到新版本，再分批清理同策略旧 hash 命中。
-    若 ``check_current=True`` 且目标签名已落后于 configs 当前签名，则放弃切换并清理本次
-    写入的新 hash 命中（留给后续任务按新签名重建）。
-
-    Returns:
-        ``PolicyApplyResult``（写入流数、新建流数、命中数、是否已应用）。
-    """
-    device_id = device.pk
-    policy_pk = policy.pk
-    context = _context_of(policy)
-    row = _ensure_policy_row(device_id, policy_pk)
-    target = str(target_signature or "")
-    batch = batch_size or _write_batch_size()
-    started = time.perf_counter()
-
-    flow_keys: list[ComboKey] = []
-    total_flows = 0
-    created_flows = 0
-    total_hits = 0
-
-    def write_batch(keys: list[ComboKey]) -> tuple[int, int]:
-        with transaction.atomic():
-            key_map, created = _ensure_flow_keys(keys)
-            hashes = list(dict.fromkeys(key_map.values()))
-            rows = [AccessFlowHit(flow_key_id=digest, policy_id=row.pk, policy_hash=target) for digest in hashes]
-            if rows:
-                AccessFlowHit.objects.bulk_create(rows, batch_size=_HIT_WRITE_BATCH, ignore_conflicts=True)
-            return created, len(rows)
-
-    def flush(keys: list[ComboKey]) -> None:
-        nonlocal created_flows, total_hits
-        if not keys:
-            return
-        created, hits = _with_db_retry(lambda: write_batch(keys))
-        created_flows += created
-        total_hits += hits
-
-    for flow in iter_policy_flows(policy):
-        key: ComboKey = flow["key"]
-        flow_keys.append(key)
-        total_flows += 1
-        if len(flow_keys) >= batch:
-            flush(flow_keys)
-            flow_keys = []
-    if flow_keys or total_flows == 0:
-        flush(flow_keys)
-
-    if check_current and _stale_signature(device_id, policy_pk, target, policy):
-        _delete_hits_matching(row.pk, target)
-        logger.info("[访问流计时] 策略=%s 目标签名已过期，跳过切换（清理新版本命中）", policy_pk)
-        return PolicyApplyResult(flows=total_flows, created_flows=created_flows, hits=total_hits, applied=False)
-
-    with transaction.atomic():
-        AccessFlowPolicy.objects.filter(pk=row.pk).update(signature=target, context=context)
-        _refresh_policy_has_hit(row.pk, target)
-        deleted_hits = _delete_old_hits(row.pk, target)
-    logger.info(
-        "[访问流计时] 策略写库 设备=%s 策略=%s 流=%d 新建流=%d 命中=%d 清旧命中=%d 耗时=%dms",
-        device.hostname,
-        policy_pk,
-        total_flows,
-        created_flows,
-        total_hits,
-        deleted_hits,
-        round((time.perf_counter() - started) * 1000),
+    """兼容单策略入口：内部走分片写库（线程数固定 1，顺序写）。"""
+    result = apply_policies(
+        device,
+        [policy],
+        {policy.pk: target_signature},
+        check_current=check_current,
+        batch_size=batch_size,
+        threads=1,
     )
-    return PolicyApplyResult(flows=total_flows, created_flows=created_flows, hits=total_hits, applied=True)
+    return PolicyApplyResult(
+        flows=result.flows,
+        created_flows=result.created_flows,
+        hits=result.hits,
+        applied=result.switched > 0,
+    )
 
 
 def delete_policy_state(device_id: int, policy_pks: Iterable[int]) -> tuple[int, int]:
@@ -519,10 +650,8 @@ def rebuild_device(device) -> tuple[int, int]:
     started = time.perf_counter()
     policies = list(_device_policies(device))
     hashes = {policy.pk: policy_hash(policy) for policy in policies}
-    created_total = 0
-    for policy in policies:
-        result = apply_policy(device, policy, hashes[policy.pk], check_current=False)
-        created_total += result.created_flows
+    result = apply_policies(device, policies, hashes, check_current=False, threads=1)
+    created_total = result.created_flows
     stale_pks = list(AccessFlowPolicy.objects.filter(device_id=device.pk).exclude(policy_pk__in=list(hashes)).values_list("policy_pk", flat=True))
     if stale_pks:
         delete_policy_state(device.pk, stale_pks)

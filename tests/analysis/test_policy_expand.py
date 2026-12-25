@@ -849,3 +849,92 @@ def test_address_book_hash_tracks_domain_members():
     assert address_book_hash(upper) == address_book_hash(lower)
     changed = _domain(device, "example.com")
     assert address_book_hash(upper) != address_book_hash(changed)
+
+
+# 跨策略分片写库
+
+
+@pytest.mark.django_db(transaction=True)
+def test_apply_policies_shards_across_policies_and_threads():
+    """多个策略的流合并成固定大小分片写入（多片 + 线程池），签名/命中/标记都落库。"""
+    from analysis.policy_expand import apply_policies
+    from configs.signature import device_policies, policy_hash
+
+    device = _device("_t_af_shard_multi")
+    policies = []
+    for index in range(3):
+        src = _host(device, f"10.0.{index}.1")
+        dsts = tuple(_host(device, f"10.0.{index}.{suffix}") for suffix in range(2, 6))
+        svc = _service(device, f"http-{index}", protocol="tcp", port="80")
+        policies.append(_policy(device, str(index), src=(src,), dst=dsts, svc=(svc,), order=index))
+    loaded = list(device_policies(device).filter(pk__in=[policy.pk for policy in policies]))
+    targets = {policy.pk: policy_hash(policy) for policy in loaded}
+
+    result = apply_policies(device, loaded, targets, check_current=False, batch_size=2, threads=2)
+
+    assert result.flows == 12
+    assert result.hits == 12
+    assert result.switched == 3
+    assert AccessFlow.objects.filter(has_hit=True).count() == 12
+    assert {row.policy_pk: row.signature for row in AccessFlowPolicy.objects.filter(device_id=device.pk)} == targets
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 12
+
+
+@pytest.mark.django_db
+def test_apply_policies_switches_valid_and_drops_stale():
+    """同一批里过期目标不切换并清掉新命中；有效策略照常切换并标记 has_hit。"""
+    from analysis.policy_expand import apply_policies
+    from configs.signature import device_policies, sync_policy_signatures
+
+    device = _device("_t_af_shard_stale")
+    valid = _policy(device, "1", src=(_host(device, "10.0.0.1"),), dst=(_host(device, "10.0.0.2"),))
+    stale = _policy(device, "2", src=(_host(device, "10.0.0.3"),), dst=(_host(device, "10.0.0.4"),), order=1)
+    signatures = sync_policy_signatures(device)
+    loaded = {policy.pk: policy for policy in device_policies(device).filter(pk__in=[valid.pk, stale.pk])}
+    stale_target = "f" * 32
+
+    result = apply_policies(
+        device,
+        [loaded[valid.pk], loaded[stale.pk]],
+        {valid.pk: signatures[valid.pk], stale.pk: stale_target},
+        threads=1,
+    )
+
+    assert result.switched == 1
+    assert result.stale == 1
+    assert AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=valid.pk).signature == signatures[valid.pk]
+    stale_row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=stale.pk)
+    assert stale_row.signature == ""
+    assert not AccessFlowHit.objects.filter(policy=stale_row, policy_hash=stale_target).exists()
+    assert AccessFlow.objects.get(src_ip="10.0.0.1").has_hit is True
+    assert AccessFlow.objects.get(src_ip="10.0.0.3").has_hit is False
+
+
+@pytest.mark.django_db
+def test_apply_policies_reapply_cleans_old_hits():
+    """策略内容变化后重跑：旧 hash 命中清掉、空流 has_hit 回落、新流标记为有命中。"""
+    from analysis.policy_expand import apply_policies
+    from configs.signature import device_policies, policy_hash
+
+    device = _device("_t_af_shard_reapply")
+    src = _host(device, "10.0.0.1")
+    dst = _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    loaded = device_policies(device).get(pk=policy.pk)
+    first_sig = policy_hash(loaded)
+    apply_policies(device, [loaded], {policy.pk: first_sig}, check_current=False, threads=1)
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 1
+
+    policy.source_addresses.set([_host(device, "10.0.0.9")])
+    loaded = device_policies(device).get(pk=policy.pk)
+    second_sig = policy_hash(loaded)
+    assert second_sig != first_sig
+    result = apply_policies(device, [loaded], {policy.pk: second_sig}, check_current=False, threads=1)
+
+    assert result.switched == 1
+    assert result.deleted_hits == 1
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk, policy_hash=second_sig).count() == 1
+    assert not AccessFlowHit.objects.filter(policy__device_id=device.pk, policy_hash=first_sig).exists()
+    old_flow = AccessFlow.objects.get(src_ip="10.0.0.1")
+    assert old_flow.has_hit is False
+    assert AccessFlow.objects.get(src_ip="10.0.0.9").has_hit is True
