@@ -137,7 +137,7 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 
 投递开关 `ACCESS_FLOW_DISPATCH`、重试间隔 `ACCESS_FLOW_RETRY_SECONDS`（默认 2 秒）、
 分片写库线程数 `ACCESS_FLOW_WRITE_THREADS`（默认 4）、分片流键数
-`ACCESS_FLOW_WRITE_BATCH`（默认 5000）均为运行级配置（`core.ConfigSetting`，见下文
+`ACCESS_FLOW_SHARD_SIZE`（默认 5000）均为运行级配置（`core.ConfigSetting`，见下文
 「系统配置」），口径见 [`analysis.md`](analysis.md)。
 
 ### 大屏（Dashboard）链路
@@ -208,7 +208,7 @@ runtime 行**首次播种**——未建行时 env 显式值覆盖默认值（来
 | `ACCESS_FLOW_DISPATCH` | `true` | 访问流重建投递总开关（关掉时配置保存不建任务，已排队任务执行时也直接跳过；`--sync` 手工重建仍绕过） |
 | `ACCESS_FLOW_RETRY_SECONDS` | `2` | 访问流任务设备锁被占后的重试间隔（秒）；`max_retries=150` 按此间隔累加 |
 | `ACCESS_FLOW_WRITE_THREADS` | `4` | worker 内写库分片并发线程数（0/1 = 首片后也顺序写） |
-| `ACCESS_FLOW_WRITE_BATCH` | `5000` | 写库每个分片的流键数（跨策略合并成片） |
+| `ACCESS_FLOW_SHARD_SIZE` | `5000` | 写库每个分片的流键数（跨策略合并成片） |
 | `DASHBOARD_LINK_WINDOW_HOURS` | `3` | 大屏链路折线窗口（小时），下一轮缓存刷新生效 |
 | `DASHBOARD_LINK_CACHE_TTL` | `600` | 大屏链路缓存 TTL（秒），应大于刷新周期 |
 | `DASHBOARD_PAYLOAD_VIA_REDIS` | `false` | 大屏 payload 投递方案：false 随消息直投（A），true 暂存 Redis 只投 key（C） |

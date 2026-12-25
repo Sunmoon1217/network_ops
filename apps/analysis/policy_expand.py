@@ -2,7 +2,7 @@
 
 写库模型（2026-12）：策略签名就是版本，命中表 ``AccessFlowHit`` 带 ``policy_hash``：
 
-- 已变化策略的展开结果**跨策略合并成固定大小分片**（``ACCESS_FLOW_WRITE_BATCH`` 个流键/
+- 已变化策略的展开结果**跨策略合并成固定大小分片**（``ACCESS_FLOW_SHARD_SIZE`` 个流键/
   片，片内可含多条策略），每片一个事务批量写流行与命中，减少逐策略小批量的 IO；
 - 新版本命中先按 ``policy_hash=target`` 批量写入（``INSERT IGNORE``），旧版本命中仍可见；
 - 全部分片写完后批量切换每条策略的 ``AccessFlowPolicy.signature/context``；
@@ -48,7 +48,7 @@ _DELETE_BATCH = 5000
 _CLEANUP_POLICY_BATCH = 50
 #: 空流清理的批量（仅管理/维护工具显式调用）
 _PRUNE_CHUNK = 2000
-#: 写库分片默认流键数（运行级配置 ACCESS_FLOW_WRITE_BATCH 可覆盖）
+#: 写库分片默认流键数（运行级配置 ACCESS_FLOW_SHARD_SIZE 可覆盖）
 _DEFAULT_WRITE_BATCH = 5000
 #: 空流判空用的列（保留给手工清理/兼容）
 _KEY_FIELDS = (
@@ -189,7 +189,7 @@ def _existing_flow_hashes(flow_hashes: Iterable[str]) -> set[str]:
     hashes = list(dict.fromkeys(flow_hashes))
     for start in range(0, len(hashes), _CHUNK):
         chunk = hashes[start : start + _CHUNK]
-        existing.update(AccessFlow.objects.filter(key_hash__in=chunk).values_list("key_hash", flat=True))
+        existing.update(AccessFlow.objects.filter(key_hash__in=chunk).order_by().values_list("key_hash", flat=True))
     return existing
 
 
@@ -260,7 +260,7 @@ def _write_batch_size() -> int:
     from core import config
 
     try:
-        value = config.get_int("ACCESS_FLOW_WRITE_BATCH")
+        value = config.get_int("ACCESS_FLOW_SHARD_SIZE")
     except Exception:
         return _DEFAULT_WRITE_BATCH
     return value if value > 0 else _DEFAULT_WRITE_BATCH
@@ -303,11 +303,21 @@ def _mark_has_hit_true(flow_keys: Iterable[str]) -> None:
 
 
 def _refresh_has_hit(flow_keys: Iterable[str]) -> None:
-    """命中删除后把已无命中的流 ``has_hit`` 回落 False（仍被其他命中引用的保持 True）。"""
+    """命中删除后把已无命中的流 ``has_hit`` 回落 False（仍被其他命中引用的保持 True）。
+
+    拆成「取 has_hit=True 的流 → 查仍存在的命中 → 只更新无命中的流」三步纯索引查询：
+    原先 ``hits__isnull=True`` 的 UPDATE 会生成 LEFT JOIN 子查询，百万命中下非常慢。
+    """
     keys = list(dict.fromkeys(str(key) for key in flow_keys if key))
     for start in range(0, len(keys), _DELETE_BATCH):
         chunk = keys[start : start + _DELETE_BATCH]
-        AccessFlow.objects.filter(key_hash__in=chunk, hits__isnull=True, has_hit=True).update(has_hit=False)
+        marked = set(AccessFlow.objects.filter(key_hash__in=chunk, has_hit=True).order_by().values_list("key_hash", flat=True))
+        if not marked:
+            continue
+        referenced = set(AccessFlowHit.objects.filter(flow_key_id__in=marked).order_by().values_list("flow_key_id", flat=True))
+        orphans = list(marked - referenced)
+        for sub in range(0, len(orphans), _DELETE_BATCH):
+            AccessFlow.objects.filter(key_hash__in=orphans[sub : sub + _DELETE_BATCH], has_hit=True).update(has_hit=False)
 
 
 def _mark_switched_has_hit(policy_ids: list[int]) -> None:
@@ -410,7 +420,7 @@ def apply_policies(
 ) -> PoliciesApplyResult:
     """把一批变化策略按跨策略分片写入访问流，最后批量切换签名。
 
-    展开流式进行，按 ``ACCESS_FLOW_WRITE_BATCH`` 个流键合并成片（片内可含多条策略），
+    展开流式进行，按 ``ACCESS_FLOW_SHARD_SIZE`` 个流键合并成片（片内可含多条策略），
     每片一个事务批量写流行与命中；首片同步写（小任务/单事务测试不启线程池），后续片按
     ``ACCESS_FLOW_WRITE_THREADS`` 并发写。全部片写完后校验各自目标签名（过期策略不切换
     并清掉本次新 hash 命中），批量更新 ``signature/context``，再批量清理旧版本命中。
@@ -692,7 +702,7 @@ def prune_empty_flows(flow_keys: Iterable[str]) -> int:
     with transaction.atomic():
         for start in range(0, len(keys), _PRUNE_CHUNK):
             chunk = keys[start : start + _PRUNE_CHUNK]
-            orphans = list(AccessFlow.objects.filter(key_hash__in=chunk, hits__isnull=True).values_list("key_hash", flat=True))
+            orphans = list(AccessFlow.objects.filter(key_hash__in=chunk, hits__isnull=True).order_by().values_list("key_hash", flat=True))
             if orphans:
                 AccessFlow.objects.filter(key_hash__in=orphans).delete()
                 deleted += len(orphans)

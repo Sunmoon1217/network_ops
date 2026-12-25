@@ -124,7 +124,7 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         "access_flow",
     ),
     SettingSpec(
-        "ACCESS_FLOW_WRITE_BATCH",
+        "ACCESS_FLOW_SHARD_SIZE",
         "runtime",
         "int",
         5000,
