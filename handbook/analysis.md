@@ -86,7 +86,9 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 
 首片重置的清理路径有分段计时（`[访问流计时] 重置清理`：收集 / 删关系 / 删策略，末片另有
 `清空流`），空流清理改用 `hits__isnull`（LEFT JOIN 判空）+ 2000 id 一批，不再用 `Count`
-聚合与 survivors 二次查询；每片写库另有 `写库细分`（流 / 策略 / 关系 / 触碰）计时。
+聚合与 survivors 二次查询；每片写库另有 `写库细分`（流 / 策略 / 关系）计时。
+流表的 `updated_at` 不再随关系新增/策略变化刷新（无业务消费，原每片 100~350ms 的纯写放大）；
+模型默认排序改为 `(-created_at, -pk)`，字段与接口形状保留为行保存时间。
 
 多片批次的首片**不再立即清空流**：旧流候选 id 暂存 Redis（`access_flow:orphans:<device>:<batch>`，
 int64 小端二进制，447K 个约 3.6MB），末片写入后再 `prune_empty_flows` 清理本轮未再命中的旧流

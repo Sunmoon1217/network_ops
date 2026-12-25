@@ -82,6 +82,7 @@ class AccessFlow(models.Model):
     service_name = models.CharField(max_length=255, blank=True, default="", verbose_name="占位服务名")
     action = models.CharField(max_length=10, choices=ACTION_CHOICES, verbose_name="动作")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+    # 关系重建不再刷新（原排序依据改用 created_at；字段保留为行保存时间）
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 
     class Meta:
@@ -105,7 +106,7 @@ class AccessFlow(models.Model):
                 name="uni_accessflow_action_key",
             ),
         )
-        ordering = ("-updated_at", "-pk")
+        ordering = ("-created_at", "-pk")
 
     def __str__(self):
         return f"{self.src_ip}/{self.src_prefix} -> {self.dst_ip}/{self.dst_prefix} {self._service_label()}"
