@@ -132,6 +132,16 @@ int64 小端二进制，447K 个约 3.6MB），末片写入后再 `prune_empty_f
 过期批次分片直接跳过。**滚动升级注意**：旧 consumer 的首片会立即清空流（不写候选 key），混部时
 建议停 consumer 整体切换（wire 格式未变）。
 
+### `AccessFlowPolicy` 与单写者（2026-12 结论，暂不改）
+
+`AccessFlowPolicy` 是 `Policy` 在展开时点的上下文快照，内容与流展开、流键无关，
+理论上可由 worker 在展开阶段直写；目前仍归 consumer 单写者，是因为它同时是
+`AccessFlowHit.policy` 的外键目标：删快照会级联删 hits、代理 id 被 hits 引用、
+首片重置/差量清理要在同事务里删快照、新旧批次在途时还会互相覆盖。
+单挪写入只省 ~5s（`_ensure_policies` 4ms/片 + 首片删策略 3.4s + 少量载荷）；
+若要做，应与哈希主键 / hit 存稳定身份的改造一起：稳定身份让 worker 只 upsert context，
+删除归 consumer 清理路径或独立清理任务（避开在途批次引用）。
+
 ## 三、访问流链路
 
 ```
