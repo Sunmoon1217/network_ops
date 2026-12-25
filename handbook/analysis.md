@@ -88,7 +88,9 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 
 首片重置的清理路径有分段计时（`[访问流计时] 重置清理`：收集 / 删关系 / 删策略，末片另有
 `清空流`），空流清理改用 `hits__isnull`（LEFT JOIN 判空）+ 2000 id 一批，不再用 `Count`
-聚合与 survivors 二次查询；每片写库另有 `写库细分`（流 / 策略 / 关系）计时。
+聚合与 survivors 二次查询；每片写库另有 `写库细分`（流 / 策略 / 关系 + 关系行数）计时。
+`_existing_flow_hashes` 用 2000/批 单列 `key_hash IN`；`_upsert_hits` 每块按 `flow_key`
+排序后写入，缓解随机 hash 在 `(flow_key, policy)` 唯一索引上造成的页分裂。
 流表的 `updated_at` 不再随关系新增/策略变化刷新（无业务消费，原每片 100~350ms 的纯写放大）；
 模型默认排序改为 `(-created_at, -pk)`，字段与接口形状保留为行保存时间。
 
