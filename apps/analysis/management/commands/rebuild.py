@@ -2,6 +2,7 @@
 
     manage.py rebuild access-flows --device fw-bj-01      # 投递到 access_flow 队列（默认）
     manage.py rebuild access-flows --all                  # 全部设备逐台投递
+    manage.py rebuild access-flows --device fw-bj-01 --force  # 强制重建（忽略签名未变跳过）
     manage.py rebuild access-flows --device fw-bj-01 --sync   # 不经 celery，进程内按策略重建
     manage.py rebuild internet-soft                       # 全量重建软资产大表快照
 
@@ -25,12 +26,13 @@ class Command(BaseCommand):
         parser.add_argument("target", choices=("access-flows", "internet-soft"), help="重建对象：access-flows 或 internet-soft")
         parser.add_argument("--device", action="append", metavar="HOSTNAME", help="access-flows 设备主机名，可重复；同一台重复传入会去重")
         parser.add_argument("--all", action="store_true", help="access-flows 处理所有设备")
-        parser.add_argument("--sync", action="store_true", help="access-flows 进程内直接重建（不经过 celery，broker 挂了也能用）")
+        parser.add_argument("--sync", action="store_true", help="access-flows 进程内直接重建（不经过 celery，broker 挂了也能用；本身就是全量重建）")
+        parser.add_argument("--force", action="store_true", help="access-flows 强制重建（忽略已应用签名未变化跳过；--sync 本身即全量重建）")
 
     def handle(self, *args, **options):
         if options["target"] == "internet-soft":
-            if options["device"] or options["all"] or options["sync"]:
-                raise CommandError("internet-soft 不接受 --device / --all / --sync")
+            if options["device"] or options["all"] or options["sync"] or options["force"]:
+                raise CommandError("internet-soft 不接受 --device / --all / --sync / --force")
             count = rebuild_internet_soft()
             self.stdout.write(self.style.SUCCESS(f"软资产大表快照已重建: {count} 行"))
             return
@@ -56,8 +58,10 @@ class Command(BaseCommand):
         from configs.trigger import request_rebuild
 
         for device in devices:
-            request_rebuild(device.pk, device.hostname)
-        self.stdout.write(self.style.SUCCESS(f"已投递 {len(devices)} 台设备的重建任务（队列 access_flow，需有 worker 消费；系统配置 ACCESS_FLOW_DISPATCH=false 时投递为空操作）"))
+            request_rebuild(device.pk, device.hostname, force=bool(options["force"]))
+        suffix = "（强制重建）" if options["force"] else ""
+        message = f"已投递 {len(devices)} 台设备的重建任务{suffix}（队列 access_flow，需有 worker 消费；系统配置 ACCESS_FLOW_DISPATCH=false 时普通投递为空操作，--force 会绕过）"
+        self.stdout.write(self.style.SUCCESS(message))
 
     def _resolve(self, options) -> list[Device]:
         if options["all"]:

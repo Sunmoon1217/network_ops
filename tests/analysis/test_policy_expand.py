@@ -589,7 +589,7 @@ def test_command_sync_rebuilds_in_process():
 def test_command_dispatches_by_default(monkeypatch):
     device = _device("_t_af_cmd2")
     calls: list[int] = []
-    monkeypatch.setattr("configs.trigger.request_rebuild", lambda device_id, hostname: calls.append(device_id))
+    monkeypatch.setattr("configs.trigger.request_rebuild", lambda device_id, hostname, force=False: calls.append(device_id))
 
     _run_command("--device", device.hostname)
 
@@ -600,11 +600,23 @@ def test_command_dispatches_by_default(monkeypatch):
 def test_command_dedupes_repeated_devices(monkeypatch):
     device = _device("_t_af_cmd3")
     calls: list[int] = []
-    monkeypatch.setattr("configs.trigger.request_rebuild", lambda device_id, hostname: calls.append(device_id))
+    monkeypatch.setattr("configs.trigger.request_rebuild", lambda device_id, hostname, force=False: calls.append(device_id))
 
     _run_command("--device", device.hostname, "--device", device.hostname)
 
     assert calls == [device.pk], "同一台设备重复传入只投一次"
+
+
+@pytest.mark.django_db
+def test_command_force_passes_flag_to_dispatch(monkeypatch):
+    """--force 通过任务参数透传（任务侧据此忽略签名未变化跳过）。"""
+    device = _device("_t_af_cmd_force")
+    calls: list[tuple[int, bool]] = []
+    monkeypatch.setattr("configs.trigger.request_rebuild", lambda device_id, hostname, force=False: calls.append((device_id, force)))
+
+    _run_command("--device", device.hostname, "--force")
+
+    assert calls == [(device.pk, True)]
 
 
 @pytest.mark.django_db

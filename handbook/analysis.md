@@ -218,7 +218,8 @@ celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，�
 - **执行期间配置又变**：切换前批量校验 `target == ConfigSignature` 当前值，
   不等则该策略不切换并清理本次新 hash 命中；新任务按最新签名重建；
 - **投递总开关**：`ACCESS_FLOW_DISPATCH=false` 时配置保存不建任务、已排队任务执行也直接
-  success + skipped（`--sync` 仍绕过）；
+  success + skipped（`--sync` 仍绕过）；手工 `rebuild access-flows --force` 把 `force=True`
+  写进任务参数，绕过开关并忽略签名未变跳过（全部策略强制重建）；
 - **预期等待不刷屏**：`DeviceBusyWaitError` / `BackpressureWaitError` 由 `netops/celery.py`
   的 `ExpectedRetryLogFilter` 压掉 retry 日志；真实异常照常打印；
 - 流式展开 + 跨策略分片：单策略流不整机物化，分片事务写入，内存上界可控。

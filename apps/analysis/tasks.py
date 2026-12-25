@@ -137,13 +137,14 @@ def rebuild_access_flows(self, stage_id):
         logger.info("Stage %s 已不存在，跳过访问流重建", stage_id)
         return 0
 
-    if not config.get_bool("ACCESS_FLOW_DISPATCH"):
+    task = stage.task
+    force = bool((task.params or {}).get("force"))
+    if not force and not config.get_bool("ACCESS_FLOW_DISPATCH"):
         logger.info("ACCESS_FLOW_DISPATCH=false，跳过访问流重建: stage=%s", stage_id)
         update_stage_status(stage_id, "success", output_data={"skipped": "ACCESS_FLOW_DISPATCH=false"})
         return 0
 
     update_stage_status(stage_id, "running")
-    task = stage.task
     device_id = task.target_id if task.target_type == "device" else None
     if not device_id:
         update_stage_status(stage_id, "failed", error_message="任务缺少设备目标")
@@ -168,7 +169,14 @@ def rebuild_access_flows(self, stage_id):
                 return 0
 
             current, changed, removed = _policy_diff(device)
-            if not changed and not removed:
+            if force:
+                from configs.signature import device_policy_hashes
+
+                for policy_pk, digest in device_policy_hashes(device).items():
+                    current.setdefault(policy_pk, digest)
+                changed = sorted(current.keys())
+                logger.info("设备 %s 强制重建访问流（忽略签名 diff）: 策略=%d stage=%s", device.hostname, len(changed), stage_id)
+            if not changed and not removed and not force:
                 logger.info("设备 %s 策略未变化，跳过访问流重建: stage=%s", device.hostname, stage_id)
                 update_stage_status(stage_id, "success", output_data={"skipped": "策略未变化"})
                 return 0
@@ -190,6 +198,8 @@ def rebuild_access_flows(self, stage_id):
                 "policies": len(changed),
                 "removed": len(removed),
             }
+            if force:
+                output["forced"] = True
             update_stage_status(stage_id, "success", output_data=output)
             return flows
     except Retry:
