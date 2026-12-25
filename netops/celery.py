@@ -5,7 +5,7 @@ import logging
 import os
 
 from celery import Celery
-from celery.signals import worker_process_shutdown
+from celery.signals import setup_logging, worker_process_shutdown
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "netops.settings")
 
@@ -37,6 +37,25 @@ def _install_expected_retry_filter() -> None:
 
 
 _install_expected_retry_filter()
+
+
+@setup_logging.connect
+def _configure_logging(**_: object) -> None:
+    """日志配置权整个交还 Django ``LOGGING``。
+
+    celery 默认会 hijack root logger 另装一份 handler，业务 logger propagate=True 时被
+    「项目 handler + celery root handler」各打一次，worker 日志每条重复两遍（两种格式）。
+    只要存在 ``setup_logging`` 接收器，celery 就完全跳过自己的日志配置；这里用
+    ``disable_existing_loggers=False``，避免 ``worker_process_init`` 后子进程重新 setup 时
+    把已建好的 logger（含 ``celery.app.trace`` 上的 ``ExpectedRetryLogFilter``）禁用掉。
+    """
+    import logging.config
+
+    from django.conf import settings
+
+    config = dict(settings.LOGGING)
+    config["disable_existing_loggers"] = False
+    logging.config.dictConfig(config)
 
 
 @worker_process_shutdown.connect

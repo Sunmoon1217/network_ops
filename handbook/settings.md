@@ -282,7 +282,13 @@ WARNING 以上，INFO 全被静默丢弃。常驻的 consumer 运行期输出全
 `base.py` 的 `LOGGING` 给 `core / ingest / assets / analysis / docs / llmtools / netops`
 各配一个 `StreamHandler(ext://sys.stderr)`，级别取 `DJANGO_LOG_LEVEL`：
 
-- **不动 root**：celery worker 会 hijack root，第三方库的 INFO 也不该跟着喷进日志；
+- **不动 root**：第三方库的 INFO 不该跟着喷进日志；celery 的日志配置权整体交给
+  `netops/celery.py` 的 `setup_logging` 接收器（见下），root 保持空白；
+- **celery 日志去重**：celery 默认会 hijack root 另装一份 handler，业务 logger propagate=True
+  时被「项目 handler + celery root handler」各打一次，worker 日志每条重复两遍（两种格式）。
+  `netops/celery.py` 注册了 `setup_logging` 接收器（只要接收器存在，celery 就完全跳过自己的
+  日志配置），改为按 `settings.LOGGING` + `disable_existing_loggers=False` 配置，worker 里
+  celery 自己只保留 `celery.app.trace` 的任务生命周期行（received / succeeded / retry）；
 - **不动 Django 默认配置**：`django.request` / `mail_admins` 保持原样；
 - `propagate` 保持默认 True，pytest 的 `caplog`（挂在 root）仍能捕获这些记录；
 - 输出走 stderr：`StreamHandler` 每次 emit 都 flush，宿主重定向的 `data/logs/*.log` 与
