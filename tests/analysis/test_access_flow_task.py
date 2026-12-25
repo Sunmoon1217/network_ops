@@ -1,14 +1,12 @@
-"""访问流重建任务（analysis.run_access_flow_rebuild_stage）的契约。
+"""访问流重建任务（analysis.run_access_flow_rebuild_stage）：worker 内直接写库契约。
 
-守护四点：
+守护：
 
-- **任务名与任务类型**：settings.ACCESS_FLOW_TASK（装饰器 name / 路由 key）与
-  settings.ACCESS_FLOW_TASK_TYPE（core 注册键）分离且一致可用；
-- **只在本任务上开 acks_late**：worker 崩溃任务能重投；但绝不能泄漏成全局设置
-  （现有采集/解析/存储三阶段任务的行为不许被顺手改掉）；
-- **独立队列路由**：access_flow 与 celery（默认队列）隔离，堵了不拖垮别的任务；
-- **背压与锁竞争走 self.retry 而不是 sleep**：发现下游积压/锁被占就立刻结束任务
-  释放 worker 进程；阶段与任务保持 running，由 Celery 重投同一阶段。
+- 任务名/类型/路由与 acks_late 范围；
+- 设备锁被占走 retry；开关关闭跳过；
+- 按 configs 当前签名与 AccessFlowPolicy.signature 基线 diff：未变跳过、变化策略重写、
+  删除策略清理命中与快照；写库后 stage/task 收尾；
+- 线程池按策略并发（多策略结果都写入）。
 """
 
 from contextlib import contextmanager
@@ -17,7 +15,11 @@ import pytest
 from celery.exceptions import Retry
 from django.conf import settings
 
-from analysis.tasks import BackpressureWaitError, DeviceBusyWaitError, rebuild_access_flows
+from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy
+from analysis.tasks import DeviceBusyWaitError, rebuild_access_flows
+from assets.models import Device
+from configs.models import AddressBook, Policy, Service
+from configs.signature import sync_policy_signatures
 from core import tasktypes
 from core.config import SETTING_DEFAULTS
 from core.models import Stage, Task
@@ -57,6 +59,17 @@ def enable_access_flow_dispatch(monkeypatch):
     monkeypatch.setattr(config, "get_bool", _get_bool)
 
 
+@pytest.fixture(autouse=True)
+def free_device_lock(monkeypatch):
+    """默认不碰真实 Redis：设备锁一律放行。"""
+
+    @contextmanager
+    def _free(_device_id, timeout=600):
+        yield True
+
+    monkeypatch.setattr("analysis.flow_runtime.device_lock", _free)
+
+
 @pytest.fixture
 def stage_factory(db):
     """建一条「访问流重建」任务及其唯一阶段。"""
@@ -74,48 +87,47 @@ def stage_factory(db):
     return _make
 
 
-@pytest.mark.django_db
-def test_backpressure_releases_task_via_retry(monkeypatch, stage_factory):
-    """队列积压超阈值 → self.retry（任务结束、进程释放），而不是在任务里等待"""
-    stage = stage_factory()
-    monkeypatch.setattr("analysis.access_stream.backlog", lambda: SETTING_DEFAULTS["ACCESS_FLOW_MAX_QUEUE"] + 1)
+def _device(hostname: str) -> Device:
+    return Device.objects.create(hostname=hostname, device_type="firewall")
 
-    with pytest.raises((Retry, BackpressureWaitError)) as excinfo:
-        rebuild_access_flows(stage.pk)
 
-    assert isinstance(excinfo.value, (Retry, BackpressureWaitError))
-    assert "BackpressureWaitError" in repr(excinfo.value)
-    stage.refresh_from_db()
-    stage.task.refresh_from_db()
-    assert stage.status == "running", "重试期间阶段保持运行中"
-    assert stage.task.status == "running", "任务不能被中途判失败"
+def _policy(device: Device, policy_id: str, *, src_ip: str = "10.0.0.1", dst_ip: str = "10.0.0.2", port: str = "80", order: int = 0) -> Policy:
+    src = AddressBook.objects.create(device=device, name=f"src-{src_ip}", address_type="host", ip_address=src_ip)
+    dst = AddressBook.objects.create(device=device, name=f"dst-{dst_ip}", address_type="host", ip_address=dst_ip)
+    svc = Service.objects.create(device=device, name=f"svc-{port}-{order}", protocol="tcp", port=port)
+    policy = Policy.objects.create(device=device, policy_id=policy_id, order=order, name=f"p-{policy_id}", action="allow")
+    policy.source_addresses.set([src])
+    policy.destination_addresses.set([dst])
+    policy.services.set([svc])
+    return policy
 
 
 @pytest.mark.django_db
 def test_busy_lock_releases_task_via_retry(monkeypatch, stage_factory):
-    """同设备锁被占（acks_late 重投撞上原件）→ 同样立刻退出重试"""
+    """同设备锁被占（acks_late 重投撞上原件）→ 立即退出重试，而不是在任务里等待"""
     stage = stage_factory()
-    monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
 
     @contextmanager
     def _busy(_device_id, timeout=600):
         yield False
 
-    monkeypatch.setattr("analysis.access_stream.device_lock", _busy)
+    monkeypatch.setattr("analysis.flow_runtime.device_lock", _busy)
 
     with pytest.raises((Retry, DeviceBusyWaitError)) as excinfo:
         rebuild_access_flows(stage.pk)
 
     assert isinstance(excinfo.value, (Retry, DeviceBusyWaitError))
     assert "DeviceBusyWaitError" in repr(excinfo.value)
+    stage.refresh_from_db()
+    assert stage.status == "running", "重试期间阶段保持运行中"
 
 
-def test_dispatch_switch_off_skips_publish(monkeypatch, stage_factory):
-    """ACCESS_FLOW_DISPATCH=false 时，已排队任务也直接跳过，不投递 Stream。"""
+def test_dispatch_switch_off_skips_write(stage_factory, monkeypatch):
+    """ACCESS_FLOW_DISPATCH=false 时，已排队任务也直接跳过，不写库。"""
     stage = stage_factory()
     called: list = []
     monkeypatch.setattr("core.config.get_bool", lambda key: False if key == "ACCESS_FLOW_DISPATCH" else True)
-    monkeypatch.setattr("analysis.access_stream.publish", lambda *args, **kwargs: called.append(1) or 0)
+    monkeypatch.setattr("analysis.tasks._apply_policies", lambda *args, **kwargs: called.append(1) or (0, 0, []))
 
     assert rebuild_access_flows(stage.pk) == 0
     assert called == []
@@ -124,8 +136,11 @@ def test_dispatch_switch_off_skips_publish(monkeypatch, stage_factory):
     assert stage.output_data == {"skipped": "ACCESS_FLOW_DISPATCH=false"}
 
 
-def test_retry_seconds_has_valid_default():
+def test_retry_seconds_and_write_defaults_are_valid():
     assert SETTING_DEFAULTS["ACCESS_FLOW_RETRY_SECONDS"] == 2
+    assert isinstance(SETTING_DEFAULTS["ACCESS_FLOW_WRITE_THREADS"], int)
+    assert SETTING_DEFAULTS["ACCESS_FLOW_WRITE_THREADS"] >= 1
+    assert SETTING_DEFAULTS["ACCESS_FLOW_WRITE_BATCH"] > 0
 
 
 def test_expected_retry_log_filter_drops_expected_waits_only():
@@ -153,112 +168,139 @@ def test_expected_retry_log_filter_is_installed():
 
 
 @pytest.mark.django_db
-def test_success_marks_stage_and_task_done(monkeypatch, stage_factory):
-    """展开 + 投递成功：阶段 success（带 flows 计数），单阶段任务随之 success。"""
-    from assets.models import Device
-
-    device = Device.objects.create(hostname="_t_af_ok", device_type="firewall")
+def test_first_run_writes_flows_and_signature(stage_factory):
+    """首次重建：按 configs 当前签名写流/命中，切换 AccessFlowPolicy.signature/context。"""
+    device = _device("_t_af_first")
+    policy = _policy(device, "1")
+    signatures = sync_policy_signatures(device)
     stage = stage_factory(target_id=device.pk)
-    published = []
 
-    monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
-    monkeypatch.setattr("analysis.policy_expand.iter_device_flows", lambda _device: ["flow-1", "flow-2"])
-    monkeypatch.setattr("analysis.access_stream.stored_signature", lambda _client, _device_id: None)
-    monkeypatch.setattr("analysis.access_stream.publish", lambda d, flows, **kwargs: published.append((d.pk, list(flows), kwargs)) or 2)
+    flows = rebuild_access_flows(stage.pk)
 
-    @contextmanager
-    def _free(_device_id, timeout=600):
-        yield True
-
-    monkeypatch.setattr("analysis.access_stream.device_lock", _free)
-
-    assert rebuild_access_flows(stage.pk) == 2
-
+    assert flows == 1
     stage.refresh_from_db()
     task = Task.objects.get(pk=stage.task_id)
     assert stage.status == "success"
-    assert stage.completed_at is not None
-    assert stage.output_data == {"flows": 2}
     assert task.status == "success"
-    assert task.completed_at is not None
-    assert published == [(device.pk, ["flow-1", "flow-2"], {"signatures": "{}"})]
+    assert stage.output_data == {"flows": 1, "hits": 1, "policies": 1, "removed": 0}
+    row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy.pk)
+    assert row.signature == signatures[policy.pk]
+    hit = AccessFlowHit.objects.get(policy=row)
+    assert hit.policy_hash == signatures[policy.pk]
+    assert AccessFlow.objects.filter(key_hash=hit.flow_key_id).exists()
 
 
 @pytest.mark.django_db
-def test_unchanged_signature_skips_publish(monkeypatch, stage_factory):
-    """每策略签名与基线一致：未变策略不展开、不投递，阶段直接 success + skipped。"""
-    from assets.models import Device
+def test_missing_config_signature_falls_back_to_model(stage_factory):
+    """升级存量设备没有 ConfigSignature：不能误判为策略全删，应回退按当前模型计算并重建。"""
+    device = _device("_t_af_no_sig")
+    policy = _policy(device, "1")
+    stage = stage_factory(target_id=device.pk)
 
-    device = Device.objects.create(hostname="_t_af_sig_skip", device_type="firewall")
-    stage = stage_factory(target_id=device.pk, params={"policy_hashes": {"1": "same", "2": "same2"}})
-    published: list = []
+    flows = rebuild_access_flows(stage.pk)
 
-    monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
-    monkeypatch.setattr("analysis.access_stream.stored_signature", lambda _client, _device_id: {1: "same", 2: "same2"})
-    monkeypatch.setattr("analysis.access_stream.publish", lambda *args, **kwargs: published.append(1) or 0)
+    assert flows == 1
+    row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy.pk)
+    assert row.signature and row.signature != ""
+    assert AccessFlowHit.objects.filter(policy=row).count() == 1
 
-    @contextmanager
-    def _free(_device_id, timeout=600):
-        yield True
 
-    monkeypatch.setattr("analysis.access_stream.device_lock", _free)
+@pytest.mark.django_db
+def test_unchanged_signature_skips_write(stage_factory):
+    """签名与已应用一致：不重建、不写库，阶段直接 success + skipped。"""
+    device = _device("_t_af_same")
+    _policy(device, "1")
+    sync_policy_signatures(device)
+    stage = stage_factory(target_id=device.pk)
+    rebuild_access_flows(stage.pk)
+    hit_count = AccessFlowHit.objects.count()
 
-    assert rebuild_access_flows(stage.pk) == 0
+    stage2 = stage_factory(target_id=device.pk)
+    assert rebuild_access_flows(stage2.pk) == 0
 
-    assert published == []
+    stage2.refresh_from_db()
+    assert stage2.status == "success"
+    assert stage2.output_data == {"skipped": "策略未变化"}
+    assert AccessFlowHit.objects.count() == hit_count
+
+
+@pytest.mark.django_db(transaction=True)
+def test_changed_policy_rewrites_only_it_and_cleans_old_hash(stage_factory, monkeypatch):
+    """两条策略：只改一条 → 只有该策略重写；旧 hash 命中被清，未变策略命中保留。"""
+    device = _device("_t_af_delta")
+    policy_a = _policy(device, "1", src_ip="10.0.0.1", port="80", order=0)
+    policy_b = _policy(device, "2", src_ip="10.0.0.5", port="443", order=1)
+    sync_policy_signatures(device)
+    rebuild_access_flows(stage_factory(target_id=device.pk).pk)
+    old_sig_a = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy_a.pk).signature
+    old_sig_b = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy_b.pk).signature
+    old_hits_a = AccessFlowHit.objects.filter(policy__policy_pk=policy_a.pk).count()
+    hits_b = AccessFlowHit.objects.filter(policy__policy_pk=policy_b.pk).count()
+
+    policy_a.source_addresses.set([AddressBook.objects.create(device=device, name="new-src-a", address_type="host", ip_address="10.0.0.9")])
+    signatures = sync_policy_signatures(device)
+
+    stage = stage_factory(target_id=device.pk)
+    rebuild_access_flows(stage.pk)
+
+    new_row_a = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy_a.pk)
+    assert new_row_a.signature == signatures[policy_a.pk] != old_sig_a
+    assert AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy_b.pk).signature == old_sig_b
+    assert AccessFlowHit.objects.filter(policy__policy_pk=policy_a.pk, policy_hash=old_sig_a).count() == 0
+    assert AccessFlowHit.objects.filter(policy__policy_pk=policy_a.pk).count() == old_hits_a
+    assert set(AccessFlowHit.objects.filter(policy__policy_pk=policy_a.pk).values_list("flow_key__src_ip", flat=True)) == {"10.0.0.9"}
+    assert AccessFlowHit.objects.filter(policy__policy_pk=policy_b.pk).count() == hits_b
     stage.refresh_from_db()
-    assert stage.status == "success"
-    assert stage.output_data == {"skipped": "策略未变化"}
+    assert stage.output_data == {"flows": 1, "hits": 1, "policies": 1, "removed": 0}
 
 
 @pytest.mark.django_db
-def test_delta_publishes_only_changed_and_removed_policies(monkeypatch, stage_factory):
-    """有基线且部分变化：只展开/投递变化策略，已删除策略随 delta 下发。"""
-    from assets.models import Device
+def test_removed_policy_cleans_hits_and_snapshot(stage_factory):
+    """删除策略：命中和 AccessFlowPolicy 行清掉；流保留（只增不删，查询过滤）。"""
+    device = _device("_t_af_removed")
+    policy = _policy(device, "1")
+    sync_policy_signatures(device)
+    rebuild_access_flows(stage_factory(target_id=device.pk).pk)
+    flow_count = AccessFlow.objects.count()
 
-    device = Device.objects.create(hostname="_t_af_delta", device_type="firewall")
-    stage = stage_factory(target_id=device.pk, params={"policy_hashes": {"1": "new", "2": "same"}})
-    captured: dict = {}
+    policy.delete()
+    sync_policy_signatures(device)
+    stage = stage_factory(target_id=device.pk)
+    rebuild_access_flows(stage.pk)
 
-    def _publish(_device, flows, **kwargs):
-        captured["flows"] = list(flows)
-        captured["kwargs"] = kwargs
-        return 2
-
-    monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
-    monkeypatch.setattr("analysis.access_stream.stored_signature", lambda _client, _device_id: {1: "old", 2: "same", 3: "gone"})
-    monkeypatch.setattr("analysis.policy_expand.iter_selected_flows", lambda _device, pks: [f"flow-{pk}" for pk in pks])
-    monkeypatch.setattr("analysis.access_stream.publish", _publish)
-
-    @contextmanager
-    def _free(_device_id, timeout=600):
-        yield True
-
-    monkeypatch.setattr("analysis.access_stream.device_lock", _free)
-
-    assert rebuild_access_flows(stage.pk) == 2
-
-    assert captured["flows"] == ["flow-1"]
-    kwargs = captured["kwargs"]
-    assert kwargs["mode"] == "delta"
-    assert kwargs["delta"] == {"changed": [1], "removed": [3]}
-    assert kwargs["signatures"] == '{"1":"new","2":"same"}'
+    assert not AccessFlowPolicy.objects.filter(device_id=device.pk).exists()
+    assert not AccessFlowHit.objects.filter(policy__device_id=device.pk).exists()
+    assert AccessFlow.objects.count() == flow_count, "flow 表不清理"
     stage.refresh_from_db()
-    assert stage.status == "success"
-    assert stage.output_data == {"flows": 2, "delta": {"changed": 1, "removed": 1}}
+    assert stage.output_data == {"flows": 0, "hits": 0, "policies": 0, "removed": 1}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_thread_pool_applies_multiple_policies(stage_factory, monkeypatch):
+    """线程池并发：多条变化策略都由 worker 内线程池写入并各自切换签名。"""
+    from core import config
+
+    real_get_int = config.get_int
+
+    def _get_int(key: str) -> int:
+        return 2 if key == "ACCESS_FLOW_WRITE_THREADS" else real_get_int(key)
+
+    monkeypatch.setattr(config, "get_int", _get_int)
+    device = _device("_t_af_threads")
+    policies = [_policy(device, str(index), src_ip=f"10.0.1.{index}", port=str(8000 + index), order=index) for index in range(3)]
+    signatures = sync_policy_signatures(device)
+
+    rebuild_access_flows(stage_factory(target_id=device.pk).pk)
+
+    rows = {row.policy_pk: row.signature for row in AccessFlowPolicy.objects.filter(device_id=device.pk)}
+    assert rows == {policy.pk: signatures[policy.pk] for policy in policies}
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 3
 
 
 @pytest.mark.django_db
-def test_deleted_device_finishes_as_skipped(monkeypatch, stage_factory):
-    """设备已删：阶段 success + skipped，任务按成功收尾，不留下永远运行中的记录。"""
+def test_deleted_device_finishes_as_skipped(stage_factory):
+    """设备已删：阶段 success + skipped，任务按成功收尾。"""
     stage = stage_factory(target_id=987654)
-    monkeypatch.setattr("analysis.access_stream.backlog", lambda: 0)
-
-    @contextmanager
-    def _free(_device_id, timeout=600):
-        yield True
-
-    monkeypatch.setattr("analysis.access_stream.device_lock", _free)
 
     assert rebuild_access_flows(stage.pk) == 0
 
@@ -283,9 +325,3 @@ def test_missing_target_fails_stage(stage_factory):
     assert stage.status == "failed"
     assert "缺少设备目标" in stage.error_message
     assert task.status == "failed"
-
-
-def test_backlog_threshold_has_valid_default():
-    """背压旋钮的代码默认值是正整数；DB 未建行时 get_setting 回落该默认值"""
-    assert isinstance(SETTING_DEFAULTS["ACCESS_FLOW_MAX_QUEUE"], int)
-    assert SETTING_DEFAULTS["ACCESS_FLOW_MAX_QUEUE"] > 0

@@ -42,12 +42,11 @@
 |------|------|
 | `manage.py queue [status / backlog] [--json] [--limit N]` | 队列积压巡检：`status` 超阈值退出码 1（可接 cron），`backlog` 看明细 |
 | `manage.py probe_aliyun_api --list / --api slb.list / --group slb` | 阿里云 ASAPI 逐动作探活（只读排障） |
-| `manage.py access_flow_consumer` | 访问流唯一写者（长驻进程，容器 / 宿主各只跑一个） |
 
 ### 不在 `manage.py` 的运维入口
 
 - `python scripts/purge_configs.py --device <H> [--yes]`：清理配置解析产物（默认 dry-run；跨四域，刻意不放在 app 内）。
-- `./scripts/deploy-host.sh {build|migrate|start|stop|restart|status|deploy}`：宿主直跑五进程。
+- `./scripts/deploy-host.sh {build|migrate|start|stop|restart|status|deploy}`：宿主直跑四进程。
 
 ## 启动脚本调用点
 
@@ -55,7 +54,6 @@
 |------|----------|
 | `docker/entrypoint/app.sh` / `scripts/deploy-host.sh migrate` | `migrate_if_needed` → `seed config` → `ensure_superuser` |
 | `docker/entrypoint/beat.sh` / `scripts/deploy-host.sh` 的 `cmd_beat` | `seed config` → `seed periodic` → `dashboard links` → `dashboard collect` → 调度自检 |
-| `docker/entrypoint/consumer.sh` / `scripts/deploy-host.sh` 的 `cmd_consumer` | `access_flow_consumer` |
 
 ## 旧命令 → 新命令
 

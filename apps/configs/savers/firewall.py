@@ -412,16 +412,6 @@ class PolicySaver(BaseSaver):
         self._replace_m2m(Policy, "destination_addresses", destination_map)
         self._replace_m2m(Policy, "services", service_map)
 
-        # 策略落库后算每策略展开签名（与 analysis 展开同源，见 configs.signature），
-        # 随重建任务下发给 worker 做增量 diff：未变策略不重建，变化策略只重建相关流。
-        from configs.signature import device_policy_hashes
-
-        signatures = device_policy_hashes(device)
-        policy_hashes = {str(pk): sig for pk, sig in sorted(signatures.items())}
-        # 投递即返回，展开与入库走独立队列 + 单写者 consumer（见 handbook/analysis.md）。
-        from configs.trigger import request_rebuild
-
-        request_rebuild(device.pk, device.hostname, params={"policy_hashes": policy_hashes})
         return (created, updated)
 
     def _replace_m2m(self, model, field_name: str, mapping: dict[int, set[int]]) -> None:

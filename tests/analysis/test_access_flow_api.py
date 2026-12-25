@@ -134,3 +134,22 @@ def test_search_matches_ip_and_port(client):
 
     resp = client.get(URL, {"search": "10.0.0.1"})
     assert resp.json()["count"] == 0
+
+
+@pytest.mark.django_db
+def test_old_version_hits_are_hidden(client):
+    """旧策略 hash 的命中不算当前访问流（新版切换后、旧版清理前也不可见）。"""
+    from analysis.models import AccessFlowHit, AccessFlowPolicy
+
+    device = _device("_t_afapi_stale")
+    _seed(device, 1)
+    flow = AccessFlow.objects.get(src_ip="10.0.0.1", port="80")
+    policy = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=1)
+    AccessFlowHit.objects.create(flow_key=flow, policy=policy, policy_hash="old" * 10 + "ab")
+    policy.signature = "new" * 10 + "cd"
+    policy.save(update_fields=["signature"])
+    AccessFlowHit.objects.create(flow_key=flow, policy=policy, policy_hash=policy.signature)
+
+    body = client.get(URL).json()
+    assert body["count"] == 1
+    assert body["results"][0]["device_ids"] == [device.pk]

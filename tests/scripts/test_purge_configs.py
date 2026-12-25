@@ -166,7 +166,7 @@ def _access_flow(device: Device, *, src_ip: str = "10.0.0.1") -> AccessFlow:
         policy_pk=1,
         context={"device_id": device.pk, "policy_pk": 1, "hostname": device.hostname},
     )
-    AccessFlowHit.objects.create(flow=flow, policy=policy)
+    AccessFlowHit.objects.create(flow_key=flow, policy=policy)
     return flow
 
 

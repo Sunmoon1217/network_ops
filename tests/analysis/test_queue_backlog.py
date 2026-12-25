@@ -12,8 +12,7 @@ import json
 import pytest
 from django.core.management import call_command
 
-from analysis.access_stream import GROUP
-from analysis.monitor.queue import collect_backlog
+from analysis.monitor.queue import GROUP, collect_backlog
 
 
 def broker_message(task: str, task_id: str, args) -> bytes:

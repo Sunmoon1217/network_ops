@@ -25,7 +25,7 @@ Excel 导入 / 人工维护）与信息查询（跨类型检索 / 关系 / 详�
   免认证读接口）与巡检域都在 `ingest`。
 - 前端：Vite **双入口**（`index.html` 主站 / `dashboard.html` 大屏），构建产物可由 Django 直接托管（开发调试）。
 - 生产：`docker compose -f docker/compose.yml` 起 db / redis / code-init（一次性把代码与静态成品铺进 code 卷）/ app / worker /
-  worker-fast / consumer / beat；app 直接对外（`WEB_PORT` 映射容器内 8000），静态由 whitenoise 与 SPA 视图直出。
+  worker-fast / beat；app 直接对外（`WEB_PORT` 映射容器内 8000），静态由 whitenoise 与 SPA 视图直出。
   宿主直跑 `scripts/deploy-host.sh`，与容器共用 `envs/*.env`。
 
 ## 项目拓扑
@@ -143,7 +143,7 @@ uv run python manage.py sync_aliyun slb [--account] [--prune] [--dry-run]      #
 uv run python manage.py sync_aliyun vpc [--account] [--prune] [--dry-run]      # 阿里云 VPC 路由表 → 资产缓存
 uv run python manage.py rebuild access-flows --device <H> [--sync]
 uv run python manage.py dashboard [collect [zabbix|autotask] | links] [--sync|--check]
-./scripts/deploy-host.sh deploy | status      # 宿主部署：app / worker / worker-fast / consumer / beat 五进程
+./scripts/deploy-host.sh deploy | status      # 宿主部署：app / worker / worker-fast / beat 四进程
 # 完整命令分组与旧命令 → 新命令对照见 handbook/commands.md
 
 # 前端（frontend/）
@@ -210,7 +210,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `docs.apps.DocsConfig`；另加 `drf_spectacular` / `drf_spectacular_sidecar`。
 - **八条 Celery 链**：① 阶段式工作流（`/api/core/tasks/` 唯一入口，采集→解析→存储由 `Stage` 回写推进）；
   ② 批量导入配置（每份配置建一条 `core.Task`，按中间产物切两阶段：`config_parse` 写 `config_json` → `config_storage` 分发 Saver）；③ 访问流重建
-  （配置保存后建 `core.Task` 单阶段任务 → 独立 `access_flow` 队列 → 单写者 consumer）；④ 大屏落库（beat 投
+  （配置保存后建 `core.Task` 单阶段任务 → 独立 `access_flow` 队列 → worker 线程池按策略直接写库）；④ 大屏落库（beat 投
   `ingest.collect_dashboard` → `DASHBOARD_WRITE_TASK` → `ingest.write_dashboard` 唯一写库；成功不建 Task，失败才补失败记录）；
   ⑤ 大屏链路缓存（beat 投 `ingest.refresh_link_cache` → Zabbix `history.get` → Redis
   `dashboard:link:series`，**不落库**；成功不建 Task，失败才补失败记录）；⑥ 巡检（tick 到点建 `core.Task`：采集 → 写库两阶段，
@@ -244,7 +244,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   静态资源走「宿主机构建 → 镜像 COPY → `code-init` 铺进 code 卷」（**换代码镜像或改源码后必须
   重跑 `code-init`**：app 挂的是 `code` 卷，不是镜像里的 `/app`；whitenoise 在进程启动时索引
   静态目录，换静态也要重启 app）。`repo` 命名卷、`data` 只读 bind（首次先 `mkdir -p data`）、`conf/` 只读 bind（重跑
-  `code-init` 都不覆盖）。app / worker / worker-fast / consumer / **beat** 五进程并存：worker 消费
+  `code-init` 都不覆盖）。app / worker / worker-fast / **beat** 四进程并存：worker 消费
   `celery,access_flow`，worker-fast 只消费 `fast`（beat 周期心跳，路由在 `CELERY_TASK_ROUTES`）；
   beat 单实例、调度持久化在 django_celery_beat 的 DB 表（条目由 `seed periodic`
   启动时播种，只在缺失时创建、之后以 DB 为准），启动先播种、再刷链路缓存。

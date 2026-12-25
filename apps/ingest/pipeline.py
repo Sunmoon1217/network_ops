@@ -159,11 +159,27 @@ def _parse_config(device, device_config, result: PipelineResult) -> dict:
     return config_json
 
 
+def finalize_config_save(device) -> None:
+    """配置保存收尾：同步当前策略签名快照，再请求访问流重建（事务提交后建任务）。
+
+    签名按模型整体重算（地址簿/服务变化也能传导到引用策略），worker 只读这份快照做增量 diff。
+    """
+    from configs.signature import sync_policy_signatures
+    from configs.trigger import request_rebuild
+
+    try:
+        sync_policy_signatures(device)
+    except Exception:
+        logger.exception("设备 %s 策略签名同步失败", device.hostname)
+    request_rebuild(device.pk, device.hostname)
+
+
 def _dispatch_savers(device, config_json: dict, result: PipelineResult) -> None:
     """按顶层 key 找到 Saver 并逐个执行；单个失败只记录，不中断其余"""
     from configs.savers.registry import build_saver_payloads
 
-    for saver, payload in build_saver_payloads(device.device_type, config_json):
+    payloads = build_saver_payloads(device.device_type, config_json)
+    for saver, payload in payloads:
         outcome = SaverOutcome(keys=list(payload))
         try:
             outcome.created, outcome.updated = saver.save(device, payload)
@@ -172,6 +188,8 @@ def _dispatch_savers(device, config_json: dict, result: PipelineResult) -> None:
             outcome.error = str(e)
             logger.error("设备 %s [%s] 保存失败: %s", device.hostname, outcome.label, e, exc_info=True)
         result.outcomes.append(outcome)
+    if payloads:
+        finalize_config_save(device)
 
 
 # 工作流三阶段（collection / parsing / storage）的业务步骤：阶段任务壳（ingest.tasks）调用，
@@ -229,9 +247,12 @@ def persist_parsed_config(device, parsed_data: dict) -> tuple[int, int]:
     """
     from configs.savers.registry import build_saver_payloads
 
+    payloads = build_saver_payloads(device.device_type, parsed_data)
     total_created, total_updated = 0, 0
-    for saver, payload in build_saver_payloads(device.device_type, parsed_data):
+    for saver, payload in payloads:
         created, updated = saver.save(device, payload)
         total_created += created
         total_updated += updated
+    if payloads:
+        finalize_config_save(device)
     return total_created, total_updated

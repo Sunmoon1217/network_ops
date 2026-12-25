@@ -136,8 +136,9 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 | `ACCESS_FLOW_TASK_TYPE` | `access_flow_rebuild` | core 任务类型注册键：`configs.trigger` 按它 `create_task`（任务页可见），`analysis` 在 `ready()` 注册；与执行任务名分开，`creatable=False` |
 
 投递开关 `ACCESS_FLOW_DISPATCH`、重试间隔 `ACCESS_FLOW_RETRY_SECONDS`（默认 2 秒）、
-背压阈值 `ACCESS_FLOW_MAX_QUEUE`（默认 500）、毒消息判死阈值 `ACCESS_FLOW_MAX_DELIVERIES`（默认 20）
-均为运行级配置（`core.ConfigSetting`，见下文「系统配置」），口径见 [`analysis.md`](analysis.md)。
+写库线程数 `ACCESS_FLOW_WRITE_THREADS`（默认 4）、每批流条数 `ACCESS_FLOW_WRITE_BATCH`
+（默认 1000）均为运行级配置（`core.ConfigSetting`，见下文「系统配置」），口径见
+[`analysis.md`](analysis.md)。
 
 ### 大屏（Dashboard）链路
 
@@ -204,10 +205,10 @@ runtime 行**首次播种**——未建行时 env 显式值覆盖默认值（来
 
 | key | 默认 | 说明 |
 |-----|------|------|
-| `ACCESS_FLOW_MAX_QUEUE` | `500` | 访问流背压阈值（Stream 未投递积压）；Stream maxlen = 4 × 此值。见 [`analysis.md`](analysis.md) |
-| `ACCESS_FLOW_MAX_DELIVERIES` | `20` | 访问流毒消息判死阈值；必须大于监控告警线 `max_deliveries=10` |
-| `ACCESS_FLOW_DISPATCH` | `true` | 访问流重建投递总开关（关掉时策略保存不建任务，已排队任务执行时也跳过、不投递 Stream；`--sync` 手工重建仍绕过） |
-| `ACCESS_FLOW_RETRY_SECONDS` | `2` | 访问流任务背压 / 设备锁 / 瞬时异常后的重试间隔（秒）；`max_retries=150` 按此间隔累加 |
+| `ACCESS_FLOW_DISPATCH` | `true` | 访问流重建投递总开关（关掉时配置保存不建任务，已排队任务执行时也直接跳过；`--sync` 手工重建仍绕过） |
+| `ACCESS_FLOW_RETRY_SECONDS` | `2` | 访问流任务设备锁被占后的重试间隔（秒）；`max_retries=150` 按此间隔累加 |
+| `ACCESS_FLOW_WRITE_THREADS` | `4` | worker 内按策略并发写库的线程数（0/1 = 顺序执行） |
+| `ACCESS_FLOW_WRITE_BATCH` | `1000` | 写库每批流条数（单策略内批量提交） |
 | `DASHBOARD_LINK_WINDOW_HOURS` | `3` | 大屏链路折线窗口（小时），下一轮缓存刷新生效 |
 | `DASHBOARD_LINK_CACHE_TTL` | `600` | 大屏链路缓存 TTL（秒），应大于刷新周期 |
 | `DASHBOARD_PAYLOAD_VIA_REDIS` | `false` | 大屏 payload 投递方案：false 随消息直投（A），true 暂存 Redis 只投 key（C） |
@@ -276,7 +277,7 @@ Dify 的 dataset_id 与分段参数，存 `params` JSON）原样保留。
 
 Django 的 `DEFAULT_LOGGING` 只给 `django` / `django.server` 装了 handler，业务模块的
 `getLogger(__name__)` 一路传播到 root 也没有 handler，只剩 `logging.lastResort`——它只放行
-WARNING 以上，INFO 全被静默丢弃。常驻的 consumer 运行期输出全是 INFO，于是「日志文件里除了
+WARNING 以上，INFO 全被静默丢弃。常驻进程的运行期输出大多是 INFO，于是「日志文件里除了
 报错什么都没有」。
 
 `base.py` 的 `LOGGING` 给 `core / ingest / assets / analysis / docs / llmtools / netops`
@@ -288,7 +289,7 @@ WARNING 以上，INFO 全被静默丢弃。常驻的 consumer 运行期输出全
 - 输出走 stderr：`StreamHandler` 每次 emit 都 flush，宿主重定向的 `data/logs/*.log` 与
   `docker logs` 都能实时收到；
 - **命令给操作者看的输出不属于日志**，走 `BaseCommand` 的 `self.stdout` / `self.stderr`
-  （见 `access_flow_consumer`），不受日志级别影响。
+  （见 `manage.py rebuild` 等命令），不受日志级别影响。
 
 ## API 文档（OpenAPI 3）
 

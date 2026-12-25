@@ -1,5 +1,5 @@
 #!/bin/bash
-# 服务器直接部署（宿主直跑）：五个进程与 compose 的 app / worker / worker-fast / consumer / beat 一一对应，
+# 服务器直接部署（宿主直跑）：四个进程与 compose 的 app / worker / worker-fast / beat 一一对应，
 # 启动命令与 docker/entrypoint/*.sh 保持一致。用法见下方 case，进程语义与旋钮见 handbook/deploy.md。
 # 不导出业务 env：settings/base.py 自己 load_dotenv（进程环境永远优先）。
 
@@ -95,7 +95,7 @@ do_migrate() {
 }
 
 # 进程管理
-SERVICES=("app" "worker" "worker-fast" "consumer" "beat")
+SERVICES=("app" "worker" "worker-fast" "beat")
 
 get_pid_file() {
     local service="$1"
@@ -152,7 +152,7 @@ stop_service() {
         if kill -0 "$pid" 2>/dev/null; then
             echo "  停止 $name（PID $pid）"
             kill "$pid"
-            # 等优雅退出（worker/consumer 在收尾），超 15s 强杀
+            # 等优雅退出（worker 在收尾），超 15s 强杀
             for _ in $(seq 1 15); do
                 kill -0 "$pid" 2>/dev/null || break
                 sleep 1
@@ -211,11 +211,6 @@ cmd_worker_fast() {
         --loglevel="$CELERY_LOGLEVEL"
 }
 
-cmd_consumer() {
-    # 命令与 docker/entrypoint/consumer.sh 一致：单写者，只跑一个实例
-    exec uv run python manage.py access_flow_consumer
-}
-
 cmd_beat() {
     # 与 docker/entrypoint/beat.sh 一致：先同步配置、播种调度、刷链路缓存、补投一次采集，再自检调度表并起 DatabaseScheduler。
     uv run python manage.py seed config || echo "警告：系统配置同步失败，beat 继续启动（运行级配置回落默认值）" >&2
@@ -241,15 +236,13 @@ do_start() {
             app)         start_service app         "$(get_pid_file app)"         cmd_app ;;
             worker)      start_service worker      "$(get_pid_file worker)"      cmd_worker ;;
             worker-fast) start_service worker-fast "$(get_pid_file worker-fast)" cmd_worker_fast ;;
-            consumer)    start_service consumer    "$(get_pid_file consumer)"    cmd_consumer ;;
             beat)        start_service beat        "$(get_pid_file beat)"        cmd_beat ;;
         esac
     else
-        echo "==> 启动所有五个进程"
+        echo "==> 启动所有四个进程"
         start_service app         "$(get_pid_file app)"         cmd_app
         start_service worker      "$(get_pid_file worker)"      cmd_worker
         start_service worker-fast "$(get_pid_file worker-fast)" cmd_worker_fast
-        start_service consumer    "$(get_pid_file consumer)"    cmd_consumer
         start_service beat        "$(get_pid_file beat)"        cmd_beat
     fi
 }
@@ -262,11 +255,10 @@ do_stop() {
         echo "==> 停止服务: $target"
         stop_service "$target" "$(get_pid_file "$target")"
     else
-        echo "==> 停止所有五个进程"
+        echo "==> 停止所有四个进程"
         stop_service app         "$(get_pid_file app)"
         stop_service worker      "$(get_pid_file worker)"
         stop_service worker-fast "$(get_pid_file worker-fast)"
-        stop_service consumer    "$(get_pid_file consumer)"
         stop_service beat        "$(get_pid_file beat)"
     fi
 }
@@ -281,7 +273,6 @@ do_status() {
         status_service app         "$(get_pid_file app)"
         status_service worker      "$(get_pid_file worker)"
         status_service worker-fast "$(get_pid_file worker-fast)"
-        status_service consumer    "$(get_pid_file consumer)"
         status_service beat        "$(get_pid_file beat)"
     fi
 }
@@ -296,7 +287,7 @@ case "${1:-}" in
     status)  do_status "${2:-}" ;;
     deploy)  do_build; do_migrate; do_stop; do_start ;;
     *)
-        echo "用法: $0 {build|migrate|start|stop|restart|status|deploy} [app|worker|worker-fast|consumer|beat]"
+        echo "用法: $0 {build|migrate|start|stop|restart|status|deploy} [app|worker|worker-fast|beat]"
         echo "  deploy = build + migrate + restart（完整发布）"
         echo "  start/stop/restart/status 后可跟服务名，不跟则操作所有服务"
         exit 1

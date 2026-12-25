@@ -2,12 +2,12 @@
 
     manage.py rebuild access-flows --device fw-bj-01      # 投递到 access_flow 队列（默认）
     manage.py rebuild access-flows --all                  # 全部设备逐台投递
-    manage.py rebuild access-flows --device fw-bj-01 --sync   # 不经 celery/stream，进程内重建
+    manage.py rebuild access-flows --device fw-bj-01 --sync   # 不经 celery，进程内按策略重建
     manage.py rebuild internet-soft                       # 全量重建软资产大表快照
 
-``access-flows`` 默认走 celery + Redis Stream（生产者展开 → 单写者入库），与在线链路一致；
-``--sync`` 直接调 ``policy_expand.rebuild_device``（同样流式展开 + 分片写库，不占整机内存），
-用于 broker 不可达、或只想快速修一台设备的场景；需先停 consumer（单写者）。
+``access-flows`` 默认走 celery worker，由 worker 内线程池按策略直接写库，与在线链路一致；
+``--sync`` 直接调 ``policy_expand.rebuild_device``（同样按流批量写库、不占整机内存），
+用于 broker 不可达、或只想快速修一台设备的场景。
 ``internet-soft`` 与 beat 周期条目 ``internet-soft-rebuild`` 跑同一条链路。
 """
 
@@ -25,7 +25,7 @@ class Command(BaseCommand):
         parser.add_argument("target", choices=("access-flows", "internet-soft"), help="重建对象：access-flows 或 internet-soft")
         parser.add_argument("--device", action="append", metavar="HOSTNAME", help="access-flows 设备主机名，可重复；同一台重复传入会去重")
         parser.add_argument("--all", action="store_true", help="access-flows 处理所有设备")
-        parser.add_argument("--sync", action="store_true", help="access-flows 进程内直接重建（不经过 celery 与 Redis Stream，broker 挂了也能用）")
+        parser.add_argument("--sync", action="store_true", help="access-flows 进程内直接重建（不经过 celery，broker 挂了也能用）")
 
     def handle(self, *args, **options):
         if options["target"] == "internet-soft":
@@ -52,7 +52,7 @@ class Command(BaseCommand):
             self.stdout.write(self.style.SUCCESS(f"完成（sync）：{len(devices)} 台，+{total_created} ~{total_updated}"))
             return
 
-        # 延迟 import：便于测试 monkeypatch 投递触点（PolicySaver 侧，方向 configs → analysis）
+        # 延迟 import：便于测试 monkeypatch 投递触点（configs → analysis）
         from configs.trigger import request_rebuild
 
         for device in devices:

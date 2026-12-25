@@ -198,7 +198,6 @@ const formatSeconds = (seconds?: number | null) => {
 }
 const formatSpan = (start?: number | null, end?: number | null) =>
   (start && end ? formatSeconds(end - start) : '--')
-const formatIdle = (ms?: number) => (ms == null ? '--' : `${Math.round(ms / 1000)}s`)
 
 const STATE_TAGS: Record<string, string> = {
   SUCCESS: 'success',
@@ -215,12 +214,6 @@ const queueCards = computed(() => {
   const t = s.thresholds ?? {}
   const danger = 'var(--el-color-danger)'
   const mark = (v: number, limit?: number) => (limit !== undefined && v > limit ? danger : undefined)
-  const lag = s.stream?.lag ?? s.stream?.xlen ?? 0
-  // 消费者心跳：缺失（键不存在）是 consumer 未启动/死亡超 TTL；超阈值是消费循环卡住的信号
-  const stale = t.heartbeat_stale
-  const hb = s.heartbeat_age
-  const hbColor = hb == null ? danger : stale !== undefined && hb > stale ? 'var(--el-color-warning)' : undefined
-  const hbValue = hb == null ? '缺失' : hb > 90 ? `${Math.round(hb / 60)}分钟前` : `${Math.round(hb)}s 前`
   // 每个声明的队列一张卡（后端按 CELERY_TASK_ROUTES 动态收集：celery / access_flow / fast…）
   const queueCardsList = Object.entries(s.queues).map(([name, length]) => ({
     label: `${name} 队列`,
@@ -230,9 +223,6 @@ const queueCards = computed(() => {
   return [
     ...queueCardsList,
     { label: '执行中未确认', value: s.unacked, color: mark(s.unacked, t.max_unacked) },
-    { label: 'Stream 积压', value: lag, color: mark(lag, t.max_stream_lag) },
-    { label: '待确认(PEL)', value: s.stream?.pending ?? 0, color: mark(s.stream?.pending ?? 0, t.max_pending) },
-    { label: '消费者心跳', value: hbValue, color: hbColor },
   ]
 })
 
@@ -240,9 +230,6 @@ const queueAlerts = computed(() => queueStatus.value?.alerts ?? [])
 
 /** 队列头部消息抽屉：从 worker 展开面板的队列表进入（数据与队列积压组同源缓存） */
 const queueMsgsDrawer = ref<{ queue: string; rows: BacklogMessageBrief[] } | null>(null)
-const streamPendingRows = computed(() => backlogStatus.value?.stream?.pending ?? [])
-const streamUndeliveredRows = computed(() => backlogStatus.value?.stream?.undelivered ?? [])
-const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deliveries ?? 0) >= 10).length)
 </script>
 
 <template>
@@ -387,29 +374,6 @@ const poisonCount = computed(() => streamPendingRows.value.filter((e) => (e.deli
             show-icon
           />
         </div>
-
-        <h4 class="section-title">Stream 待确认（PEL，已投递未确认）</h4>
-        <p v-if="poisonCount" class="section-hint">其中 {{ poisonCount }} 条重投已达 10 次，疑似毒消息，处理前先查 consumer 日志。</p>
-        <DataTable height="auto" :table-key="TABLE_KEYS.monitorStreamPending" :data="streamPendingRows">
-          <DataColumn prop="id" label="消息 ID" :min-width="220" show-overflow-tooltip />
-          <DataColumn prop="hostname" label="设备" :min-width="150">
-            <template #default="{ row }">{{ row.hostname ?? row.device_id ?? '--' }}</template>
-          </DataColumn>
-          <DataColumn prop="idle_ms" label="空闲" :width="110" anchor>
-            <template #default="{ row }">{{ formatIdle(row.idle_ms) }}</template>
-          </DataColumn>
-          <DataColumn prop="deliveries" label="重投次数" :width="110">
-            <template #default="{ row }">{{ row.deliveries ?? 0 }}</template>
-          </DataColumn>
-        </DataTable>
-
-        <h4 class="section-title">Stream 未投递积压</h4>
-        <DataTable height="auto" :table-key="TABLE_KEYS.monitorStreamUndelivered" :data="streamUndeliveredRows">
-          <DataColumn prop="id" label="消息 ID" :min-width="220" show-overflow-tooltip />
-          <DataColumn prop="hostname" label="设备" :min-width="150">
-            <template #default="{ row }">{{ row.hostname ?? row.device_id ?? '--' }}</template>
-          </DataColumn>
-        </DataTable>
       </template>
     </section>
 

@@ -39,10 +39,12 @@ from configs.models.network import (
     Vlan,
     Vrf,
 )
+from configs.models.signature import ConfigSignature
 
 __all__ = [
     "ConfigBase",
     "DeviceConfig",
+    "ConfigSignature",
     "AliyunLoadBalancer",
     "AliyunLbListener",
     "AliyunLbServerGroup",

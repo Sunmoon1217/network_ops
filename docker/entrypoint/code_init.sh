@@ -7,7 +7,7 @@ set -e
 SRC=/opt/netops
 CODE_DIR=/app
 
-# 代码 + 静态成品（frontend/dist 与 www）→ code 卷（app / worker / consumer / beat 以 /app:ro 使用）
+# 代码 + 静态成品（frontend/dist 与 www）→ code 卷（app / worker / beat 以 /app:ro 使用）
 rm -rf "${CODE_DIR:?}/"*
 cp -a "${SRC}/code/." "${CODE_DIR}/"
 

@@ -10,7 +10,7 @@
 >
 > ⚠️ **当前镜像布局（以 `docker/compose.yml` 与 `docker/entrypoint/*.sh` 为准）**：`docker/dockerfile.base` →
 > `docker/dockerfile.venv` → `docker/dockerfile.code`（busybox + 源码 + 静态成品），由一次性容器 `code-init`
-> 把 `code` 命名卷铺满，app / worker / consumer / beat 挂 `code:/app:ro` 运行；**换代码镜像
+> 把 `code` 命名卷铺满，app / worker / beat 挂 `code:/app:ro` 运行；**换代码镜像
 > 或改源码后必须重跑 `code-init`**。下面 §1–§4 讲的 `docker/dockerfile.base / docker/dockerfile.venv / docker/dockerfile`
 > 是**传统方案**（代码打进镜像），对应现在的 `docker/dockerfile.base` / `docker/dockerfile.venv` / `docker/dockerfile`，
 > 仍可构建但不再是默认部署路径。
@@ -126,7 +126,7 @@ RUN python -c "import importlib.metadata as m; [__import__(n) for n in (...)]; p
 
 ### 4.0 FROM ${VENV_IMAGE}
 
-`docker/dockerfile` 从 `docker/dockerfile.venv` 产出的镜像继承（不再是 `docker/dockerfile.base`）。compose 的 `x-app-build` 锚点给 app / worker / consumer 传同一个 `VENV_IMAGE`，默认值 `network-ops-venv:latest`（`docker/.env` 可覆盖）。
+`docker/dockerfile` 从 `docker/dockerfile.venv` 产出的镜像继承（不再是 `docker/dockerfile.base`）。compose 的 `x-app-build` 锚点给 app / worker 传同一个 `VENV_IMAGE`，默认值 `network-ops-venv:latest`（`docker/.env` 可覆盖）。
 
 ### 4.1 构建前置（镜像里不做）
 
@@ -181,7 +181,7 @@ RUN git config --system --add safe.directory '*'
 - **app 映射 `WEB_PORT`→容器内 8000 对外**：容器之间能不能通只取决于进程有没有在监听；宿主端口由 `docker/.env` 的 `WEB_PORT` 控制。调试用 `docker compose -f docker/compose.yml exec app python manage.py shell`。
 - app 探活用**标准库 urllib**（venv 镜像没有 curl）：`ProxyHandler({})` 等价 curl 的 `--noproxy '*'`，环境代理变量不影响探活；探 `/static/` 下的 sidecar 文件还绕开了 `ALLOWED_HOSTS` 校验，细节见 `handbook/deploy.md`「健康检查」。
 - 配置仓库卷 `network-ops-configrepo` **刻意新起名字**，不复用旧方案留下的数据卷——那里面是另一份历史，复用等于把两份不相干的历史静默合并。旧卷不会自动删除，确认空了再 `docker volume rm`。
-- **访问流的 Celery 队列与消费者**：策略展开走独立的 `access_flow` Celery 队列（`settings.CELERY_TASK_ROUTES`），由 `worker` 一并消费（command 里的 `-Q celery,access_flow` + `--concurrency=2`）。任务本体现在是 `analysis.run_access_flow_rebuild_stage`，由配置保存后建的 `core.Task`（类型 `access_flow_rebuild`）驱动、任务页可查（原 `analysis.rebuild_access_flows(device_id)` 裸消息已废弃）——队列名、stream 名、心跳键、命令名不变，但**任务名与参数都变了**：升级时 Redis 里旧消息会 `Unknown task` 或参数错位，**停 worker、清空 access_flow 队列再滚动**。曾为它单开 `worker-access` 服务做故障域隔离，**已合并**：两条链皆低频，共享 2 个并发槽的最坏代价是秒级排队，而独占服务是 +677MB/+16 进程的常驻保费；队列本身保持独立，出现主链被饿死的实测证据时，把独占服务加回来即可。`access-flow-consumer` 是 AccessFlow 的**唯一写者**：只能跑一个实例（`scale` 起多份 = 多写者，先查后合并的前提就没了），它不挂任何卷、只连 db 与 redis；探活看 redis 里的 `access_flow:heartbeat` 键（消费循环**每轮开头**盖章、TTL 300s，healthcheck 阈值 120s；心跳必须在 `XREADGROUP` **之前**盖——读超时走进 except 分支时也得盖，否则读持续失败会让心跳停更、把活着的进程判死），光看 PID 判断不了死循环卡住。**`get_redis()` 的 `socket_timeout=10` 必须 > 消费端的 `block=5000`**：两者相等时 stream 一空，服务端恰好阻塞满 5s 才回包、客户端 5s 就断读，每轮必抛 TimeoutError（实测消费循环空转 32 次/6 分钟）。背压阈值是 `ACCESS_FLOW_MAX_QUEUE`（envs/common.env 可覆盖，默认 500，2026-10 由 50000 调低）：生产者投递前查 Stream **未投递积压**（`XINFO GROUPS` 的 `lag`，不是 XLEN——XACK 不删条目，已消费的会躺到 maxlen trim 才走，用 XLEN 会把「消化完了但条目还躺着」误判成积压），超了就 `self.retry` 让路——绝不在任务里 sleep 等待（会占死 worker 进程）。**积压监控**：`manage.py queue`（人看表格 / `--json`，超阈值退出码 1 可接 cron；`queue backlog` 看明细）与 `/api/analysis/queue-status/`（Home 页「任务队列监控」卡片 30s 轮询）——采集口径与告警阈值见 `analysis/monitor/queue.py` 模块注释；毒消息（PEL 里重投次数高的条目）会直接点名消息 ID。
+- **访问流的 Celery 队列与写库**：策略解析保存后建 `core.Task`（类型 `access_flow_rebuild`，任务页可查），由 `worker` 消费独立的 `access_flow` 队列（`-Q celery,access_flow`）；worker 在设备锁内对比 configs 当前策略签名与 `AccessFlowPolicy.signature`，变化策略在线程池里直接写库（`ACCESS_FLOW_WRITE_THREADS` / `ACCESS_FLOW_WRITE_BATCH` 运行时配置）。旧的 Redis Stream / `access_flow_consumer` 单写者进程已移除（compose 不再有 consumer 服务），升级前清空 `access_flow` 队列与 `access_flow_stream` 再滚动。
 
 ## 6. 其余主题去哪儿看
 

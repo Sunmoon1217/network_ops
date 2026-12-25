@@ -63,16 +63,16 @@ def test_app_and_worker_share_the_django_runtime_env_file():
     给凭据），所以这条契约现在守的是「文件内容 + 所有运行时服务都注入它」，而不是锚点。
 
     当前注入方：app / worker（celery 双队列）/ worker-fast（fast 队列心跳消费者）/
-    consumer（访问流单写者消费者）/ beat（大屏链路缓存调度）——新增服务时这个计数要跟着加。
+    beat（大屏链路缓存调度）——新增服务时这个计数要跟着加。
     db 由覆盖文件引入，读 common.env（库名/账号）+ db.env（凭据路径）。
     """
     compose = COMPOSE_FILE.read_text(encoding="utf-8")
     common_env = _env_file("common.env")
 
     assert "DJANGO_CSRF_TRUSTED_ORIGINS=" in common_env
-    # 五个应用进程注入 common.env；db 服务自包含（库名/账号/凭据全在 db.env），不读 common.env
-    assert compose.count("- ../envs/common.env") == 5
-    assert compose.count("- ../envs/db.env") == 6
+    # 四个应用进程注入 common.env；db 服务自包含（库名/账号/凭据全在 db.env），不读 common.env
+    assert compose.count("- ../envs/common.env") == 4
+    assert compose.count("- ../envs/db.env") == 5
     # PostgreSQL 覆盖文件（docker/compose.db.yml 的 !override db）同样只读 db.env
     db_override = COMPOSE_DB_FILE.read_text(encoding="utf-8")
     assert "- ../envs/common.env" not in db_override
@@ -90,9 +90,8 @@ def test_each_service_only_gets_its_own_env_file():
     assert "- ../envs/celery.env" not in compose
 
     app_block = compose.split("  worker:")[0]
-    # worker 块切到下一个服务为止：后面还有 consumer（访问流单写者消费者），
-    # 跨着切会让「串味」断言被别的服务满足（假绿）
-    worker_block = compose.split("  worker:")[1].split("  consumer:")[0]
+    # worker 块切到下一个服务为止：后面是 worker-fast/beat
+    worker_block = compose.split("  worker:")[1].split("  worker-fast:")[0]
     assert "- ../envs/gunicorn.env" in app_block
     assert "- ../envs/gunicorn.env" not in worker_block
     # 两个服务共用 common.env（Django 运行时 + 本机部署拓扑，env 合并后的唯一分层）
@@ -166,7 +165,7 @@ def test_db_credentials_come_from_secrets_not_plaintext_env():
     assert "file: ${DB_USER_SECRET_FILE:-../envs/secrets/db_user}" in compose
     assert "file: ${DB_PASSWORD_SECRET_FILE:-../envs/secrets/db_password}" in compose
     assert "file: ${DJANGO_SECRET_KEY_SECRET_FILE:-../envs/secrets/django_secret_key}" in compose
-    assert compose.count("secrets: *db-secrets") == 5
+    assert compose.count("secrets: *db-secrets") == 4
     anchor_block = compose.split("x-secrets: &db-secrets")[1].split("\n\n")[0]
     assert "- db_user" in anchor_block and "- db_password" in anchor_block and "- django_secret_key" in anchor_block
     # Django 密钥走同一凭据链：全容器由 x-app-base.environment 注入 /run/secrets/* 路径

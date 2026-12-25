@@ -265,9 +265,10 @@ def test_device_policy_hashes_stable_and_track_changes():
 
 
 @pytest.mark.django_db
-def test_reset_policies_replaces_only_target_policy():
-    """策略增量：只删/写变化策略的命中，未变策略与共享流保留。"""
-    from analysis.policy_expand import iter_selected_flows, prune_empty_flows, reset_policies
+def test_apply_policy_replaces_only_target_policy():
+    """策略级写库：变化策略按新 hash 版本写入并清旧 hash，未变策略命中保留。"""
+    from analysis.policy_expand import apply_policy, delete_policy_state
+    from configs.signature import policy_hash
 
     device = _device("_t_af_delta")
     src1, src2, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.5"), _host(device, "10.0.0.2")
@@ -275,19 +276,25 @@ def test_reset_policies_replaces_only_target_policy():
     policy1 = _policy(device, "1", src=(src1,), dst=(dst,), svc=(svc,))
     policy2 = _policy(device, "2", src=(src2,), dst=(dst,), svc=(svc,), order=1)
     rebuild_device(device)
+    old_sig1 = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy1.pk).signature
 
     new_src = _host(device, "10.0.0.9")
     policy1.source_addresses.set([new_src])
-    flows = list(iter_selected_flows(device, [policy1.pk]))
-    _created, _updated, candidates = reset_policies(device.pk, flows, [policy1.pk], [])
-    prune_empty_flows(candidates)
+    policy1 = Policy.objects.get(pk=policy1.pk)
+    # 重新从模型取 prefetch 后的对象用于展开
+    from configs.signature import device_policies
 
+    loaded = device_policies(device).get(pk=policy1.pk)
+    new_sig = policy_hash(loaded)
+    result = apply_policy(device, loaded, new_sig, check_current=False)
+
+    assert result.applied is True
     assert set(AccessFlow.objects.filter(hits__policy__policy_pk=policy1.pk).values_list("src_ip", flat=True)) == {"10.0.0.9"}
+    assert not AccessFlowHit.objects.filter(policy__policy_pk=policy1.pk, policy_hash=old_sig1).exists()
     assert set(AccessFlow.objects.filter(hits__policy__policy_pk=policy2.pk).values_list("src_ip", flat=True)) == {"10.0.0.5"}
 
-    # 删除策略：命中与快照消失，空流被清理，另一条策略不动
-    _created, _updated, candidates = reset_policies(device.pk, [], [], [policy2.pk])
-    prune_empty_flows(candidates)
+    # 删除策略：命中与快照消失，另一条策略不动
+    delete_policy_state(device.pk, [policy2.pk])
     assert not AccessFlowHit.objects.filter(policy__policy_pk=policy2.pk).exists()
     assert not AccessFlowPolicy.objects.filter(device_id=device.pk, policy_pk=policy2.pk).exists()
     assert set(AccessFlow.objects.filter(hits__policy__device_id=device.pk).values_list("src_ip", flat=True)) == {"10.0.0.9"}
@@ -420,7 +427,7 @@ def test_remove_device_context_keeps_other_devices_and_deletes_empty_rows():
 
     assert list(shared.hits.values_list("policy__device_id", "policy__policy_pk")) == [(device_b.pk, 2)], "B 设备的上下文要保留"
     assert not AccessFlowPolicy.objects.filter(device_id=device_a.pk).exists()
-    assert not AccessFlow.objects.filter(pk=only_a.pk).exists(), "只剩 A 的行要整行删除"
+    assert AccessFlow.objects.filter(pk=only_a.pk).exists(), "flow 表只增不删，空流由查询过滤"
 
 
 @pytest.mark.django_db
@@ -477,15 +484,15 @@ def test_rebuild_device_cleans_up_when_all_policies_removed():
     Policy.objects.filter(device=device).delete()
     created, updated = rebuild_device(device)
 
-    assert AccessFlow.objects.count() == 0, "设备没有策略时重建等于清理"
+    assert _device_rows(device).count() == 0, "设备没有策略时重建清理命中与快照（流保留）"
+    assert not AccessFlowPolicy.objects.filter(device_id=device.pk).exists()
     assert (created, updated) == (0, 0)
 
 
 @pytest.mark.django_db
-def test_rebuild_device_streams_chunks_and_clears_stale(monkeypatch):
-    """--sync 复用分片路径：单片阈值触发多片 reset + 增量写，旧键仍被清掉"""
-    monkeypatch.setattr("analysis.access_stream._chunk_rows", lambda: 1)
-    monkeypatch.setattr("analysis.access_stream._chunk_bytes", lambda: 1024 * 1024)
+def test_rebuild_device_streams_batches_and_clears_stale(monkeypatch):
+    """批量写库：即使每批 1 条流也能写入并切换签名，旧 hash 命中被清掉"""
+    monkeypatch.setattr("analysis.policy_expand._write_batch_size", lambda: 1)
     device = _device("_t_af_sync_chunks")
     src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
     svc = _service(device, "http", protocol="tcp", port="80")
@@ -500,6 +507,9 @@ def test_rebuild_device_streams_chunks_and_clears_stale(monkeypatch):
     rows = list(_device_rows(device))
     assert len(rows) == 1
     assert rows[0].src_ip == "10.0.0.9"
+    row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy.pk)
+    assert row.signature
+    assert set(AccessFlowHit.objects.filter(policy=row).values_list("flow_key__src_ip", flat=True)) == {"10.0.0.9"}
 
 
 # rebuild_access_flows 管理命令
@@ -697,3 +707,45 @@ def test_placeholder_service_keyed_by_name_not_any():
     assert set(by_name) == {"", "http"}
     assert by_name[""].protocol == "any"
     assert by_name["http"].protocol == "any", "占位行协议位是「解析不出协议端口」的忠实表达"
+
+
+@pytest.mark.django_db
+def test_apply_policy_skips_when_target_is_stale():
+    """目标签名不等于 configs 当前签名：放弃切换并清理本次新版本命中。"""
+    from analysis.policy_expand import apply_policy
+    from configs.signature import sync_policy_signatures
+
+    device = _device("_t_af_stale_target")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    sync_policy_signatures(device)
+    loaded = device_policies_get(device, policy.pk)
+    stale_target = "f" * 32
+    result = apply_policy(device, loaded, stale_target, check_current=True)
+
+    assert result.applied is False
+    assert not AccessFlowHit.objects.filter(policy__device_id=device.pk, policy_hash=stale_target).exists()
+    assert not AccessFlowPolicy.objects.filter(device_id=device.pk, signature=stale_target).exists()
+
+
+@pytest.mark.django_db
+def test_sync_policy_signatures_drops_removed_policy():
+    """删除策略后同步签名：ConfigSignature 对应行被清掉。"""
+    from configs.models import ConfigSignature
+    from configs.signature import sync_policy_signatures
+
+    device = _device("_t_af_sig_drop")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    sync_policy_signatures(device)
+    assert ConfigSignature.objects.filter(device=device, kind="policy").count() == 1
+
+    policy.delete()
+    sync_policy_signatures(device)
+    assert ConfigSignature.objects.filter(device=device, kind="policy").count() == 0
+
+
+def device_policies_get(device, pk):
+    from configs.signature import device_policies
+
+    return device_policies(device).get(pk=pk)
