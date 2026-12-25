@@ -293,10 +293,13 @@ def test_apply_policy_replaces_only_target_policy():
     assert not AccessFlowHit.objects.filter(policy__policy_pk=policy1.pk, policy_hash=old_sig1).exists()
     assert set(AccessFlow.objects.filter(hits__policy__policy_pk=policy2.pk).values_list("src_ip", flat=True)) == {"10.0.0.5"}
 
-    # 删除策略：命中与快照消失，另一条策略不动
+    # 删除策略：命中与快照消失、空流 has_hit 回落 False，另一条策略不动
+    flow2 = AccessFlow.objects.get(src_ip="10.0.0.5")
     delete_policy_state(device.pk, [policy2.pk])
     assert not AccessFlowHit.objects.filter(policy__policy_pk=policy2.pk).exists()
     assert not AccessFlowPolicy.objects.filter(device_id=device.pk, policy_pk=policy2.pk).exists()
+    flow2.refresh_from_db()
+    assert flow2.has_hit is False
     assert set(AccessFlow.objects.filter(hits__policy__device_id=device.pk).values_list("src_ip", flat=True)) == {"10.0.0.9"}
 
 
@@ -471,6 +474,7 @@ def test_rebuild_device_drops_stale_flows_after_policy_change():
     rows = list(_device_rows(device))
     assert len(rows) == 1
     assert rows[0].src_ip == "172.16.0.1"
+    assert rows[0].has_hit is True, "写入命中后 has_hit 标记为 True"
 
 
 @pytest.mark.django_db

@@ -236,26 +236,51 @@ def _ensure_policy_row(device_id: int, policy_pk: int) -> AccessFlowPolicy:
     return row
 
 
+def _refresh_has_hit(flow_keys: Iterable[str]) -> None:
+    """按当前命中关系刷新一批流的 ``has_hit`` 标记（有命中=True，无命中=False）。"""
+    keys = list(dict.fromkeys(str(key) for key in flow_keys if key))
+    for start in range(0, len(keys), _DELETE_BATCH):
+        chunk = keys[start : start + _DELETE_BATCH]
+        live = AccessFlow.objects.filter(key_hash__in=chunk)
+        live.filter(hits__isnull=True, has_hit=True).update(has_hit=False)
+        live.filter(hits__isnull=False, has_hit=False).update(has_hit=True)
+
+
+def _refresh_policy_has_hit(policy_id: int, policy_hash: str) -> None:
+    """刷新某策略当前版本命中涉及流的 ``has_hit`` 标记（切换生效后调用）。"""
+    keys = list(AccessFlowHit.objects.filter(policy_id=policy_id, policy_hash=policy_hash).values_list("flow_key_id", flat=True).distinct())
+    for start in range(0, len(keys), 5000):
+        _refresh_has_hit(keys[start : start + 5000])
+
+
 def _delete_hits_matching(policy_id: int, policy_hash: str) -> int:
-    """分批删除某策略某 hash 的命中行，返回删除数。"""
+    """分批删除某策略某 hash 的命中行并刷新流 has_hit，返回删除数。"""
     deleted = 0
     while True:
-        ids = list(AccessFlowHit.objects.filter(policy_id=policy_id, policy_hash=policy_hash).values_list("pk", flat=True)[:_DELETE_BATCH])
-        if not ids:
+        rows = list(AccessFlowHit.objects.filter(policy_id=policy_id, policy_hash=policy_hash).values_list("pk", "flow_key_id")[:_DELETE_BATCH])
+        if not rows:
             break
-        count, _detail = AccessFlowHit.objects.filter(pk__in=ids).delete()
+        ids = [row[0] for row in rows]
+        keys = [row[1] for row in rows]
+        with transaction.atomic():
+            count, _detail = AccessFlowHit.objects.filter(pk__in=ids).delete()
+            _refresh_has_hit(keys)
         deleted += count or len(ids)
     return deleted
 
 
 def _delete_old_hits(policy_id: int, current_hash: str) -> int:
-    """切换成功后分批清理该策略旧 hash 的命中（只删命中，不删流）。"""
+    """切换成功后分批清理该策略旧 hash 的命中（只删命中，不删流），并刷新流 has_hit。"""
     deleted = 0
     while True:
-        ids = list(AccessFlowHit.objects.filter(policy_id=policy_id).exclude(policy_hash=current_hash).values_list("pk", flat=True)[:_DELETE_BATCH])
-        if not ids:
+        rows = list(AccessFlowHit.objects.filter(policy_id=policy_id).exclude(policy_hash=current_hash).values_list("pk", "flow_key_id")[:_DELETE_BATCH])
+        if not rows:
             break
-        count, _detail = AccessFlowHit.objects.filter(pk__in=ids).delete()
+        ids = [row[0] for row in rows]
+        keys = [row[1] for row in rows]
+        with transaction.atomic():
+            count, _detail = AccessFlowHit.objects.filter(pk__in=ids).delete()
+            _refresh_has_hit(keys)
         deleted += count or len(ids)
     return deleted
 
@@ -339,7 +364,8 @@ def apply_policy(
 
     with transaction.atomic():
         AccessFlowPolicy.objects.filter(pk=row.pk).update(signature=target, context=context)
-    deleted_hits = _delete_old_hits(row.pk, target)
+        _refresh_policy_has_hit(row.pk, target)
+        deleted_hits = _delete_old_hits(row.pk, target)
     logger.info(
         "[访问流计时] 策略写库 设备=%s 策略=%s 流=%d 新建流=%d 命中=%d 清旧命中=%d 耗时=%dms",
         device.hostname,
@@ -362,11 +388,14 @@ def delete_policy_state(device_id: int, policy_pks: Iterable[int]) -> tuple[int,
     deleted_policies = 0
     with transaction.atomic():
         while True:
-            ids = list(AccessFlowHit.objects.filter(policy__device_id=device_id, policy__policy_pk__in=pks).values_list("pk", flat=True)[:_DELETE_BATCH])
-            if not ids:
+            rows = list(AccessFlowHit.objects.filter(policy__device_id=device_id, policy__policy_pk__in=pks).values_list("pk", "flow_key_id")[:_DELETE_BATCH])
+            if not rows:
                 break
+            ids = [row[0] for row in rows]
+            keys = [row[1] for row in rows]
             count, _detail = AccessFlowHit.objects.filter(pk__in=ids).delete()
             deleted_hits += count or len(ids)
+            _refresh_has_hit(keys)
         count, _detail = AccessFlowPolicy.objects.filter(device_id=device_id, policy_pk__in=pks).delete()
         deleted_policies = count or len(pks)
     return deleted_hits, deleted_policies
@@ -451,6 +480,7 @@ def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
             hit_rows.append(AccessFlowHit(flow_key_id=digest, policy_id=policy_id, policy_hash=signature))
     if hit_rows:
         AccessFlowHit.objects.bulk_create(hit_rows, batch_size=_HIT_WRITE_BATCH, ignore_conflicts=True)
+        _refresh_has_hit(key_map.values())
     return (created_flows, 0)
 
 

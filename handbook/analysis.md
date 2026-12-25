@@ -78,8 +78,11 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
   这正是「设备内重复策略 / 多开」审计的数据来源；
 - **策略签名就是版本**（不再用自增代际）：`AccessFlowPolicy.signature` 与
   `AccessFlowHit.policy_hash` 相等才代表当前生效版本；
-- `AccessFlow` 流表**只增不删**（`INSERT IGNORE` + `key_hash` 唯一），空流留在表里，
-  所有查询用 `EXISTS` 当前版本命中（`hit.policy_hash == policy.signature`）过滤。
+- `AccessFlow` 流表**只增不删**（`INSERT IGNORE` + `key_hash` 唯一），空流留在表里；
+  `has_hit` 标记维护「是否有命中关系」（命中写入/切换后按当前命中刷新 True，旧命中清理后
+  空流回落 False），列表/计数按 `has_hit=True` 走 `(has_hit, -created_at, -id)` 复合索引，
+  不再对百万流逐行相关子查询；序列化时按 `hit.policy_hash == policy.signature` 过滤当前
+  版本；`?device=` / `?policy=` 过滤改由命中侧子查询驱动。
 
 ### 策略级写库（`apply_policy`）
 
@@ -143,6 +146,8 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 - 迁移 `analysis.0019`：`AccessFlowPolicy.signature`、`AccessFlowHit.policy_hash` 加列，
   唯一约束改为 `(flow_key, policy, policy_hash)`；存量行默认空串（签名空串与旧命中空 hash
   仍互相可见，首轮重建后写新 hash 并清旧 hash）。
+- 迁移 `analysis.0020`：`AccessFlow.has_hit` + 复合索引 `(has_hit, -created_at, -id)`，
+  并按现有命中回填 `has_hit=TRUE`（大表需维护窗口）。
 
 ### 配置对象哈希与当前签名（`configs/signature.py`、`ConfigSignature`）
 
