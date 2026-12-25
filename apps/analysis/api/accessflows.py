@@ -60,7 +60,7 @@ class AccessFlowViewSet(viewsets.ReadOnlyModelViewSet):
         device = self._int_param("device")
         policy = self._int_param("policy")
         if device is not None or policy is not None:
-            hits = AccessFlowHit.objects.filter(flow_id=OuterRef("pk"))
+            hits = AccessFlowHit.objects.filter(flow_key_id=OuterRef("key_hash"))
             if device is not None:
                 hits = hits.filter(policy__device_id=device)
             if policy is not None:

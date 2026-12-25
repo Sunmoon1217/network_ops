@@ -32,8 +32,8 @@ django.setup()
 from django.db import connection, models
 from django.db.models import Q
 
-from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy
-from analysis.policy_expand import _KEY_FIELDS, _fetch_flow_ids, _fetch_policy_map, _flow_from_key
+from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy, flow_key_hash
+from analysis.policy_expand import _KEY_FIELDS, _fetch_policy_map, _flow_from_key
 
 BENCH_DB = "test_netops_bench_accessflow"
 COLS = ",".join(_KEY_FIELDS)
@@ -180,14 +180,14 @@ def main() -> None:
 
         # A. 现状：先查（空表）→ 插入 → 再查缺失
         print("\n-- A. 现状：11 列 OR 回查 + bulk_create --")
-        timed("A1 回查（空表，插入前）", lambda: _fetch_flow_ids(keys))
+        timed("A1 回查（空表，插入前）", lambda: rowvalue_lookup(keys, args.batch))
         objects = [_flow_from_key(key) for key in keys]
         timed("A2 bulk_create 流", lambda: AccessFlow.objects.bulk_create(objects, batch_size=args.batch))
-        flow_ids = timed("A3 回查缺失（插入后）", lambda: _fetch_flow_ids(keys))
+        flow_ids = timed("A3 回查缺失（插入后）", lambda: rowvalue_lookup(keys, args.batch))
         assert len(flow_ids) == args.flows
 
         # A4. 重放：全部键已存在时的回查（生产里最常见的路径）
-        timed("A4 回查（全部命中，重放）", lambda: _fetch_flow_ids(keys))
+        timed("A4 回查（全部命中，重放）", lambda: rowvalue_lookup(keys, args.batch))
 
         # B. 行值 IN
         print("\n-- B. 行值 IN 回查 --")
@@ -213,14 +213,14 @@ def main() -> None:
         # 命中关系写入（现状需要 flow_id，映射已由 A3 拿到）
         print("\n-- 命中关系 --")
         policy_ids = {row.policy_pk: row.pk for row in AccessFlowPolicy.objects.filter(device_id=1)}
-        hit_objects = [AccessFlowHit(flow_id=flow_ids[key], policy_id=policy_ids[index % args.policies + 1]) for index, key in enumerate(keys)]
+        hit_objects = [AccessFlowHit(flow_key_id=flow_key_hash(key), policy_id=policy_ids[index % args.policies + 1]) for index, key in enumerate(keys)]
         timed("H1 bulk_create 关系（现状，需 flow_id）", lambda: AccessFlowHit.objects.bulk_create(hit_objects, batch_size=args.batch))
 
         # sync_device 的全量 diff 读成本：逐 2000 行把该设备全部命中拉回内存
         def scan_hits() -> int:
             total, last_pk = 0, 0
             while True:
-                rows = list(AccessFlowHit.objects.filter(policy__device_id=1, pk__gt=last_pk).order_by("pk").values_list("pk", "flow_id", "policy_id")[:2000])
+                rows = list(AccessFlowHit.objects.filter(policy__device_id=1, pk__gt=last_pk).order_by("pk").values_list("pk", "flow_key_id", "policy_id")[:2000])
                 if not rows:
                     return total
                 last_pk = int(rows[-1][0])

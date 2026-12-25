@@ -14,12 +14,12 @@ import ipaddress
 import time
 from itertools import product
 from logging import getLogger
-from typing import Any, Iterable, cast
+from typing import Any, Iterable
 
-from django.db import connection, transaction
+from django.db import transaction
 from django.db.models import Prefetch
 
-from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy
+from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy, flow_key_hash
 
 logger = getLogger(__name__)
 
@@ -241,32 +241,19 @@ def _row_key(row: AccessFlow) -> ComboKey:
     )
 
 
-def _fetch_flow_ids(keys: list[ComboKey]) -> dict[ComboKey, int]:
-    """按流键分块查主键映射（只取 id + 键字段，不物化 ORM 实例）。
-
-    用行值 IN（``(11 列) IN ((...),...)``）而不是逐键 11 列 OR：两者都走
-    ``uni_accessflow_action_key``，但 OR 版单条 SQL 约 229KB 且带 filesort，行值 IN
-    约 17KB、走 covering index；10 万键回查约 30s → 2.5s（MySQL 8.0 实测，
-    ``scripts/bench_accessflow_io.py`` 可复跑）。
-    """
-    mapping: dict[ComboKey, int] = {}
-    columns = [cast(Any, AccessFlow._meta.get_field(name)).column for name in _KEY_FIELDS]
-    column_sql = ",".join(columns)
-    tuple_sql = "(" + ",".join(["%s"] * len(columns)) + ")"
-    with connection.cursor() as cursor:
-        for start in range(0, len(keys), _CHUNK):
-            chunk = keys[start : start + _CHUNK]
-            placeholders = ",".join([tuple_sql] * len(chunk))
-            sql = f"SELECT id,{column_sql} FROM {AccessFlow._meta.db_table} WHERE ({column_sql}) IN ({placeholders})"
-            params = [value for key in chunk for value in key]
-            cursor.execute(sql, params)
-            for row in cursor.fetchall():
-                mapping[tuple(row[1:])] = int(row[0])  # type: ignore[assignment]
-    return mapping
+def _existing_flow_hashes(flow_hashes: Iterable[str]) -> set[str]:
+    """按 ``key_hash`` 批量查已存在的流行（单列 IN，只取一列，不回查自增 id）。"""
+    existing: set[str] = set()
+    hashes = list(dict.fromkeys(flow_hashes))
+    for start in range(0, len(hashes), _CHUNK):
+        chunk = hashes[start : start + _CHUNK]
+        existing.update(AccessFlow.objects.filter(key_hash__in=chunk).values_list("key_hash", flat=True))
+    return existing
 
 
 def _flow_from_key(key: ComboKey) -> AccessFlow:
     return AccessFlow(
+        key_hash=flow_key_hash(key),
         src_ip=key[0],
         src_prefix=key[1],
         src_range_end=key[2],
@@ -281,17 +268,22 @@ def _flow_from_key(key: ComboKey) -> AccessFlow:
     )
 
 
-def _ensure_flows(merged: dict[ComboKey, dict]) -> tuple[dict[ComboKey, int], set[ComboKey]]:
-    """确保本批流键都有 AccessFlow 行，返回 ``(key→id 映射, 新建键集合)``。"""
+def _ensure_flows(merged: dict[ComboKey, dict]) -> tuple[dict[ComboKey, str], set[ComboKey]]:
+    """确保本批流键都有 AccessFlow 行，返回 ``(key→key_hash 映射, 新建键集合)``。
+
+    流身份由规范键预先算出（``key_hash``），插入后**不需要回查自增 id**：命中关系直接用
+    hash 写。一次单列 ``key_hash IN`` 查询只用于统计 ``created`` 与保留重放幂等；
+    插入用 ``ignore_conflicts`` 兜底并发/重投。
+    """
     keys = list(merged)
-    flow_ids = _fetch_flow_ids(keys)
-    created_keys = {key for key in keys if key not in flow_ids}
+    flow_keys = {key: flow_key_hash(key) for key in keys}
+    existing = _existing_flow_hashes(flow_keys.values())
+    created_keys = {key for key in keys if flow_keys[key] not in existing}
     missing = list(created_keys)
     for start in range(0, len(missing), _CHUNK):
         chunk = missing[start : start + _CHUNK]
-        AccessFlow.objects.bulk_create([_flow_from_key(key) for key in chunk], batch_size=_CHUNK)
-        flow_ids.update(_fetch_flow_ids(chunk))
-    return flow_ids, created_keys
+        AccessFlow.objects.bulk_create([_flow_from_key(key) for key in chunk], batch_size=_CHUNK, ignore_conflicts=True)
+    return flow_keys, created_keys
 
 
 def _hit_identity(context_key: str, context: dict) -> tuple[int, int]:
@@ -343,15 +335,14 @@ def _fetch_policy_map(pairs: Iterable[tuple[int, int]]) -> dict[tuple[int, int],
     return mapping
 
 
-def _ensure_policies(merged: dict[ComboKey, dict]) -> tuple[dict[tuple[int, int], int], set[int]]:
-    """确保本批策略上下文快照存在且内容最新，返回 ``(key→id 映射, 内容变更的 id 集合)``。"""
+def _ensure_policies(merged: dict[ComboKey, dict]) -> dict[tuple[int, int], int]:
+    """确保本批策略上下文快照存在且内容最新，返回 ``(device_id, policy_pk) → 快照 id`` 映射。"""
     desired = _desired_policy_contexts(merged)
     if not desired:
-        return {}, set()
+        return {}
     existing = _fetch_policy_map(desired)
     to_create: list[AccessFlowPolicy] = []
     to_update: list[AccessFlowPolicy] = []
-    changed_ids: set[int] = set()
     for (device_id, policy_pk), context in desired.items():
         found = existing.get((device_id, policy_pk))
         if found is None:
@@ -360,68 +351,50 @@ def _ensure_policies(merged: dict[ComboKey, dict]) -> tuple[dict[tuple[int, int]
         policy_row_id, old_context = found
         if old_context != context:
             to_update.append(AccessFlowPolicy(pk=policy_row_id, context=context))
-            changed_ids.add(policy_row_id)
     if to_create:
         AccessFlowPolicy.objects.bulk_create(to_create, batch_size=_HIT_BATCH)
         # 只回查新建的身份（MySQL 的 bulk_create 不回填主键）
         existing.update(_fetch_policy_map((row.device_id, row.policy_pk) for row in to_create))
     if to_update:
         AccessFlowPolicy.objects.bulk_update(to_update, ["context"], batch_size=_HIT_BATCH)
-    policy_map = {pair: value[0] for pair, value in existing.items() if pair in desired}
-    return policy_map, changed_ids
+    return {pair: value[0] for pair, value in existing.items() if pair in desired}
 
 
-def _upsert_hits(
-    flow_ids: dict[ComboKey, int],
-    policy_map: dict[tuple[int, int], int],
-    merged: dict[ComboKey, dict],
-    new_flow_ids: set[int],
-) -> set[int]:
-    """合并 M2M 关系，返回新增了关系的已存在流行集合。"""
+def _upsert_hits(flow_keys: dict[ComboKey, str], policy_map: dict[tuple[int, int], int], merged: dict[ComboKey, dict]) -> None:
+    """批量写入 M2M 关系（``ignore_conflicts``，唯一约束兜底重复），不再先查已有关系。
+
+    flow 身份是 ``key_hash``，policy 仍是快照代理 id；同一 ``(flow_key, policy)`` 跨片
+    不会重复（片内按流键聚合），重放/重投由唯一约束忽略。因为不查已有关系，无法精确
+    统计「变更流数」（``updated`` 恒 0）。
+    """
     keys = list(merged)
-    touched: set[int] = set()
     for start in range(0, len(keys), _CHUNK):
         chunk = keys[start : start + _CHUNK]
-        desired: set[tuple[int, int]] = set()
+        desired: dict[tuple[str, int], AccessFlowHit] = {}
         for key in chunk:
-            flow_id = flow_ids[key]
+            flow_key = flow_keys[key]
             for context_key, context in merged[key]["contexts"].items():
                 device_id, policy_pk = _hit_identity(context_key, context)
-                desired.add((flow_id, policy_map[(device_id, policy_pk)]))
-        if not desired:
-            continue
-        chunk_flow_ids = sorted({flow_id for flow_id, _policy_id in desired})
-        existing = {(int(row[0]), int(row[1])) for row in AccessFlowHit.objects.filter(flow_id__in=chunk_flow_ids).values_list("flow_id", "policy_id")}
-        to_create: list[AccessFlowHit] = []
-        for flow_id, policy_row_id in desired:
-            if (flow_id, policy_row_id) in existing:
-                continue
-            to_create.append(AccessFlowHit(flow_id=flow_id, policy_id=policy_row_id))
-            if flow_id not in new_flow_ids:
-                touched.add(flow_id)
-        if to_create:
-            AccessFlowHit.objects.bulk_create(to_create, batch_size=_HIT_BATCH)
-    return touched
+                policy_row_id = policy_map[(device_id, policy_pk)]
+                desired[(flow_key, policy_row_id)] = AccessFlowHit(flow_key_id=flow_key, policy_id=policy_row_id)
+        if desired:
+            AccessFlowHit.objects.bulk_create(list(desired.values()), batch_size=_HIT_BATCH, ignore_conflicts=True)
 
 
-def _upsert_merged(merged: dict[ComboKey, dict]) -> tuple[int, int, dict[ComboKey, int], dict[tuple[int, int], int]]:
-    """合并写入流行、策略上下文与关系，返回 ``(新建流数, 变更流数, 流映射, 策略映射)``。
+def _upsert_merged(merged: dict[ComboKey, dict]) -> tuple[int, int, dict[ComboKey, str], dict[tuple[int, int], int]]:
+    """合并写入流行、策略上下文与关系，返回 ``(新建流数, 0, 流键映射, 策略映射)``。
 
-    不再刷新流的 ``updated_at``（无业务消费，写放大约 100~350ms/片）；默认排序改用
-    ``-created_at, -pk``，``updated`` 仍是本次新增关系/策略变化的已有流数量（只计数不写库）。
+    流以 ``key_hash`` 为身份：不先查/回查自增 id；关系直接 ``ignore_conflicts`` 批量写、
+    不再先查已有关系，``updated`` 恒为 0（日志字段保留但不再精确）。不再刷新 ``updated_at``。
     """
     started = time.perf_counter()
-    flow_ids, created_keys = _ensure_flows(merged)
+    flow_keys, created_keys = _ensure_flows(merged)
     flows_ms = (time.perf_counter() - started) * 1000
     started = time.perf_counter()
-    new_flow_ids = {flow_ids[key] for key in created_keys}
-    policy_map, changed_policy_ids = _ensure_policies(merged)
+    policy_map = _ensure_policies(merged)
     policies_ms = (time.perf_counter() - started) * 1000
     started = time.perf_counter()
-    touched = _upsert_hits(flow_ids, policy_map, merged, new_flow_ids)
-    if changed_policy_ids:
-        linked = AccessFlowHit.objects.filter(policy_id__in=changed_policy_ids).values_list("flow_id", flat=True).distinct()
-        touched.update(int(flow_id) for flow_id in linked if int(flow_id) not in new_flow_ids)
+    _upsert_hits(flow_keys, policy_map, merged)
     hits_ms = (time.perf_counter() - started) * 1000
     logger.info(
         "[访问流计时] 写库细分 键=%d 流=%dms 策略=%dms 关系=%dms",
@@ -430,7 +403,7 @@ def _upsert_merged(merged: dict[ComboKey, dict]) -> tuple[int, int, dict[ComboKe
         round(policies_ms),
         round(hits_ms),
     )
-    return len(created_keys), len(touched), flow_ids, policy_map
+    return len(created_keys), 0, flow_keys, policy_map
 
 
 def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
@@ -455,38 +428,38 @@ def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
     return (created, updated)
 
 
-def prune_empty_flows(flow_ids: Iterable[int]) -> int:
-    """删掉已无命中关系的流行，返回删除行数。
+def prune_empty_flows(flow_keys: Iterable[str]) -> int:
+    """删掉已无命中关系的流行（按 ``key_hash``），返回删除行数。
 
     孤儿判定用 ``hits__isnull``（LEFT JOIN 后判空）代替 ``Count`` 聚合：批量放大到
-    2000 个 id，只走主键与命中表索引，也不再为 survivors 二次查询（首片重置清理
-    百万级旧流时，逐 500 的聚合是耗时大头）。不再刷新存活流的 ``updated_at``。
+    2000 个 hash，只走 key_hash 唯一索引与命中表索引，也不再为 survivors 二次查询。
+    不再刷新存活流的 ``updated_at``。
     """
-    ids = list(dict.fromkeys(flow_ids))
-    if not ids:
+    keys = list(dict.fromkeys(flow_keys))
+    if not keys:
         return 0
     started = time.perf_counter()
     deleted = 0
     with transaction.atomic():
-        for start in range(0, len(ids), _PRUNE_CHUNK):
-            chunk = ids[start : start + _PRUNE_CHUNK]
-            orphans = list(AccessFlow.objects.filter(pk__in=chunk, hits__isnull=True).values_list("pk", flat=True))
+        for start in range(0, len(keys), _PRUNE_CHUNK):
+            chunk = keys[start : start + _PRUNE_CHUNK]
+            orphans = list(AccessFlow.objects.filter(key_hash__in=chunk, hits__isnull=True).values_list("key_hash", flat=True))
             if orphans:
-                AccessFlow.objects.filter(pk__in=orphans).delete()
+                AccessFlow.objects.filter(key_hash__in=orphans).delete()
                 deleted += len(orphans)
     logger.info(
         "[访问流计时] 清空流 候选=%d 删除=%d 耗时=%dms",
-        len(ids),
+        len(keys),
         deleted,
         round((time.perf_counter() - started) * 1000),
     )
     return deleted
 
 
-def _drop_device_state(device_id: int) -> tuple[int, list[int]]:
-    """删掉一台设备的全部命中关系与策略快照，返回 ``(删除命中数, 候选流 id)``（不清理空流）。"""
+def _drop_device_state(device_id: int) -> tuple[int, list[str]]:
+    """删掉一台设备的全部命中关系与策略快照，返回 ``(删除命中数, 候选流 key_hash)``（不清理空流）。"""
     started = time.perf_counter()
-    candidate_ids = list(AccessFlowHit.objects.filter(policy__device_id=device_id).values_list("flow_id", flat=True).distinct())
+    candidate_ids = list(AccessFlowHit.objects.filter(policy__device_id=device_id).values_list("flow_key_id", flat=True).distinct())
     collected_ms = (time.perf_counter() - started) * 1000
     started = time.perf_counter()
     deleted_hits, _ = AccessFlowHit.objects.filter(policy__device_id=device_id).delete()
@@ -528,10 +501,10 @@ def remove_device_context(device_id: int) -> int:
     return deleted_hits + deleted_flows
 
 
-def reset_device(device_id: int, flows: list[dict]) -> tuple[int, int, list[int]]:
-    """多片批次首片：同一事务里清掉该设备旧关系与策略快照并写入本片，返回 ``(新建, 更新, 候选流 id)``。
+def reset_device(device_id: int, flows: list[dict]) -> tuple[int, int, list[str]]:
+    """多片批次首片：同一事务里清掉该设备旧关系与策略快照并写入本片，返回 ``(新建, 更新, 候选流 key_hash)``。
 
-    旧流**不在这里删**：候选 id 交给末片 ``prune_empty_flows`` 清理本轮仍未命中的那部分，
+    旧流**不在这里删**：候选 hash 交给末片 ``prune_empty_flows`` 清理本轮仍未命中的那部分，
     本轮还会命中的旧流直接复用（避免「删了又建」与 pk 抖动）。后续片只增量 ``upsert_flows``。
     """
     merged = _merge_flows(flows)
@@ -553,32 +526,32 @@ def reset_device(device_id: int, flows: list[dict]) -> tuple[int, int, list[int]
 
 def _delete_stale_device_hits(
     device_id: int,
-    desired_hits: set[tuple[int, int]],
+    desired_hits: set[tuple[str, int]],
     desired_policy_ids: set[int],
 ) -> None:
     """删掉该设备不再命中的关系与无用策略快照（分批，内存不随命中数增长）。"""
-    stale_flow_ids: set[int] = set()
+    stale_flow_keys: set[str] = set()
     obsolete_ids = list(AccessFlowPolicy.objects.filter(device_id=device_id).exclude(pk__in=desired_policy_ids).values_list("pk", flat=True))
     if obsolete_ids:
-        stale_flow_ids.update(int(flow_id) for flow_id in AccessFlowHit.objects.filter(policy_id__in=obsolete_ids).values_list("flow_id", flat=True).distinct())
+        stale_flow_keys.update(AccessFlowHit.objects.filter(policy_id__in=obsolete_ids).values_list("flow_key_id", flat=True).distinct())
         AccessFlowHit.objects.filter(policy_id__in=obsolete_ids).delete()
         AccessFlowPolicy.objects.filter(pk__in=obsolete_ids).delete()
 
     last_pk = 0
     while True:
-        rows = list(AccessFlowHit.objects.filter(policy__device_id=device_id, pk__gt=last_pk).order_by("pk").values_list("pk", "flow_id", "policy_id")[:2000])
+        rows = list(AccessFlowHit.objects.filter(policy__device_id=device_id, pk__gt=last_pk).order_by("pk").values_list("pk", "flow_key_id", "policy_id")[:2000])
         if not rows:
             break
         last_pk = int(rows[-1][0])
         stale: list[int] = []
-        for pk, flow_id, policy_id in rows:
-            if (int(flow_id), int(policy_id)) not in desired_hits:
+        for pk, flow_key, policy_id in rows:
+            if (flow_key, int(policy_id)) not in desired_hits:
                 stale.append(int(pk))
-                stale_flow_ids.add(int(flow_id))
+                stale_flow_keys.add(flow_key)
         if stale:
             AccessFlowHit.objects.filter(pk__in=stale).delete()
-    if stale_flow_ids:
-        prune_empty_flows(stale_flow_ids)
+    if stale_flow_keys:
+        prune_empty_flows(stale_flow_keys)
 
 
 def sync_device(device_id: int, flows: list[dict]) -> tuple[int, int]:
@@ -590,17 +563,17 @@ def sync_device(device_id: int, flows: list[dict]) -> tuple[int, int]:
     """
     merged = _merge_flows(flows)
     with transaction.atomic():
-        created, updated, flow_ids, policy_map = _upsert_merged(merged)
-        desired_hits: set[tuple[int, int]] = set()
+        created, updated, flow_keys, policy_map = _upsert_merged(merged)
+        desired_hits: set[tuple[str, int]] = set()
         desired_policy_ids: set[int] = set()
         for key, bucket in merged.items():
-            flow_id = flow_ids[key]
+            flow_key = flow_keys[key]
             for context_key, context in bucket["contexts"].items():
                 context_device_id, policy_pk = _hit_identity(context_key, context)
                 if context_device_id != device_id:
                     continue
                 policy_row_id = policy_map[(context_device_id, policy_pk)]
-                desired_hits.add((flow_id, policy_row_id))
+                desired_hits.add((flow_key, policy_row_id))
                 desired_policy_ids.add(policy_row_id)
         _delete_stale_device_hits(device_id, desired_hits, desired_policy_ids)
     return (created, updated)

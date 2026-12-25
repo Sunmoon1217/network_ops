@@ -1,6 +1,20 @@
 """访问流：策略展开的派生 / 分析产物。"""
 
+import hashlib
+import json
+from typing import Any, Iterable
+
 from django.db import models
+
+
+def flow_key_hash(key: Iterable[Any]) -> str:
+    """规范流键（十一元组）→ 32 位十六进制 blake2b-128 摘要，作为流的稳定身份。
+
+    用 JSON 序列化十一元组再哈希（结构固定、无分隔符歧义）；哈希算法与迁移里的
+    历史回填保持一致（算法冻结，改规则等于全量重算）。
+    """
+    payload = json.dumps(list(key), separators=(",", ":"), ensure_ascii=False)
+    return hashlib.blake2b(payload.encode(), digest_size=16).hexdigest()
 
 
 class AccessFlow(models.Model):
@@ -65,6 +79,8 @@ class AccessFlow(models.Model):
         ("deny", "拒绝"),
     )
 
+    #: 规范十一元组的确定性哈希：流的稳定身份，命中关系直接按它关联（写关系无需回查自增 id）
+    key_hash = models.CharField(max_length=32, unique=True, editable=False, verbose_name="流键哈希")
     src_ip = models.GenericIPAddressField(protocol="both", verbose_name="源地址")
     src_prefix = models.PositiveSmallIntegerField(verbose_name="源前缀长度")
     # range_end 存 CharField 而不是 GenericIPAddressField：后者 blank=True 时 Django
@@ -107,6 +123,26 @@ class AccessFlow(models.Model):
             ),
         )
         ordering = ("-created_at", "-pk")
+
+    def save(self, *args, **kwargs):
+        # bulk_create 不走 save；手工 create 时在这里补齐身份（按唯一键定位的旧入口）
+        if not self.key_hash:
+            self.key_hash = flow_key_hash(
+                (
+                    self.src_ip,
+                    self.src_prefix,
+                    self.src_range_end,
+                    self.dst_ip,
+                    self.dst_prefix,
+                    self.dst_range_end,
+                    self.protocol,
+                    self.port,
+                    self.port2,
+                    self.service_name,
+                    self.action,
+                )
+            )
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.src_ip}/{self.src_prefix} -> {self.dst_ip}/{self.dst_prefix} {self._service_label()}"
@@ -152,12 +188,21 @@ class AccessFlowPolicy(models.Model):
 class AccessFlowHit(models.Model):
     """访问流 → 策略上下文的 M2M 关系（一条流被哪些设备的哪些策略命中）。
 
-    关系行只有两个外键；清理退化为按策略归属设备的索引删除，不再扫 JSON 做 diff。
+    ``flow_key`` 指向 ``AccessFlow.key_hash``（不是自增 id）：流身份由规范键预先算出，
+    命中关系可以直接批量写入、不需要回查流 id。唯一约束 ``(flow_key, policy)`` 的前缀
+    已覆盖 flow_key 查询，所以不建默认索引。
     API 的 ``contexts`` / ``device_ids`` / ``policy_ids`` 由本表 join 策略上下文组装。
     """
 
-    # 不建外键默认索引：下面 (flow, policy) 唯一约束的前缀已覆盖 flow_id 查询
-    flow = models.ForeignKey(AccessFlow, on_delete=models.CASCADE, related_name="hits", db_index=False, verbose_name="访问流")
+    flow_key = models.ForeignKey(
+        AccessFlow,
+        to_field="key_hash",
+        db_column="flow_key",
+        on_delete=models.CASCADE,
+        related_name="hits",
+        db_index=False,
+        verbose_name="访问流键",
+    )
     policy = models.ForeignKey(AccessFlowPolicy, on_delete=models.CASCADE, related_name="flow_hits", verbose_name="策略上下文")
 
     class Meta:
@@ -165,10 +210,10 @@ class AccessFlowHit(models.Model):
         verbose_name_plural = verbose_name
         constraints = (
             models.UniqueConstraint(
-                fields=("flow", "policy"),
+                fields=("flow_key", "policy"),
                 name="uni_accessflow_hit",
             ),
         )
 
     def __str__(self):
-        return f"{self.flow_id}: {self.policy}"
+        return f"{self.flow_key_id}: {self.policy}"

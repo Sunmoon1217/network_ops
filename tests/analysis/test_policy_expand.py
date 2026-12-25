@@ -339,8 +339,8 @@ def test_remove_device_context_keeps_other_devices_and_deletes_empty_rows():
     )
     policy_a = AccessFlowPolicy.objects.create(device_id=device_a.pk, policy_pk=1, context={"device_id": device_a.pk, "policy_pk": 1})
     policy_b = AccessFlowPolicy.objects.create(device_id=device_b.pk, policy_pk=2, context={"device_id": device_b.pk, "policy_pk": 2})
-    AccessFlowHit.objects.create(flow=shared, policy=policy_a)
-    AccessFlowHit.objects.create(flow=shared, policy=policy_b)
+    AccessFlowHit.objects.create(flow_key=shared, policy=policy_a)
+    AccessFlowHit.objects.create(flow_key=shared, policy=policy_b)
     only_a = AccessFlow.objects.create(
         src_ip="192.0.2.1",
         src_prefix=32,
@@ -351,7 +351,7 @@ def test_remove_device_context_keeps_other_devices_and_deletes_empty_rows():
         action="allow",
     )
     policy_a2 = AccessFlowPolicy.objects.create(device_id=device_a.pk, policy_pk=9, context={"device_id": device_a.pk, "policy_pk": 9})
-    AccessFlowHit.objects.create(flow=only_a, policy=policy_a2)
+    AccessFlowHit.objects.create(flow_key=only_a, policy=policy_a2)
 
     remove_device_context(device_a.pk)
 
@@ -375,8 +375,8 @@ def test_remove_device_context_does_not_touch_other_device_ids():
     )
     policy_1 = AccessFlowPolicy.objects.create(device_id=device_1.pk, policy_pk=1, context={"device_id": device_1.pk, "policy_pk": 1})
     policy_11 = AccessFlowPolicy.objects.create(device_id=device_11.pk, policy_pk=2, context={"device_id": device_11.pk, "policy_pk": 2})
-    AccessFlowHit.objects.create(flow=row, policy=policy_1)
-    AccessFlowHit.objects.create(flow=row, policy=policy_11)
+    AccessFlowHit.objects.create(flow_key=row, policy=policy_1)
+    AccessFlowHit.objects.create(flow_key=row, policy=policy_11)
 
     remove_device_context(device_1.pk)
 
