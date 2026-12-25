@@ -1,6 +1,7 @@
 """访问流：策略展开的派生 / 分析产物。"""
 
 import hashlib
+import ipaddress
 import json
 from typing import Any, Iterable
 
@@ -28,10 +29,11 @@ class AccessFlow(models.Model):
 
     键的形状（**十一个字段全非空**，历史 11 列唯一约束保留，新身份用 key_hash 唯一）：
 
-    - 地址每侧三段：``ip``（GenericIPAddressField，主机地址或网络地址）+ ``prefix``
-      （前缀长度：子网=实际值、单 IP=v4 的 32 / v6 的 128、范围与任意=0）+
+    - 地址每侧三段：``ip``（主机地址或网络地址；目的侧也可以是域名，``dst_ip`` 存
+      归一域名、前缀 0）+ ``prefix``
+      （前缀长度：子网=实际值、单 IP=v4 的 32 / v6 的 128、范围/域名/任意=0）+
       ``range_end``（范围结束地址的归一化文本，非范围形态为空串）——四种形态
-      （单 IP / 子网 / 范围 / 任意）都装得下，且**不靠 NULL 表达任何语义**
+      （单 IP / 子网 / 范围 / 任意）加目的域名都装得下，且**不靠 NULL 表达任何语义**
       （NULL 不参与唯一约束，重复行会从那里漏进来；空串与 0 是值，约束始终生效）。
       任意（any）固定归一到 ``0.0.0.0/0``（ip=0.0.0.0, prefix=0），与显式的
       ``0.0.0.0/0`` 子网同键——语义本就相同，聚到一行是期望行为。
@@ -87,7 +89,8 @@ class AccessFlow(models.Model):
     # 强制走 NULL 存储（系统检查 E150），而 NULL 不参与唯一约束，「非范围」的语义
     # 一旦是 NULL，重复行就从这里漏进来了。文本值同样经 ipaddress 归一化，格式可控。
     src_range_end = models.CharField(max_length=45, blank=True, default="", verbose_name="源结束地址")
-    dst_ip = models.GenericIPAddressField(protocol="both", verbose_name="目的地址")
+    # 目的可以是 IP（单 IP / 子网 / 范围）或域名（归一域名 / *.通配符），故用文本列
+    dst_ip = models.CharField(max_length=255, verbose_name="目的地址")
     dst_prefix = models.PositiveSmallIntegerField(verbose_name="目的前缀长度")
     dst_range_end = models.CharField(max_length=45, blank=True, default="", verbose_name="目的结束地址")
     protocol = models.CharField(max_length=10, choices=PROTOCOL_CHOICES, verbose_name="协议")
@@ -148,7 +151,22 @@ class AccessFlow(models.Model):
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return f"{self.src_ip}/{self.src_prefix} -> {self.dst_ip}/{self.dst_prefix} {self._service_label()}"
+        src = self._addr_label(self.src_ip, self.src_prefix, self.src_range_end)
+        dst = self._addr_label(self.dst_ip, self.dst_prefix, self.dst_range_end)
+        return f"{src} -> {dst} {self._service_label()}"
+
+    @staticmethod
+    def _addr_label(ip: str, prefix: int, range_end: str) -> str:
+        """地址三段展示串：any / 范围 / 域名 / ``IP/前缀``。"""
+        if ip == "0.0.0.0" and prefix == 0:
+            return "any"
+        if range_end:
+            return f"{ip}-{range_end}"
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            return ip
+        return f"{ip}/{prefix}"
 
     def _service_label(self) -> str:
         # 占位流以服务名为解析依据，直接展示名字（协议位固定 any 无信息量）

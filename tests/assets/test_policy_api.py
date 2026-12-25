@@ -18,8 +18,8 @@ def _device(hostname: str) -> Device:
 
 
 def _policy_with_refs(device: Device) -> Policy:
-    source = AddressBook.objects.create(device=device, name="office", address_type="subnet", ip_address="10.0.0.0", ip_netmask=24)
-    destination = AddressBook.objects.create(device=device, name="srv", address_type="host", ip_address="10.0.0.8")
+    source = AddressBook.objects.create(device=device, name="office", address_type="subnet", ip_start="10.0.0.0", ip_end="10.0.0.255", ip_netmask="24")
+    destination = AddressBook.objects.create(device=device, name="srv", address_type="subnet", ip_start="10.0.0.8", ip_end="10.0.0.8", ip_netmask="32")
     service = Service.objects.create(device=device, name="HTTP", protocol="tcp", port="80")
     policy = Policy.objects.create(device=device, policy_id="1", order=1, name="allow-office", action="allow", enabled=True, log=True)
     policy.source_addresses.set([source])
@@ -67,7 +67,7 @@ def test_list_does_not_query_per_row(django_assert_num_queries, api_client):
     """5 条策略 × 各 3 个 M2M，查询数应与 1 条时相同（prefetch 而非 N+1）"""
     device = _device("api-pol-n1")
     for index in range(5):
-        source = AddressBook.objects.create(device=device, name=f"src{index}", address_type="host", ip_address=f"10.0.{index}.1")
+        source = AddressBook.objects.create(device=device, name=f"src{index}", address_type="subnet", ip_start=f"10.0.{index}.1", ip_end=f"10.0.{index}.1", ip_netmask="32")
         policy = Policy.objects.create(device=device, policy_id=str(index), order=index, name=f"rule-{index}", action="allow")
         policy.source_addresses.set([source])
 

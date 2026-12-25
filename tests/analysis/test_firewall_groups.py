@@ -32,7 +32,8 @@ def _group(name: str, group_type: str, devices: list[Device]) -> DeviceGroup:
 
 
 def _address(device, name: str, ip: str) -> AddressBook:
-    return AddressBook.objects.create(device=device, name=name, address_type="host", ip_address=ip)
+    version = "128" if ":" in ip else "32"
+    return AddressBook.objects.create(device=device, name=name, address_type="subnet", ip_start=ip, ip_end=ip, ip_netmask=version)
 
 
 def _service(device, name: str, port: str, protocol: str = "tcp") -> Service:

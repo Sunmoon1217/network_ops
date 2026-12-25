@@ -22,7 +22,7 @@ from typing import Iterable
 from django.db import connection, transaction
 
 from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy, flow_key_hash
-from configs.signature import ANY, object_hash, policy_hash
+from configs.signature import ANY, is_domain_part, object_hash, policy_hash
 from configs.signature import ANY_ADDR as ANY_ADDR
 from configs.signature import ComboKey as ComboKey
 from configs.signature import context_of as _context_of
@@ -69,9 +69,29 @@ class PolicyApplyResult:
     applied: bool = True
 
 
+def _source_parts(policy) -> list:
+    """源地址维度：域名不合法（源侧不支持域名），过滤后为空则整条策略不展开。
+
+    源地址组本身为空时仍按旧的 any 兜底；非空但成员全是域名/解析不出时返回空列表，
+    由调用方跳过（不能放大成任意源）。
+    """
+    books = list(policy.source_addresses.all())
+    parts = _dim_parts(books)
+    if not books or not any(is_domain_part(part) for part in parts):
+        return parts
+    ip_parts = [part for part in parts if not is_domain_part(part)]
+    if not ip_parts:
+        logger.warning("策略 %s(%s) 源地址仅含域名，已跳过展开", policy.pk, policy.policy_id)
+        return []
+    logger.warning("策略 %s(%s) 源地址含域名成员，已忽略域名部分", policy.pk, policy.policy_id)
+    return ip_parts
+
+
 def iter_policy_flows(policy):
     """一条策略 → 流式笛卡尔积；逐条产出 ``{"key", "contexts"}``，不整批物化。"""
-    sources = _dim_parts(policy.source_addresses.all())
+    sources = _source_parts(policy)
+    if not sources:
+        return
     destinations = _dim_parts(policy.destination_addresses.all())
     services = list(dict.fromkeys(service_parts(s) for s in policy.services.all())) or [(ANY, "", "", "")]
 

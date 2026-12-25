@@ -92,8 +92,8 @@ def _device(hostname: str) -> Device:
 
 
 def _policy(device: Device, policy_id: str, *, src_ip: str = "10.0.0.1", dst_ip: str = "10.0.0.2", port: str = "80", order: int = 0) -> Policy:
-    src = AddressBook.objects.create(device=device, name=f"src-{src_ip}", address_type="host", ip_address=src_ip)
-    dst = AddressBook.objects.create(device=device, name=f"dst-{dst_ip}", address_type="host", ip_address=dst_ip)
+    src = AddressBook.objects.create(device=device, name=f"src-{src_ip}", address_type="subnet", ip_start=src_ip, ip_end=src_ip, ip_netmask="32")
+    dst = AddressBook.objects.create(device=device, name=f"dst-{dst_ip}", address_type="subnet", ip_start=dst_ip, ip_end=dst_ip, ip_netmask="32")
     svc = Service.objects.create(device=device, name=f"svc-{port}-{order}", protocol="tcp", port=port)
     policy = Policy.objects.create(device=device, policy_id=policy_id, order=order, name=f"p-{policy_id}", action="allow")
     policy.source_addresses.set([src])
@@ -237,7 +237,7 @@ def test_changed_policy_rewrites_only_it_and_cleans_old_hash(stage_factory, monk
     old_hits_a = AccessFlowHit.objects.filter(policy__policy_pk=policy_a.pk).count()
     hits_b = AccessFlowHit.objects.filter(policy__policy_pk=policy_b.pk).count()
 
-    policy_a.source_addresses.set([AddressBook.objects.create(device=device, name="new-src-a", address_type="host", ip_address="10.0.0.9")])
+    policy_a.source_addresses.set([AddressBook.objects.create(device=device, name="new-src-a", address_type="subnet", ip_start="10.0.0.9", ip_end="10.0.0.9", ip_netmask="32")])
     signatures = sync_policy_signatures(device)
 
     stage = stage_factory(target_id=device.pk)

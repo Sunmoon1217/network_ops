@@ -470,7 +470,7 @@ class AddressBookAdmin(admin.ModelAdmin):
         "is_active",
         "name",
         "address_type",
-        "ip_address",
+        "host",
         "ip_netmask",
         "ip_start",
         "ip_end",
@@ -487,7 +487,7 @@ class AddressBookAdmin(admin.ModelAdmin):
         "created_at",
     )
     autocomplete_fields = ("device", "parent")
-    search_fields = ("name", "description", "ip_address", "device__hostname")
+    search_fields = ("name", "description", "host", "ip_start", "device__hostname")
     list_select_related = ("device", "parent")
     date_hierarchy = "created_at"
 

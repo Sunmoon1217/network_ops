@@ -51,13 +51,11 @@ def test_source_addresses_split_by_type():
     PolicySaver().save(device, _parsed())
 
     policy = Policy.objects.get(device=device, policy_id="9")
-    sources = {address.address_type: address for address in policy.source_addresses.all()}
-
-    assert sources["subnet"].ip_address == "10.0.0.0"
-    assert sources["subnet"].ip_netmask == 24
-    assert sources["addressbook"].name == "office-group"
-    assert str(sources["range"].ip_start) == "10.1.1.1"
-    assert str(sources["range"].ip_end) == "10.1.1.9"
+    subnet = policy.source_addresses.get(address_type="subnet")
+    assert (str(subnet.ip_start), str(subnet.ip_end), subnet.ip_netmask) == ("10.0.0.0", "10.0.0.255", "24")
+    assert policy.source_addresses.get(address_type="addressbook").name == "office-group"
+    address_range = policy.source_addresses.get(address_type="range")
+    assert (str(address_range.ip_start), str(address_range.ip_end)) == ("10.1.1.1", "10.1.1.9")
 
 
 @pytest.mark.django_db
@@ -67,12 +65,11 @@ def test_destination_addresses_include_ip_and_host_as_hosts():
     PolicySaver().save(device, _parsed())
 
     policy = Policy.objects.get(device=device, policy_id="9")
-    destinations = {address.address_type: address for address in policy.destination_addresses.all()}
-    assert destinations["addressbook"].name == "web-servers"
-    assert str(destinations["range"].ip_end) == "203.0.113.29"
+    assert policy.destination_addresses.get(address_type="addressbook").name == "web-servers"
+    assert str(policy.destination_addresses.get(address_type="range").ip_end) == "203.0.113.29"
 
-    hosts = sorted(str(address.ip_address) for address in policy.destination_addresses.filter(address_type="host"))
-    assert hosts == ["10.0.0.99", "203.0.113.10"]
+    singles = sorted((str(ip), prefix) for ip, prefix in policy.destination_addresses.filter(address_type="subnet").values_list("ip_start", "ip_netmask"))
+    assert singles == [("10.0.0.99", "32"), ("203.0.113.10", "32")]
 
 
 @pytest.mark.django_db
@@ -227,3 +224,17 @@ def test_shared_address_book_is_written_once_for_many_rules():
     for i in range(1, 6):
         policy = Policy.objects.get(device=device, policy_id=str(i))
         assert [book.name for book in policy.source_addresses.all()] == ["office-group"]
+
+
+@pytest.mark.django_db
+def test_domain_destination_saved_as_host():
+    """目的侧域名（dst-host / 不带 CIDR 的 dst-ip）落 host 字段并归一。"""
+    device = Device.objects.create(hostname="_t_pol_domain", device_type="firewall")
+    cfg = 'rule id 11\n  action permit\n  src-ip 10.0.0.1\n  dst-host "*.Example.com."\n  dst-ip "Example.ORG"\n  service "HTTP"\n  name "domain-rule"\nexit\n'
+
+    assert PolicySaver().save(device, _parsed(cfg)) == (1, 0)
+
+    policy = Policy.objects.get(device=device, policy_id="11")
+    assert sorted(policy.destination_addresses.filter(address_type="host").values_list("host", flat=True)) == ["*.example.com", "example.org"]
+    src = policy.source_addresses.get(address_type="subnet")
+    assert (str(src.ip_start), src.ip_netmask) == ("10.0.0.1", "32")

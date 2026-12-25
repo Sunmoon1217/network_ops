@@ -99,7 +99,7 @@ const buildCharts = () => {
   else list.push({ title: 'NAT 类型', option: emptyOpt('NAT 类型') })
 
   if (d.address_books_by_type?.length)
-    list.push({ title: '地址簿类型', option: pieOpt('地址簿类型', mapItems(d.address_books_by_type.map((i: any) => ({ name: lookup({ host: '主机', subnet: '子网', range: '范围', addressbook: '地址簿组' }, i.address_type, i.address_type), value: i.count })))) })
+    list.push({ title: '地址簿类型', option: pieOpt('地址簿类型', mapItems(d.address_books_by_type.map((i: any) => ({ name: lookup({ host: '域名', subnet: '子网', range: '范围', addressbook: '地址簿组' }, i.address_type, i.address_type), value: i.count })))) })
   else list.push({ title: '地址簿类型', option: emptyOpt('地址簿类型') })
 
   if (d.services_by_protocol?.length)
