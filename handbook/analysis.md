@@ -84,9 +84,15 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 走 covering index——10 万键回查 30s → 2.5s（MySQL 8.0 实测，`scripts/bench_accessflow_io.py`
 可复跑）。策略快照只按本批 `(device_id, policy_pk)` 回查，不再整设备全量查两次。
 
-首片重置的清理路径有分段计时（`[访问流计时] 重置清理`：收集 / 删关系 / 删策略 / 清空流），
-空流清理改用 `hits__isnull`（LEFT JOIN 判空）+ 2000 id 一批，不再用 `Count` 聚合与 survivors
-二次查询；每片写库另有 `写库细分`（流 / 策略 / 关系 / 触碰）计时，内网定位耗时看这两条。
+首片重置的清理路径有分段计时（`[访问流计时] 重置清理`：收集 / 删关系 / 删策略，末片另有
+`清空流`），空流清理改用 `hits__isnull`（LEFT JOIN 判空）+ 2000 id 一批，不再用 `Count`
+聚合与 survivors 二次查询；每片写库另有 `写库细分`（流 / 策略 / 关系 / 触碰）计时。
+
+多片批次的首片**不再立即清空流**：旧流候选 id 暂存 Redis（`access_flow:orphans:<device>:<batch>`，
+int64 小端二进制，447K 个约 3.6MB），末片写入后再 `prune_empty_flows` 清理本轮未再命中的旧流
+并删 key——本轮仍命中的旧流直接复用，避免「删了又建」与 pk 抖动。首片重投时见到候选标记
+说明首次已重置，直接按增量重放、不覆盖候选；无 client 的 `--sync` 由 `rebuild_device` 在末片后清理。
+判死/过期批次的候选 key 随 TTL（7 天）过期，残留空流由下一轮重建或手工 `rebuild --sync` 收敛。
 
 几个容易忽略的归一规则：
 
@@ -115,11 +121,14 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 - 关系按 `(flow, policy)` 差量维护：policy 指 `AccessFlowPolicy` 行，设备归属由
   `policy.device_id` 决定（旧 JSON 版本靠 `device_ids` 数组成员与 keep 集合做 diff，已删除）。
 
-`reset_device` 用于**多片批次的首片**：同一事务里删掉该设备旧关系/策略快照（空流行一并清）
-再写入本片；后续片只调 `upsert_flows` 增量合并。`--sync` / `rebuild_device` 复用同一条分片路径
-（单片仍走 `sync_device` 差量，超阈值后首片 reset + 后续 upsert），管理命令不再整机物化。多片共用 `batch_id` 与 `seq/last`，
-消费侧首片写成功后才盖 `access_flow:cleared:<device>:<batch>`，后片缺标记抛 `ChunkWaitingError`
-（不 ack 等重投）；`access_flow:batch:<device>` 记最新批次版本，过期批次分片直接跳过。
+`reset_device` 用于**多片批次的首片**：同一事务里删掉该设备旧关系与策略快照并写入本片（旧流
+不立即删，候选 id 存 Redis 交由末片清理，见上）；后续片只调 `upsert_flows` 增量合并，末片
+（`last=1`）写入后再清理候选里仍无命中的旧流。`--sync` / `rebuild_device` 复用同一条分片路径
+（单片仍走 `sync_device` 差量，超阈值后首片 reset + 后续 upsert + 末片清空流），管理命令不再整机物化。
+多片共用 `batch_id` 与 `seq/last`，消费侧首片写成功后才盖 `access_flow:cleared:<device>:<batch>`，
+后片缺标记抛 `ChunkWaitingError`（不 ack 等重投）；`access_flow:batch:<device>` 记最新批次版本，
+过期批次分片直接跳过。**滚动升级注意**：旧 consumer 的首片会立即清空流（不写候选 key），混部时
+建议停 consumer 整体切换（wire 格式未变）。
 
 ## 三、访问流链路
 

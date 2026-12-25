@@ -468,7 +468,7 @@ def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
     return (created, updated)
 
 
-def _prune_empty_flows(flow_ids: Iterable[int]) -> int:
+def prune_empty_flows(flow_ids: Iterable[int]) -> int:
     """删掉已无命中关系的流行，并刷新仍有其它命中的流行时间戳；返回删除行数。
 
     孤儿判定用 ``hits__isnull``（LEFT JOIN 后判空）代替 ``Count`` 聚合：批量放大到
@@ -478,25 +478,33 @@ def _prune_empty_flows(flow_ids: Iterable[int]) -> int:
     ids = list(dict.fromkeys(flow_ids))
     if not ids:
         return 0
+    started = time.perf_counter()
     deleted = 0
     now = timezone.now()
-    for start in range(0, len(ids), _PRUNE_CHUNK):
-        chunk = ids[start : start + _PRUNE_CHUNK]
-        orphans = list(AccessFlow.objects.filter(pk__in=chunk, hits__isnull=True).values_list("pk", flat=True))
-        if orphans:
-            AccessFlow.objects.filter(pk__in=orphans).delete()
-            deleted += len(orphans)
-            orphan_set = set(orphans)
-            survivors = [pk for pk in chunk if pk not in orphan_set]
-        else:
-            survivors = chunk
-        if survivors:
-            AccessFlow.objects.filter(pk__in=survivors).update(updated_at=now)
+    with transaction.atomic():
+        for start in range(0, len(ids), _PRUNE_CHUNK):
+            chunk = ids[start : start + _PRUNE_CHUNK]
+            orphans = list(AccessFlow.objects.filter(pk__in=chunk, hits__isnull=True).values_list("pk", flat=True))
+            if orphans:
+                AccessFlow.objects.filter(pk__in=orphans).delete()
+                deleted += len(orphans)
+                orphan_set = set(orphans)
+                survivors = [pk for pk in chunk if pk not in orphan_set]
+            else:
+                survivors = chunk
+            if survivors:
+                AccessFlow.objects.filter(pk__in=survivors).update(updated_at=now)
+    logger.info(
+        "[访问流计时] 清空流 候选=%d 删除=%d 耗时=%dms",
+        len(ids),
+        deleted,
+        round((time.perf_counter() - started) * 1000),
+    )
     return deleted
 
 
-def _remove_device_state(device_id: int) -> tuple[int, int]:
-    """删掉一台设备的全部命中关系与策略快照并清理空流行，返回 ``(删除命中数, 删除流数)``。"""
+def _drop_device_state(device_id: int) -> tuple[int, list[int]]:
+    """删掉一台设备的全部命中关系与策略快照，返回 ``(删除命中数, 候选流 id)``（不清理空流）。"""
     started = time.perf_counter()
     candidate_ids = list(AccessFlowHit.objects.filter(policy__device_id=device_id).values_list("flow_id", flat=True).distinct())
     collected_ms = (time.perf_counter() - started) * 1000
@@ -506,20 +514,22 @@ def _remove_device_state(device_id: int) -> tuple[int, int]:
     started = time.perf_counter()
     AccessFlowPolicy.objects.filter(device_id=device_id).delete()
     deleted_policies_ms = (time.perf_counter() - started) * 1000
-    started = time.perf_counter()
-    deleted_flows = _prune_empty_flows(candidate_ids)
-    prune_ms = (time.perf_counter() - started) * 1000
     logger.info(
-        "[访问流计时] 重置清理 设备=%d 候选流=%d 删命中=%d 删流=%d 收集=%dms 删关系=%dms 删策略=%dms 清空流=%dms",
+        "[访问流计时] 重置清理 设备=%d 候选流=%d 删命中=%d 收集=%dms 删关系=%dms 删策略=%dms",
         device_id,
         len(candidate_ids),
         deleted_hits,
-        deleted_flows,
         round(collected_ms),
         round(deleted_hits_ms),
         round(deleted_policies_ms),
-        round(prune_ms),
     )
+    return deleted_hits, candidate_ids
+
+
+def _remove_device_state(device_id: int) -> tuple[int, int]:
+    """删掉一台设备的全部命中关系与策略快照并清理空流行，返回 ``(删除命中数, 删除流数)``。"""
+    deleted_hits, candidate_ids = _drop_device_state(device_id)
+    deleted_flows = prune_empty_flows(candidate_ids)
     return deleted_hits, deleted_flows
 
 
@@ -538,22 +548,27 @@ def remove_device_context(device_id: int) -> int:
     return deleted_hits + deleted_flows
 
 
-def reset_device(device_id: int, flows: list[dict]) -> tuple[int, int]:
-    """多片批次首片：同一事务里清掉该设备旧状态并写入本片（后续片只增量 upsert）。"""
+def reset_device(device_id: int, flows: list[dict]) -> tuple[int, int, list[int]]:
+    """多片批次首片：同一事务里清掉该设备旧关系与策略快照并写入本片，返回 ``(新建, 更新, 候选流 id)``。
+
+    旧流**不在这里删**：候选 id 交给末片 ``prune_empty_flows`` 清理本轮仍未命中的那部分，
+    本轮还会命中的旧流直接复用（避免「删了又建」与 pk 抖动）。后续片只增量 ``upsert_flows``。
+    """
     merged = _merge_flows(flows)
     started = time.perf_counter()
     with transaction.atomic():
-        _remove_device_state(device_id)
+        _deleted_hits, candidate_ids = _drop_device_state(device_id)
         created, updated, _flow_ids, _policy_map = _upsert_merged(merged)
     logger.info(
-        "[访问流计时] reset 设备=%d 键=%d 新建=%d 更新=%d 耗时=%dms",
+        "[访问流计时] reset 设备=%d 键=%d 新建=%d 更新=%d 候选流=%d 耗时=%dms",
         device_id,
         len(merged),
         created,
         updated,
+        len(candidate_ids),
         round((time.perf_counter() - started) * 1000),
     )
-    return (created, updated)
+    return (created, updated, candidate_ids)
 
 
 def _delete_stale_device_hits(
@@ -583,7 +598,7 @@ def _delete_stale_device_hits(
         if stale:
             AccessFlowHit.objects.filter(pk__in=stale).delete()
     if stale_flow_ids:
-        _prune_empty_flows(stale_flow_ids)
+        prune_empty_flows(stale_flow_ids)
 
 
 def sync_device(device_id: int, flows: list[dict]) -> tuple[int, int]:
@@ -615,7 +630,7 @@ def rebuild_device(device) -> tuple[int, int]:
     """一台设备的完整重建（同步、进程内，--sync 入口）：流式展开 + 分片写库。
 
     单片走整机差量 ``sync_device``（重放零写入）；达到分片阈值后首片 ``reset_device``
-    清旧状态、后续片 ``upsert_flows`` 增量合并。设备没有策略时等价于清理。
+    清旧关系/策略并写入、后续片 ``upsert_flows`` 增量合并，末片再清理未再命中的旧流。设备没有策略时等价于清理。
     """
     from analysis.access_stream import decode_batch, encode_chunks
 
@@ -631,7 +646,7 @@ def rebuild_device(device) -> tuple[int, int]:
         logger.info("设备 %s AccessFlow 重建完成: 组合 %s，+%s ~%s", device.hostname, rows, created, updated)
         return (created, updated)
 
-    created, updated = reset_device(device.pk, first_flows)
+    created, updated, candidate_ids = reset_device(device.pk, first_flows)
     total_created, total_updated, total_chunks = created, updated, 1
     pending = second
     while pending is not None:
@@ -642,5 +657,15 @@ def rebuild_device(device) -> tuple[int, int]:
         rows += count
         total_chunks += 1
         pending = next(chunks, None)
-    logger.info("设备 %s AccessFlow 重建完成: 组合 %s 分片 %d，+%s ~%s", device.hostname, rows, total_chunks, total_created, total_updated)
+    # 末片写完再清理本轮未再命中的旧流（与多片消息链路同语义）
+    prune_empty_flows(candidate_ids)
+    logger.info(
+        "设备 %s AccessFlow 重建完成: 组合 %s 分片 %d，+%s ~%s（清理候选 %d）",
+        device.hostname,
+        rows,
+        total_chunks,
+        total_created,
+        total_updated,
+        len(candidate_ids),
+    )
     return (total_created, total_updated)

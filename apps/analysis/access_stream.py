@@ -2,8 +2,9 @@
 
 celery worker 按策略流式展开 → 按片 XADD（每片带 batch_id/seq/last）→ 唯一 consumer
 摘旧上下文 + 分片合并入库 → 成功才 XACK。单片 / 旧格式消息按整机 ``sync_device``
-差量同步；多片批次首片先清设备旧状态再写入，后续片只增量合并（首片未入库时后续片
-抛 ``ChunkWaitingError`` 不 ack，等待重投）。
+差量同步；多片批次首片先清设备旧关系/策略再写入，旧流候选留到末片写入后再清理（本轮
+仍命中的旧流直接复用）；后续片只增量合并（首片未入库时后续片抛
+``ChunkWaitingError`` 不 ack，等待重投）。
 
 **单写者**是「先查后合并 + bulk」成立的前提，也意味着 consumer 只能跑一个实例。
 恢复语义与积压口径见 handbook/analysis.md；投递触发在 ``configs.trigger``。
@@ -11,9 +12,11 @@ celery worker 按策略流式展开 → 按片 XADD（每片带 batch_id/seq/las
 
 from __future__ import annotations
 
+import array
 import json
 import os
 import socket
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -35,6 +38,8 @@ HEARTBEAT_KEY = "access_flow:heartbeat"
 BATCH_KEY_PREFIX = "access_flow:batch:"
 #: 多片批次首片已入库的标记：后续片未见标记时等待重投
 CLEARED_KEY_PREFIX = "access_flow:cleared:"
+#: 多片批次首片留下的旧候选流 id（int64 小端二进制），末片写入后再清理未再命中的旧流
+ORPHANS_KEY_PREFIX = "access_flow:orphans:"
 _BATCH_TTL = 7 * 24 * 3600
 #: 载荷告警线：单片超过就在生产侧点名（正常按配置切片后应远低于此值）
 _WARN_PAYLOAD_BYTES = 5 * 1024 * 1024
@@ -125,6 +130,29 @@ def batch_key(device_id: int) -> str:
 
 def cleared_key(device_id: int, batch_id: str) -> str:
     return f"{CLEARED_KEY_PREFIX}{device_id}:{batch_id}"
+
+
+def orphans_key(device_id: int, batch_id: str) -> str:
+    return f"{ORPHANS_KEY_PREFIX}{device_id}:{batch_id}"
+
+
+def encode_candidate_ids(ids: Iterable[int]) -> bytes:
+    """候选流 id → 紧凑二进制（int64 小端）：447K 个约 3.6MB，一次 set 进 Redis。"""
+    packed = array.array("q", ids)
+    if sys.byteorder != "little":
+        packed.byteswap()
+    return packed.tobytes()
+
+
+def decode_candidate_ids(raw) -> list[int]:
+    """``encode_candidate_ids`` 的逆过程；接受 bytes（真实 Redis）或 str（测试假 client）。"""
+    if not raw:
+        return []
+    packed = array.array("q")
+    packed.frombytes(raw if isinstance(raw, bytes) else str(raw).encode())
+    if sys.byteorder != "little":
+        packed.byteswap()
+    return packed.tolist()
 
 
 def new_batch_id() -> str:
@@ -372,8 +400,10 @@ def _is_stale_batch(client, device_id: int, batch_id: str) -> bool:
 def handle_message(fields: dict, client=None) -> tuple[int, int]:
     """消费一条消息：分片增量合并；单片 / 旧格式消息整机差量同步。
 
-    多片批次首片（seq=0）清设备旧状态后写入并盖「首片已入库」标记；后续片缺标记时抛
-    ``ChunkWaitingError``（consumer 不 ack，等重投）；批次版本过期直接跳过。
+    多片批次首片（seq=0）清设备旧关系/策略并写入，把旧候选流 id 存进 ``access_flow:orphans``
+    并盖「首片已入库」标记；后续片缺标记时抛 ``ChunkWaitingError``（consumer 不 ack，等重投）；
+    末片（last=1）写入后再按候选清理本轮未再命中的旧流并删 key；批次版本过期直接跳过。
+    首片重投时见到候选标记说明首次已重置，直接按增量重放，不覆盖候选。
     """
     started = time.perf_counter()
     batch = decode_batch(fields)
@@ -384,18 +414,34 @@ def handle_message(fields: dict, client=None) -> tuple[int, int]:
         logger.warning("跳过过期访问流批次: device=%s batch=%s", batch.device_id, batch.batch_id)
         return (0, 0)
 
-    from analysis.policy_expand import reset_device, sync_device, upsert_flows
+    from analysis.policy_expand import prune_empty_flows, reset_device, sync_device, upsert_flows
 
     if batch.batch_id is None or (batch.seq == 0 and batch.last):
         return sync_device(batch.device_id, batch.flows)
     if batch.seq == 0:
-        created, updated = reset_device(batch.device_id, batch.flows)
-        if client is not None:
+        key = orphans_key(batch.device_id, batch.batch_id)
+        if client is not None and client.exists(key):
             client.set(cleared_key(batch.device_id, batch.batch_id), "1", ex=_BATCH_TTL)
+            return upsert_flows(batch.flows)
+        created, updated, candidate_ids = reset_device(batch.device_id, batch.flows)
+        if client is not None:
+            client.set(key, encode_candidate_ids(candidate_ids), ex=_BATCH_TTL)
+            client.set(cleared_key(batch.device_id, batch.batch_id), "1", ex=_BATCH_TTL)
+        else:
+            prune_empty_flows(candidate_ids)
         return (created, updated)
     if client is not None and not client.exists(cleared_key(batch.device_id, batch.batch_id)):
         raise ChunkWaitingError(f"设备 {batch.device_id} 批次 {batch.batch_id} 首片尚未入库，暂不处理 seq={batch.seq}")
-    return upsert_flows(batch.flows)
+    created, updated = upsert_flows(batch.flows)
+    if batch.last and client is not None:
+        key = orphans_key(batch.device_id, batch.batch_id)
+        raw = client.get(key)
+        if raw is None:
+            logger.info("访问流末片无候选标记（可能旧版本首片已直接清理）: device=%s batch=%s", batch.device_id, batch.batch_id)
+        else:
+            prune_empty_flows(decode_candidate_ids(raw))
+            client.delete(key)
+    return (created, updated)
 
 
 @contextmanager
