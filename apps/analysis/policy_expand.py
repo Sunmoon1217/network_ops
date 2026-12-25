@@ -14,10 +14,10 @@ import ipaddress
 import time
 from itertools import product
 from logging import getLogger
-from typing import Any, Iterable
+from typing import Any, Iterable, cast
 
-from django.db import transaction
-from django.db.models import Count, Prefetch, Q
+from django.db import connection, transaction
+from django.db.models import Count, Prefetch
 from django.utils import timezone
 
 from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy
@@ -240,23 +240,28 @@ def _row_key(row: AccessFlow) -> ComboKey:
     )
 
 
-def _key_query(keys: list[ComboKey]) -> Q:
-    query = Q()
-    for key in keys:
-        query |= Q(
-            src_ip=key[0],
-            src_prefix=key[1],
-            src_range_end=key[2],
-            dst_ip=key[3],
-            dst_prefix=key[4],
-            dst_range_end=key[5],
-            protocol=key[6],
-            port=key[7],
-            port2=key[8],
-            service_name=key[9],
-            action=key[10],
-        )
-    return query
+def _fetch_flow_ids(keys: list[ComboKey]) -> dict[ComboKey, int]:
+    """按流键分块查主键映射（只取 id + 键字段，不物化 ORM 实例）。
+
+    用行值 IN（``(11 列) IN ((...),...)``）而不是逐键 11 列 OR：两者都走
+    ``uni_accessflow_action_key``，但 OR 版单条 SQL 约 229KB 且带 filesort，行值 IN
+    约 17KB、走 covering index；10 万键回查约 30s → 2.5s（MySQL 8.0 实测，
+    ``scripts/bench_accessflow_io.py`` 可复跑）。
+    """
+    mapping: dict[ComboKey, int] = {}
+    columns = [cast(Any, AccessFlow._meta.get_field(name)).column for name in _KEY_FIELDS]
+    column_sql = ",".join(columns)
+    tuple_sql = "(" + ",".join(["%s"] * len(columns)) + ")"
+    with connection.cursor() as cursor:
+        for start in range(0, len(keys), _CHUNK):
+            chunk = keys[start : start + _CHUNK]
+            placeholders = ",".join([tuple_sql] * len(chunk))
+            sql = f"SELECT id,{column_sql} FROM {AccessFlow._meta.db_table} WHERE ({column_sql}) IN ({placeholders})"
+            params = [value for key in chunk for value in key]
+            cursor.execute(sql, params)
+            for row in cursor.fetchall():
+                mapping[tuple(row[1:])] = int(row[0])  # type: ignore[assignment]
+    return mapping
 
 
 def _flow_from_key(key: ComboKey) -> AccessFlow:
@@ -273,18 +278,6 @@ def _flow_from_key(key: ComboKey) -> AccessFlow:
         service_name=key[9],
         action=key[10],
     )
-
-
-def _fetch_flow_ids(keys: list[ComboKey]) -> dict[ComboKey, int]:
-    """按流键分块查主键映射（只取 id + 键字段，不物化 ORM 实例）。"""
-    mapping: dict[ComboKey, int] = {}
-    for start in range(0, len(keys), _CHUNK):
-        chunk = keys[start : start + _CHUNK]
-        for row in AccessFlow.objects.filter(_key_query(chunk)).values_list("id", *_KEY_FIELDS):
-            flow_id = int(row[0])
-            key: ComboKey = tuple(row[1:])  # type: ignore[assignment]
-            mapping[key] = flow_id
-    return mapping
 
 
 def _ensure_flows(merged: dict[ComboKey, dict]) -> tuple[dict[ComboKey, int], set[ComboKey]]:
@@ -336,11 +329,16 @@ def _desired_policy_contexts(merged: dict[ComboKey, dict]) -> dict[tuple[int, in
     return desired
 
 
-def _fetch_policy_map(device_ids: list[int]) -> dict[tuple[int, int], tuple[int, dict]]:
+def _fetch_policy_map(pairs: Iterable[tuple[int, int]]) -> dict[tuple[int, int], tuple[int, dict]]:
+    """按 ``(device_id, policy_pk)`` 查策略快照映射；只查给定的身份，不整设备全量。"""
+    grouped: dict[int, list[int]] = {}
+    for device_id, policy_pk in pairs:
+        grouped.setdefault(device_id, []).append(policy_pk)
     mapping: dict[tuple[int, int], tuple[int, dict]] = {}
-    rows = AccessFlowPolicy.objects.filter(device_id__in=device_ids).values_list("id", "device_id", "policy_pk", "context")
-    for row in rows:
-        mapping[(int(row[1]), int(row[2]))] = (int(row[0]), row[3])
+    for device_id, policy_pks in grouped.items():
+        rows = AccessFlowPolicy.objects.filter(device_id=device_id, policy_pk__in=policy_pks).values_list("id", "device_id", "policy_pk", "context")
+        for row in rows:
+            mapping[(int(row[1]), int(row[2]))] = (int(row[0]), row[3])
     return mapping
 
 
@@ -349,8 +347,7 @@ def _ensure_policies(merged: dict[ComboKey, dict]) -> tuple[dict[tuple[int, int]
     desired = _desired_policy_contexts(merged)
     if not desired:
         return {}, set()
-    device_ids = sorted({device_id for device_id, _policy_pk in desired})
-    existing = _fetch_policy_map(device_ids)
+    existing = _fetch_policy_map(desired)
     to_create: list[AccessFlowPolicy] = []
     to_update: list[AccessFlowPolicy] = []
     changed_ids: set[int] = set()
@@ -365,7 +362,8 @@ def _ensure_policies(merged: dict[ComboKey, dict]) -> tuple[dict[tuple[int, int]
             changed_ids.add(policy_row_id)
     if to_create:
         AccessFlowPolicy.objects.bulk_create(to_create, batch_size=_HIT_BATCH)
-        existing = _fetch_policy_map(device_ids)
+        # 只回查新建的身份（MySQL 的 bulk_create 不回填主键）
+        existing.update(_fetch_policy_map((row.device_id, row.policy_pk) for row in to_create))
     if to_update:
         AccessFlowPolicy.objects.bulk_update(to_update, ["context"], batch_size=_HIT_BATCH)
     policy_map = {pair: value[0] for pair, value in existing.items() if pair in desired}
