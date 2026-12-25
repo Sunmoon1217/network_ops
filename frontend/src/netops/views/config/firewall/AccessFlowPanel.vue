@@ -80,8 +80,9 @@ const addrLabel = (ip: string, prefix: number, rangeEnd: string) => {
   return `${ip}/${prefix}`
 }
 
-/** 服务三段 → 展示串：`tcp/80`、`udp/8000-8080`、无端口时只给协议（icmp / tcp / any） */
-const serviceLabel = (protocol: string, port: string, port2: string) => {
+/** 服务展示串：占位服务（配置里只有服务名）优先显示服务名；其余 `tcp/80` / 无端口只给协议 */
+const serviceLabel = (protocol: string, port: string, port2: string, serviceName: string) => {
+  if (serviceName) return serviceName
   if (!port) return protocol
   return port2 ? `${protocol}/${port}-${port2}` : `${protocol}/${port}`
 }
@@ -145,7 +146,7 @@ const auditFlags = (contexts: Record<string, FlowContext> | undefined): FlowAudi
           <template #default="{ row }">{{ addrLabel(row.dst_ip, row.dst_prefix, row.dst_range_end) }}</template>
         </DataColumn>
         <DataColumn label="服务" min-width="120" show-overflow-tooltip>
-          <template #default="{ row }">{{ serviceLabel(row.protocol, row.port, row.port2) }}</template>
+          <template #default="{ row }">{{ serviceLabel(row.protocol, row.port, row.port2, row.service_name) }}</template>
         </DataColumn>
         <DataColumn label="动作" width="80" align="center">
           <template #default="{ row }">

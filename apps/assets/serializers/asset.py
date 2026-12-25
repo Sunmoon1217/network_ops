@@ -332,11 +332,13 @@ def _format_address_entry(entry) -> str:
 def _format_service_entry(entry) -> str:
     """服务条目的展示串：``协议/端口``（带结束端口时是 ``协议/起-止``）。
 
-    协议/端口归一委托 ``netops.utils.ports.service_label``；额外保留
-    ``entry.name`` 兜底（展示侧比存储侧多一条：端口和协议都空时回退名字）。
+    占位服务（配置里只有服务名、没有定义段）直接显示服务名，不显示占位的 ``any``；
+    协议/端口归一委托 ``netops.utils.ports.service_label``，空时回退名字。
     """
     from netops.utils.ports import service_label
 
+    if getattr(entry, "placeholder", False) and entry.name:
+        return entry.name
     label = service_label(entry.protocol, entry.port, entry.port2)
     return label or entry.name
 

@@ -38,6 +38,8 @@ def test_format_helpers_survive_merge():
     service = _format_service_entry(SimpleNamespace(protocol="tcp", port="443", port2="", name="https"))
     assert address == "办公网段(10.0.0.0/24)"
     assert service == "tcp/443"
+    placeholder = _format_service_entry(SimpleNamespace(protocol="any", port="", port2="", name="HTTP", placeholder=True))
+    assert placeholder == "HTTP"
 
 
 def test_decorator_completes_model_fields():

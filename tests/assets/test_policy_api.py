@@ -50,6 +50,19 @@ def test_list_returns_display_strings_for_cross_table_fields(api_client):
 
 
 @pytest.mark.django_db
+def test_placeholder_service_displays_name(api_client):
+    """占位服务（服务表没有定义段的内置服务）展示服务名，不展示占位的 any。"""
+    device = _device("api-pol-placeholder")
+    service = Service.objects.create(device=device, name="HTTP", protocol="any", port="", port2="", placeholder=True)
+    policy = Policy.objects.create(device=device, policy_id="3", order=1, name="builtin", action="allow")
+    policy.services.set([service])
+
+    row = api_client.get(URL).json()["results"][0]
+
+    assert row["services_display"] == ["HTTP"]
+
+
+@pytest.mark.django_db
 def test_empty_match_conditions_display_as_any(api_client):
     """没有关联地址/服务时 display 为空数组（前端约定显示 any）"""
     device = _device("api-pol-empty")

@@ -103,6 +103,8 @@ export interface AccessFlowItem {
   protocol: string
   port: string
   port2: string
+  /** 占位服务名（配置里引用了内置服务/服务组但无定义段时，以服务名为解析依据；空串=非占位） */
+  service_name: string
   /** 行级动作（进唯一键）：allow / deny——与 contexts 内各 context 的 action 一致 */
   action: 'allow' | 'deny'
   /** 命中上下文，键形如 `"3:17"`（device_pk:policy_pk） */
