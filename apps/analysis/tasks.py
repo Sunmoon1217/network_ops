@@ -219,7 +219,13 @@ def rebuild_access_flows(self, stage_id):
             }
             update_stage_status(stage_id, "success", output_data=output)
             return flows
-    except (Retry, DeviceBusyWaitError):
+    except Retry:
+        raise
+    except DeviceBusyWaitError as exc:
+        # 重试次数耗尽时 Celery 会把原异常抛出：把阶段明确收尾为 failed，别永久留在 running
+        if self.request.retries >= self.max_retries:
+            logger.error("访问流重建等待设备锁超时: stage=%s device=%s", stage_id, device_id)
+            update_stage_status(stage_id, "failed", error_message=f"等待设备锁超时: {exc}")
         raise
     except Exception as exc:
         logger.exception("访问流重建失败: stage=%s device=%s", stage_id, device_id)

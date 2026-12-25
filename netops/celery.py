@@ -5,7 +5,7 @@ import logging
 import os
 
 from celery import Celery
-from celery.signals import setup_logging, worker_process_shutdown
+from celery.signals import after_setup_logger, after_setup_task_logger, setup_logging, worker_process_init, worker_process_shutdown
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "netops.settings")
 
@@ -56,6 +56,14 @@ def _configure_logging(**_: object) -> None:
     config = dict(settings.LOGGING)
     config["disable_existing_loggers"] = False
     logging.config.dictConfig(config)
+
+
+@after_setup_logger.connect
+@after_setup_task_logger.connect
+@worker_process_init.connect
+def _reinstall_expected_retry_filter(**_: object) -> None:
+    """Celery 自己的日志配置/prefork 子进程初始化后重挂过滤器（应用启动时装的那份可能被替换）。"""
+    _install_expected_retry_filter()
 
 
 @worker_process_shutdown.connect
