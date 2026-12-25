@@ -277,13 +277,15 @@ def test_removed_policy_cleans_hits_and_snapshot(stage_factory):
 
 @pytest.mark.django_db(transaction=True)
 def test_thread_pool_applies_multiple_policies(stage_factory, monkeypatch):
-    """线程池并发：多条变化策略都由 worker 内线程池写入并各自切换签名。"""
+    """分片 + 线程池：多条变化策略跨策略分片写入并各自切换签名。"""
     from core import config
 
     real_get_int = config.get_int
 
     def _get_int(key: str) -> int:
-        return 2 if key == "ACCESS_FLOW_WRITE_THREADS" else real_get_int(key)
+        if key in ("ACCESS_FLOW_WRITE_THREADS", "ACCESS_FLOW_WRITE_BATCH"):
+            return 2
+        return real_get_int(key)
 
     monkeypatch.setattr(config, "get_int", _get_int)
     device = _device("_t_af_threads")

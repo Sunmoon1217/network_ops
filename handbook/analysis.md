@@ -86,31 +86,38 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
   不再对百万流逐行相关子查询；序列化时按 `hit.policy_hash == policy.signature` 过滤当前
   版本；`?device=` / `?policy=` 过滤改由命中侧子查询驱动。
 
-### 策略级写库（`apply_policy`）
+### 跨策略分片写库（`apply_policies`）
 
-一条策略的处理是独立的工作单元（策略内串行、策略间可并发）：
+变化策略的展开结果合并成固定大小分片（`ACCESS_FLOW_WRITE_BATCH` 个流键/片，片内可含
+多条策略），减少逐策略小批量写造成的 IO 往返：
 
-1. 取/建 `AccessFlowPolicy` 行（新建时以 `signature=""` 占位，未切换前查询看不到新命中）；
-2. 用 `iter_policy_flows` 流式展开，按 `ACCESS_FLOW_WRITE_BATCH`（默认 1000 条流，
-   运行级配置）分批事务：`AccessFlow` 按 `key_hash` `INSERT IGNORE`，`AccessFlowHit` 以
-   `(flow_key, policy_id, policy_hash=target)` `INSERT IGNORE` 写入；旧版本命中保持可见；
-3. 所有流写完后校验 `target` 仍等于 configs 域当前策略签名（`ConfigSignature`）：
-   不等说明执行期间配置又变了 → 放弃切换并删掉本次新 hash 命中，留给后续任务；
-4. 一次事务更新 `AccessFlowPolicy.signature = target, context = 当前上下文`（**这一拍切
-   换**，查询才看到新版本）；
-5. 分批清理同策略 `policy_hash != target` 的旧命中（只删命中，不删流）。
+1. 批量取/建这批策略的 `AccessFlowPolicy` 行（新建时以 `signature=""` 占位，未切换前
+   查询看不到新命中）；
+2. 逐策略 `iter_policy_flows` 流式展开，按流键累加到当前分片；分片满（流键数或
+   命中对数达到阈值）就一个事务写入：`AccessFlow` 按 `key_hash` `INSERT IGNORE`，
+   `AccessFlowHit` 以 `(flow_key, policy_id, policy_hash=target)` `INSERT IGNORE`。
+   首片同步写（小任务/单事务测试不启线程池），后续分片按 `ACCESS_FLOW_WRITE_THREADS`
+   并发写；旧版本命中始终可见；
+3. 全部分片写完后批量校验各策略 `target` 仍等于 configs 域当前签名（`ConfigSignature`）：
+   不等说明执行期间配置又变了 → 该策略不切换并清掉本次新 hash 命中，留给后续任务；
+4. 有效策略一次事务 `bulk_update` 更新 `signature = target, context = 当前上下文`
+   （**这一拍切换**），并在同一事务用命中子查询把相关流 `has_hit` 置 True；
+5. 分批清理有效策略 `policy_hash != target` 的旧命中（只删命中，不删流），刷新空流
+   `has_hit` 回落。
 
 失败/重试幂等：`signature` 没切换前查询仍是完整旧版本；新 hash 的残留命中是不可见孤儿，
-重放 `INSERT IGNORE` 即可。`rebuild_device`（`--sync`）按当前内容 `policy_hash` 逐策略
-调用 `apply_policy(check_current=False)`，并删除已不存在的策略快照，返回 `(新建流数, 0)`。
+重放 `INSERT IGNORE` 即可。`apply_policy` 是单策略兼容入口（内部走分片、线程数 1）；
+`rebuild_device`（`--sync`）按当前内容 `policy_hash` 一次 `apply_policies`（`threads=1`），
+并删除已不存在的策略快照，返回 `(新建流数, 0)`。
 
 `delete_policy_state(device_id, pks)` 删除一组策略的命中与 `AccessFlowPolicy` 快照
 （流不删）；`prune_empty_flows` 仅作为手工清理工具保留，重建链路不再调用。
 
 ### 性能与批量
 
-- `_existing_flow_hashes` 按 2000/批单列 `key_hash IN` 查已存在流；
-- 命中批量写 2000 行/批（`ignore_conflicts=True`），流按 `key_hash` 排序后批量写入；
+- `_existing_flow_hashes` 按 2000/批单列 `key_hash IN` 查已存在流，新建流按 2000 行/批
+  `INSERT IGNORE`；
+- 命中批量写 5000 行/批（`ignore_conflicts=True`）；分片流键默认 5000/片，跨策略合并；
 - 流表 `updated_at` 不随关系新增/策略变化刷新（无业务消费），模型默认排序为
   `(-created_at, -pk)`；
 - 旧 `sync_device` / `reset_device` / 首片候选流 / 末片 `prune_empty_flows` 路径已移除：
@@ -204,17 +211,17 @@ celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，�
   `DeviceBusyWaitError` + `self.retry`（间隔 `ACCESS_FLOW_RETRY_SECONDS` 默认 2s，150 次上限），
   重试耗尽时把阶段明确置 `failed`（不再留在 running）；`netops.celery` 的过滤器在 Celery
   日志配置/prefork 子进程初始化后重挂，正常等待的 retry 行不刷屏；
-- **策略级并发**：`ACCESS_FLOW_WRITE_THREADS`（默认 4）线程池按策略并行，每线程独立
-  Django DB 连接、结束 `connection.close()`；`ACCESS_FLOW_WRITE_BATCH` 默认 1000 流/批。
-  策略间共享点只有 `AccessFlow` 的唯一 `key_hash`（`INSERT IGNORE` 安全）与 InnoDB 唯一索引
-  锁等待/死锁（需事务重试）；
-- **执行期间配置又变**：`apply_policy` 切换前校验 `target == ConfigSignature` 当前值，
-  不等则放弃切换并清理本次新 hash 命中；新任务按最新签名重建；
+- **分片并发**：`ACCESS_FLOW_WRITE_BATCH`（默认 5000 流键/片）把变化策略的展开结果跨策略
+  合并；首片同步写，后续片由 `ACCESS_FLOW_WRITE_THREADS`（默认 4）线程池并发写，每线程
+  独立 Django DB 连接、结束 `connection.close()`。片间共享点只有 `AccessFlow` 的唯一
+  `key_hash`（`INSERT IGNORE` 安全）与 InnoDB 唯一索引锁等待/死锁（需事务重试）；
+- **执行期间配置又变**：切换前批量校验 `target == ConfigSignature` 当前值，
+  不等则该策略不切换并清理本次新 hash 命中；新任务按最新签名重建；
 - **投递总开关**：`ACCESS_FLOW_DISPATCH=false` 时配置保存不建任务、已排队任务执行也直接
   success + skipped（`--sync` 仍绕过）；
 - **预期等待不刷屏**：`DeviceBusyWaitError` / `BackpressureWaitError` 由 `netops/celery.py`
   的 `ExpectedRetryLogFilter` 压掉 retry 日志；真实异常照常打印；
-- 流式展开 + 按策略批量：单策略流不整机物化，按批事务写入，内存上界可控。
+- 流式展开 + 跨策略分片：单策略流不整机物化，分片事务写入，内存上界可控。
 
 ### 任务名、任务类型与依赖方向
 
