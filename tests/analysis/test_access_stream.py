@@ -175,11 +175,14 @@ class _FakeClient:
         self.deleted.extend(message_ids)
 
     def get(self, key):
-        value = self.kv.get(str(key))
-        return None if value is None else value.encode()
+        return self.kv.get(str(key))
 
     def set(self, key, value, ex=None):
-        self.kv[str(key)] = str(value)
+        self.kv[str(key)] = value
+
+    def delete(self, *keys):
+        for key in keys:
+            self.kv.pop(str(key), None)
 
     def exists(self, key):
         return 1 if str(key) in self.kv else 0
@@ -403,6 +406,76 @@ def test_multi_chunk_reset_waits_for_first_chunk_and_skips_stale_batch(monkeypat
     before = set(AccessFlow.objects.values_list("pk", flat=True))
     assert handle_message(chunks[0], client=client) == (0, 0)
     assert set(AccessFlow.objects.values_list("pk", flat=True)) == before
+
+
+@pytest.mark.django_db
+def test_multi_chunk_keeps_old_flows_until_last_chunk_and_prunes_then(monkeypatch):
+    """方案 1：首片保留旧流（不立即清理），末片写入后再删本轮未再命中的旧流。"""
+    from analysis.access_stream import orphans_key
+    from analysis.models import AccessFlow, AccessFlowHit
+
+    monkeypatch.setattr("analysis.access_stream._chunk_rows", lambda: 1)
+    monkeypatch.setattr("analysis.access_stream._chunk_bytes", lambda: 1024 * 1024)
+    device = _device("_t_as_keep_old")
+    _seed_policy(device, "1")
+    handle_message(_message(device))
+    old_flow_id = AccessFlow.objects.get(src_ip="10.0.0.1").pk
+
+    policy = Policy.objects.get(device=device, policy_id="1")
+    policy.source_addresses.set(
+        [
+            AddressBook.objects.create(device=device, name="s2", address_type="host", ip_address="10.0.0.8"),
+            AddressBook.objects.create(device=device, name="s3", address_type="host", ip_address="10.0.0.9"),
+        ]
+    )
+    flows = collect_device_flows(device)
+    assert len(flows) == 2
+    chunks = [fields for fields, _count in encode_chunks(device, flows, batch_id="300")]
+    client = _FakeClient()
+
+    handle_message(chunks[0], client=client)
+    assert AccessFlow.objects.filter(pk=old_flow_id).exists(), "首片后旧流保留（候选还没清理）"
+    assert orphans_key(device.pk, "300") in client.kv
+
+    handle_message(chunks[1], client=client)
+    assert not AccessFlow.objects.filter(pk=old_flow_id).exists(), "末片后本轮未再命中的旧流应被清理"
+    assert set(AccessFlow.objects.filter(hits__policy__device_id=device.pk).values_list("src_ip", flat=True)) == {"10.0.0.8", "10.0.0.9"}
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 2
+    assert orphans_key(device.pk, "300") not in client.kv
+
+
+@pytest.mark.django_db
+def test_reset_retry_keeps_candidates_and_does_not_reset_again(monkeypatch):
+    """首片重投（acks_late 重投/ACK 丢失）：见到候选标记说明首次已重置，直接增量重放。"""
+    from analysis.access_stream import orphans_key
+    from analysis.models import AccessFlow
+
+    monkeypatch.setattr("analysis.access_stream._chunk_rows", lambda: 1)
+    monkeypatch.setattr("analysis.access_stream._chunk_bytes", lambda: 1024 * 1024)
+    device = _device("_t_as_retry_first")
+    _seed_policy(device, "1")
+    handle_message(_message(device))
+    old_flow_id = AccessFlow.objects.get(src_ip="10.0.0.1").pk
+
+    policy = Policy.objects.get(device=device, policy_id="1")
+    policy.source_addresses.set(
+        [
+            AddressBook.objects.create(device=device, name="s2", address_type="host", ip_address="10.0.0.8"),
+            AddressBook.objects.create(device=device, name="s3", address_type="host", ip_address="10.0.0.9"),
+        ]
+    )
+    flows = collect_device_flows(device)
+    chunks = [fields for fields, _count in encode_chunks(device, flows, batch_id="400")]
+    client = _FakeClient()
+
+    handle_message(chunks[0], client=client)
+    raw_before = client.kv[orphans_key(device.pk, "400")]
+    handle_message(chunks[0], client=client)
+    assert client.kv[orphans_key(device.pk, "400")] == raw_before, "重投首片不能覆盖旧候选"
+    assert AccessFlow.objects.filter(pk=old_flow_id).exists()
+
+    handle_message(chunks[1], client=client)
+    assert not AccessFlow.objects.filter(pk=old_flow_id).exists()
 
 
 @pytest.mark.django_db
