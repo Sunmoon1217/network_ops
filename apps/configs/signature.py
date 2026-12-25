@@ -180,3 +180,57 @@ def policy_hash(policy) -> str:
 def device_policy_hashes(device) -> dict[int, str]:
     """设备每条策略的展开输入签名 ``{policy.pk: sig}``（策略增量的对比基线）。"""
     return {policy.pk: policy_hash(policy) for policy in device_policies(device)}
+
+
+def _replace_signatures(device_id: int, kind: str, hashes: dict[int, str]) -> None:
+    """用 ``hashes`` 整体替换某设备某类对象的当前签名行（删旧、增新、改变化）。"""
+    from django.db import transaction
+    from django.utils import timezone
+
+    from configs.models import ConfigSignature
+
+    now = timezone.now()
+    with transaction.atomic():
+        existing = {row.object_pk: row for row in ConfigSignature.objects.filter(device_id=device_id, kind=kind)}
+        stale_ids = [row.pk for pk, row in existing.items() if pk not in hashes]
+        if stale_ids:
+            ConfigSignature.objects.filter(pk__in=stale_ids).delete()
+        to_create: list[ConfigSignature] = []
+        to_update: list[ConfigSignature] = []
+        for object_pk, digest in hashes.items():
+            row = existing.get(object_pk)
+            if row is None:
+                to_create.append(ConfigSignature(device_id=device_id, kind=kind, object_pk=object_pk, hash=digest, updated_at=now))
+            elif row.hash != digest:
+                row.hash = digest
+                row.updated_at = now
+                to_update.append(row)
+        if to_create:
+            ConfigSignature.objects.bulk_create(to_create, batch_size=500, ignore_conflicts=True)
+        if to_update:
+            ConfigSignature.objects.bulk_update(to_update, ["hash", "updated_at"], batch_size=500)
+
+
+def sync_policy_signatures(device) -> dict[int, str]:
+    """按当前模型重算设备每条策略签名并落 ``ConfigSignature``，返回 ``{policy_pk: hash}``。
+
+    配置保存收尾调用（所有 Saver 跑完后），保证地址簿/服务变化也能传导到引用策略；
+    删除的策略签名行同步清掉。
+    """
+    hashes = device_policy_hashes(device)
+    _replace_signatures(device.pk, "policy", hashes)
+    return hashes
+
+
+def current_policy_signatures(device_id: int) -> dict[int, str]:
+    """读设备当前策略签名快照 ``{policy_pk: hash}``（访问流 worker 的 current）。"""
+    from configs.models import ConfigSignature
+
+    return {int(pk): str(digest) for pk, digest in ConfigSignature.objects.filter(device_id=device_id, kind="policy").values_list("object_pk", "hash")}
+
+
+def current_policy_signature(device_id: int, policy_pk: int) -> str | None:
+    """读单条策略当前签名；不存在返回 None（用于切换前校验消息是否过期）。"""
+    from configs.models import ConfigSignature
+
+    return ConfigSignature.objects.filter(device_id=device_id, kind="policy", object_pk=policy_pk).values_list("hash", flat=True).first()

@@ -1,12 +1,11 @@
-"""访问流重建的投递触点（configs.trigger）：建 core.Task、开关语义、PolicySaver 触发。
+"""访问流重建的投递触点（configs.trigger）与配置保存收尾：建 core.Task、开关语义、签名快照。
 
 守护三点：
 
 - **投递的是 core.Task**：按 ``settings.ACCESS_FLOW_TASK_TYPE`` 建任务、目标是设备，
   任务页因此能看到每次重建；configs 仍不 import analysis（类型由 analysis 注册）；
-- **开关语义**：``ACCESS_FLOW_DISPATCH`` 关掉时是静默空操作（conftest 统一置 False，
-  否则 PolicySaver 每保存一次就建一条任务）；
-- **PolicySaver 触发**：策略落库后、事务提交时必须走到投递（开关开时）。
+- **开关语义**：``ACCESS_FLOW_DISPATCH`` 关掉时是静默空操作（conftest 统一置 False）；
+- **配置保存收尾**：Saver 跑完后写 ``ConfigSignature`` 当前签名并请求重建。
 """
 
 from types import SimpleNamespace
@@ -112,15 +111,24 @@ def test_policy_saver_triggers_rebuild(settings, monkeypatch, django_capture_on_
             {"rules": [{"rule_id": "1", "action": "permit", "src-ip": ["192.168.1.1"], "dst-host": ["10.0.0.1"]}]},
         )
 
+    assert calls == [], "PolicySaver 自身不再触发重建（收尾统一触发，避免多次/漏触发）"
+
+    from configs.models import ConfigSignature
+    from ingest.pipeline import finalize_config_save
+
+    with django_capture_on_commit_callbacks(execute=True):
+        finalize_config_save(device)
+
     assert len(calls) == 1
     task_type, kwargs = calls[0]
     assert task_type == settings.ACCESS_FLOW_TASK_TYPE
     assert kwargs["target_type"] == "device"
     assert kwargs["target_id"] == device.pk
     assert kwargs["target_label"] == device.hostname
-    policy_hashes = kwargs["params"]["policy_hashes"]
-    assert len(policy_hashes) == 1, "每策略签名随任务参数下发，worker 据此做增量 diff"
-    assert all(len(sig) == 32 for sig in policy_hashes.values())
+    assert "params" not in kwargs, "签名已落 ConfigSignature，不再随任务参数传递"
+    signatures = list(ConfigSignature.objects.filter(device=device, kind="policy").values_list("hash", flat=True))
+    assert len(signatures) == 1, "每策略当前签名落 ConfigSignature"
+    assert len(signatures[0]) == 32
 
 
 @pytest.mark.django_db

@@ -9,7 +9,7 @@ x-secrets: &db-secrets
   - db_password
   - django_secret_key
 
-# 五个应用进程共用 venv 镜像，代码与静态成品由 code-init 铺进 code 卷（跨沙箱只传镜像）。
+# 四个应用进程共用 venv 镜像，代码与静态成品由 code-init 铺进 code 卷（跨沙箱只传镜像）。
 x-app-base: &app-base
   image: ${VENV_IMAGE:-network-ops-venv:latest}
   init: true
@@ -162,24 +162,6 @@ services:
     networks:
       - internal
 
-  # 访问流单写者消费者：只能跑一个实例（消费者组会摊消息，多实例即多写者）。
-  # 判活看 Redis 的 access_flow:heartbeat（TTL 300s）。
-  consumer:
-    <<: *app-base
-    container_name: netops-consumer
-    restart: unless-stopped
-    entrypoint: ["/app/entrypoint/consumer.sh"]
-    env_file:
-      - ../envs/common.env
-      - ../envs/db.env
-    secrets: *db-secrets
-    volumes_from:
-      - app:ro
-    depends_on:
-      app:
-        condition: service_started
-    networks:
-      - internal
 
   # beat：单实例，周期投递大屏三条链；启动钩子见 docker/entrypoint/beat.sh。
   beat:

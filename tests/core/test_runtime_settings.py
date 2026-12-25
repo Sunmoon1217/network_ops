@@ -33,14 +33,14 @@ def test_default_fallback_without_row():
 @pytest.mark.django_db
 def test_db_row_overrides_default_cached_with_clear():
     """DB 行优先生效；queryset 直改不触发缓存失效时短 TTL 内仍读旧值，手动清缓存后立刻生效。"""
-    ConfigSetting.objects.create(key="ACCESS_FLOW_MAX_QUEUE", scope="runtime", value=800, source="admin")
-    assert config.get_int("ACCESS_FLOW_MAX_QUEUE") == 800
+    ConfigSetting.objects.create(key="ACCESS_FLOW_WRITE_THREADS", scope="runtime", value=800, source="admin")
+    assert config.get_int("ACCESS_FLOW_WRITE_THREADS") == 800
 
-    ConfigSetting.objects.filter(key="ACCESS_FLOW_MAX_QUEUE").update(value=300)
-    assert config.get_int("ACCESS_FLOW_MAX_QUEUE") == 800, "短 TTL 缓存内仍读旧值"
+    ConfigSetting.objects.filter(key="ACCESS_FLOW_WRITE_THREADS").update(value=300)
+    assert config.get_int("ACCESS_FLOW_WRITE_THREADS") == 800, "短 TTL 缓存内仍读旧值"
 
-    config.clear_cache("ACCESS_FLOW_MAX_QUEUE")
-    assert config.get_int("ACCESS_FLOW_MAX_QUEUE") == 300
+    config.clear_cache("ACCESS_FLOW_WRITE_THREADS")
+    assert config.get_int("ACCESS_FLOW_WRITE_THREADS") == 300
 
 
 @pytest.mark.django_db
@@ -79,11 +79,11 @@ def test_runtime_value_types_match_schema():
 @pytest.mark.django_db
 def test_admin_pages_runtime_editable_and_startup_readonly(admin_client):
     """runtime 可编辑且带运维口径说明；startup 只读（DB 行只是启动快照）。"""
-    runtime_row = ConfigSetting.objects.create(key="ACCESS_FLOW_MAX_QUEUE", scope="runtime", value=500, source="default")
+    runtime_row = ConfigSetting.objects.create(key="ACCESS_FLOW_WRITE_THREADS", scope="runtime", value=4, source="default")
     resp = admin_client.get(CHANGE_URL.format(pk=runtime_row.pk))
     assert resp.status_code == 200
     html = resp.content.decode("utf-8")
-    assert "背压阈值" in html
+    assert "并发写库" in html
     assert 'name="value"' in html
 
     startup_row = ConfigSetting.objects.create(key="DB_HOST", scope="startup", value="127.0.0.1", source="default")
@@ -99,7 +99,7 @@ def test_seed_config_seeds_defaults_and_mirrors_startup(monkeypatch):
 
     call_command("seed", "config")
     assert set(ConfigSetting.objects.values_list("key", flat=True)) == set(SETTINGS)
-    assert ConfigSetting.objects.get(key="ACCESS_FLOW_MAX_QUEUE").value == 500
+    assert ConfigSetting.objects.get(key="ACCESS_FLOW_WRITE_THREADS").value == 4
     assert ConfigSetting.objects.get(key="DB_HOST").scope == "startup"
 
     # startup 镜像随当前启动快照刷新（DB 只记录，不参与启动读取）
@@ -158,14 +158,14 @@ def test_seed_config_encrypts_secret_and_allows_null(monkeypatch):
 @pytest.mark.django_db
 def test_admin_save_marks_source_admin_and_invalidates_cache(admin_client):
     """admin 保存运行级配置：值落库、source=admin、当前进程缓存立即失效。"""
-    row = ConfigSetting.objects.create(key="ACCESS_FLOW_MAX_QUEUE", scope="runtime", value=500, source="default")
-    assert config.get_int("ACCESS_FLOW_MAX_QUEUE") == 500
+    row = ConfigSetting.objects.create(key="ACCESS_FLOW_WRITE_THREADS", scope="runtime", value=4, source="default")
+    assert config.get_int("ACCESS_FLOW_WRITE_THREADS") == 4
 
     resp = admin_client.post(CHANGE_URL.format(pk=row.pk), {"value": "777"})
     assert resp.status_code == 302
     row.refresh_from_db()
     assert (row.value, row.source) == (777, "admin")
-    assert config.get_int("ACCESS_FLOW_MAX_QUEUE") == 777
+    assert config.get_int("ACCESS_FLOW_WRITE_THREADS") == 777
 
 
 def test_schema_keys_cover_both_scopes():

@@ -1,7 +1,7 @@
 # 部署与容器化
 
 compose 起 **db（MySQL 内建默认；PostgreSQL/TimescaleDB 用 `-f docker/compose.db.yml` 覆盖）/ redis /
-code-init（一次性）/ app / worker / worker-fast / consumer / beat**，
+code-init（一次性）/ app / worker / worker-fast / beat**，
 app 是唯一对外入口（`WEB_PORT` 映射容器内 8000），静态托管在 Django 进程内完成。
 compose 文件在 `docker/` 子目录（连同 dockerfile 与 entrypoint 脚本、
 compose 插值用的 `docker/.env`），`docker compose` 命令一律从仓库根目录执行、
@@ -28,7 +28,7 @@ Django，静态部分也由同一个进程回答——
 宿主机（pnpm build + collectstatic）
   → docker/dockerfile.code COPY 源码与静态成品到 /opt/netops/code（frontend/dist、www 就在 code/ 里）
   → code-init（docker/entrypoint/code_init.sh）把整份**权威**铺进 code 命名卷
-  → app / worker / worker-fast / consumer / beat 挂 code:/app:ro 运行
+  → app / worker / worker-fast / beat 挂 code:/app:ro 运行
 ```
 
 **换代码镜像或改源码后必须重跑 `code-init` 再 `up -d`**：app 用的是卷里的代码，不是镜像里的
@@ -66,9 +66,9 @@ SPA 兜底返回 `index.html`，由 Vue Router 在前端渲染 404 页
 | `/configs`（`CONFIG_REPO_PATH`） | **命名卷** `repo`（读写） | 解析流水线的内部工作目录，**不需要宿主可见**；属主继承自镜像、容器 root 写自己的卷，无需 uid 对齐（技能 `docker-mounts-and-ownership`） |
 | `/data` | **bind** `${PWD}/data`（`driver_opts: type none, o bind`） | 运维放文件的地方（Excel「配置文件」sheet 的 `config_dir` 默认 `/data/configs`）；宿主目录不存在时 `up` 直接失败，**首次部署要先 `mkdir -p data`**；同名卷已存在时 `driver_opts` 被静默忽略，换绑定点要先 `docker volume rm network-ops-extradata` |
 | `/etc/netops/conf` | **bind** `./conf`（`ro`） | 平台自身的结构化配置（`conf/links.json`）：入库、随版本走；不在 code/static 卷里，**重跑 `code-init` / recreate 都不会覆盖现场内容**；挂载点刻意避开容器内已有的 `/configs`（repo 卷）与 `/data/configs` |
-| `/app`（代码 + 静态成品） | **命名卷** `code`（`ro` 挂进 app / worker / worker-fast / consumer / beat） | 由 `code-init` 铺入（`frontend/dist`、`www` 一并在卷里），跨沙箱只传镜像不复制源码 |
+| `/app`（代码 + 静态成品） | **命名卷** `code`（`ro` 挂进 app / worker / worker-fast / beat） | 由 `code-init` 铺入（`frontend/dist`、`www` 一并在卷里），跨沙箱只传镜像不复制源码 |
 
-worker / worker-fast / consumer / beat 用 `volumes_from: [app:ro]` 继承同一组卷（导入配置是 app 的接口）。
+worker / worker-fast / beat 用 `volumes_from: [app:ro]` 继承同一组卷（导入配置是 app 的接口）。
 
 `config_repo` 是**每台设备一个独立仓库**（`init_repo(hostname)` 在
 `<CONFIG_REPO_PATH>/<hostname>/` 下 git init + 初始 commit），`save_config` / `get_config` /
@@ -213,10 +213,10 @@ worker 报 `KeyError: '<old task name>'`）。admin 的
 
 ## 健康检查
 
-compose 给 **db / redis / app** 配了 healthcheck，worker / worker-fast / consumer / beat 没有
-（`depends_on` 用 `service_started`，由 `restart: unless-stopped` 兜底；consumer 的判活依据是
-Redis 里的 `access_flow:heartbeat` 键，TTL 300s；beat 额外等 `redis: service_healthy`，
-因为启动即刷缓存需要 Redis 就绪）。细节与实测：技能 `container-healthchecks`。
+compose 给 **db / redis / app** 配了 healthcheck，worker / worker-fast / beat 没有
+（`depends_on` 用 `service_started`，由 `restart: unless-stopped` 兜底；beat 额外等
+`redis: service_healthy`，因为启动即刷缓存需要 Redis 就绪）。细节与实测：技能
+`container-healthchecks`。
 
 | 服务 | 探针 | 不能省的参数 |
 |------|------|--------------|
@@ -225,7 +225,7 @@ Redis 里的 `access_flow:heartbeat` 键，TTL 300s；beat 额外等 `redis: ser
 | app | `python -c "…u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:8000/static/drf_spectacular_sidecar/swagger-ui-dist/swagger-ui.css', timeout=3)"` | **`ProxyHandler({})` 等价 curl 的 `--noproxy '*'`**（urllib 认环境代理变量）；探 `/static/` 而不是 `/`——whitenoise 在 CommonMiddleware 之前应答、不吃 `ALLOWED_HOSTS` 校验（现场收紧 hosts 后探 `/` 会误报），探 sidecar css 同时验证「gunicorn 已起 + 静态成品已铺进 code 卷」；venv 镜像没有 curl，用标准库 |
 
 app 的 `depends_on: code-init: service_completed_successfully` 是为了**等代码卷铺完**；
-worker / worker-fast / consumer 只是 `app: service_started`；beat 等 `code-init` 完成 + `redis: service_healthy`。
+worker / worker-fast 只是 `app: service_started`；beat 等 `code-init` 完成 + `redis: service_healthy`。
 
 ## 部署形态：全容器 / 宿主 app / 混合
 
@@ -386,7 +386,7 @@ MySQL 侧要求 **8.0.17+**（多值索引；函数索引只要 8.0.13，Django 
 `docker/dockerfile.venv`（`uv sync --frozen --no-dev --no-install-project`）→ `docker/dockerfile.code`
 （busybox + 源码 + 静态成品，跨沙箱传输用）/ `docker/dockerfile`（传统项目镜像，备选）。换 Python 版本
 或系统包才重建 base；只改依赖就只重建 venv；改源码 / 入口脚本要重建 code 镜像并重跑
-`code-init`。compose 的 app / worker / worker-fast / consumer 共用 `VENV_IMAGE`（`docker/.env`，`x-app-base` 锚点
+`code-init`。compose 的 app / worker / worker-fast / beat 共用 `VENV_IMAGE`（`docker/.env`，`x-app-base` 锚点
 保证不漂移），`code-init` 用 `CODE_IMAGE`（git SHA 做 tag 便于回滚）；换私有 registry 只改这两个
 镜像变量，不必改 compose。
 

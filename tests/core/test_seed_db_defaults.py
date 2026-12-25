@@ -12,7 +12,7 @@ from netops.config_schema import SETTINGS
 def test_seed_creates_defaults():
     call_command("seed")
     assert set(ConfigSetting.objects.values_list("key", flat=True)) == set(SETTINGS)
-    assert ConfigSetting.objects.get(key="ACCESS_FLOW_MAX_QUEUE").value == 500
+    assert ConfigSetting.objects.get(key="ACCESS_FLOW_WRITE_THREADS").value == 4
     # 四套外部连接：zabbix / aliyun(prod+test) / autotask / dify
     assert IntegrationConfig.objects.count() == 5
     assert IntegrationConfig.objects.filter(system="aliyun").count() == 2
@@ -28,9 +28,9 @@ def test_seed_creates_defaults():
 @pytest.mark.django_db
 def test_seed_is_idempotent_and_never_overwrites():
     call_command("seed")
-    ConfigSetting.objects.filter(key="ACCESS_FLOW_MAX_QUEUE").update(value=999)
+    ConfigSetting.objects.filter(key="ACCESS_FLOW_WRITE_THREADS").update(value=999)
     call_command("seed")
-    assert ConfigSetting.objects.get(key="ACCESS_FLOW_MAX_QUEUE").value == 999
+    assert ConfigSetting.objects.get(key="ACCESS_FLOW_WRITE_THREADS").value == 999
     assert IntegrationConfig.objects.count() == 5
 
 

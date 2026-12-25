@@ -15,11 +15,8 @@ from core import config
 logger = getLogger(__name__)
 
 
-def request_rebuild(device_id: int, hostname: str = "", params: dict | None = None) -> None:
-    """事务提交后建一条「访问流重建」任务（任务页可见；开关关闭时静默跳过）。
-
-    ``params`` 原样进 ``Task.params``（PolicySaver 用来下发每策略展开签名，worker 据此做增量 diff）。
-    """
+def request_rebuild(device_id: int, hostname: str = "") -> None:
+    """事务提交后建一条「访问流重建」任务（任务页可见；开关关闭时静默跳过）。"""
     if not config.get_bool("ACCESS_FLOW_DISPATCH"):
         return
 
@@ -27,16 +24,7 @@ def request_rebuild(device_id: int, hostname: str = "", params: dict | None = No
         from core.tasks import create_task
 
         try:
-            if params:
-                create_task(
-                    settings.ACCESS_FLOW_TASK_TYPE,
-                    target_type="device",
-                    target_id=device_id,
-                    target_label=hostname,
-                    params=params,
-                )
-            else:
-                create_task(settings.ACCESS_FLOW_TASK_TYPE, target_type="device", target_id=device_id, target_label=hostname)
+            create_task(settings.ACCESS_FLOW_TASK_TYPE, target_type="device", target_id=device_id, target_label=hostname)
         except Exception:
             logger.warning("投递 AccessFlow 重建任务失败（可用 manage.py rebuild access-flows 手工补）: device=%s", device_id, exc_info=True)
 

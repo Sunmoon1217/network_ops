@@ -33,7 +33,7 @@ from django.db import connection, models
 from django.db.models import Q
 
 from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy, flow_key_hash
-from analysis.policy_expand import _KEY_FIELDS, _fetch_policy_map, _flow_from_key
+from analysis.policy_expand import _KEY_FIELDS, _flow_from_key
 
 BENCH_DB = "test_netops_bench_accessflow"
 COLS = ",".join(_KEY_FIELDS)
@@ -208,7 +208,11 @@ def main() -> None:
         AccessFlowPolicy.objects.bulk_create(policy_rows, batch_size=args.batch)
         pairs = [(1, index + 1) for index in range(args.policies)]
         timed("P1 旧：整设备全量查", lambda: list(AccessFlowPolicy.objects.filter(device_id__in=[1]).values_list("id", "device_id", "policy_pk", "context")))
-        timed("P2 新：只查本批身份", lambda: _fetch_policy_map(pairs))
+        wanted = [pk for _device_id, pk in pairs]
+        timed(
+            "P2 新：只查本批身份",
+            lambda: {row[1]: row for row in AccessFlowPolicy.objects.filter(device_id=1, policy_pk__in=wanted).values_list("id", "device_id", "policy_pk", "context")},
+        )
 
         # 命中关系写入（现状需要 flow_id，映射已由 A3 拿到）
         print("\n-- 命中关系 --")

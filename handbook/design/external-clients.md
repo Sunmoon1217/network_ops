@@ -213,7 +213,7 @@ zapi = await core.integrations.acquire("zabbix")
 |---|---|---|
 | ASGI | `netops/asgi.py` 的 `LIFESPAN_HOOKS` 组合点（`mcpserver.session_manager.run` 旁边） | `netops/lifespan.py` 已有 `AsyncExitStack` 逆序退出机制 |
 | Celery worker | `worker_process_shutdown` 信号（`netops/celery.py` 里接 `signals`） | prefork 子进程各持一份实例 |
-| beat / consumer | 同上（同一 Celery app） | beat 不建 client，无副作用 |
+| worker-fast / beat | 同上（同一 Celery app） | beat 不建 client，无副作用 |
 
 `netops/lifespan.py` 的钩子语义是「无参 → 异步上下文管理器」：
 
@@ -228,7 +228,7 @@ async def zabbix_client():
 
 ## 健康状态必须外化
 
-**实例是进程内的**：ASGI worker / Celery worker / consumer / beat 是四个独立进程，
+**实例是进程内的**：ASGI worker / Celery worker / worker-fast / beat 是四个独立进程，
 admin 与 MCP 工具所在的进程**看不到**采集进程持有的实例。
 
 所以"健康状态"要能在 admin 或 MCP 里查到，必须落到 DB 或 Redis，不能是 core 内存字段。

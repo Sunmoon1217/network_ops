@@ -127,7 +127,7 @@ uv run pytest tests/mcp/                          # 工具测试：mcp.Client �
 
 ## 部署
 
-生产/集成环境用 `docker compose -f docker/compose.yml`（db / redis / code-init / app / worker / worker-fast / consumer / beat，app 直接对外、静态由 whitenoise 直出）：
+生产/集成环境用 `docker compose -f docker/compose.yml`（db / redis / code-init / app / worker / worker-fast / beat，app 直接对外、静态由 whitenoise 直出）：
 
 ```bash
 cp docker/.example.env docker/.env  # compose 插值文件（宿主端口 / 镜像 tag），按需修改
