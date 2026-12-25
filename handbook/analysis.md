@@ -190,8 +190,11 @@ celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，�
 - **不再有 Redis Stream / 独立 consumer / 单写者**：worker 自己直接写库，任务成功即写库
   成功，失败由 Celery `acks_late` + 重试/下次配置变更收敛；
 - **同设备互斥**：`analysis.flow_runtime.device_lock`（Redis `access_flow:device:<id>`，
-  timeout 600s、`blocking=False`）保住同设备同策略串行；拿不到锁转
-  `DeviceBusyWaitError` + `self.retry`（间隔 `ACCESS_FLOW_RETRY_SECONDS` 默认 2s，150 次上限）；
+  TTL 120s、后台线程每 30s `extend` 续期、`blocking=False`）保住同设备同策略串行——长任务
+  不会被 TTL 误过期，进程被杀后残留锁最多 120s（小于 150×2s 重试预算）；拿不到锁转
+  `DeviceBusyWaitError` + `self.retry`（间隔 `ACCESS_FLOW_RETRY_SECONDS` 默认 2s，150 次上限），
+  重试耗尽时把阶段明确置 `failed`（不再留在 running）；`netops.celery` 的过滤器在 Celery
+  日志配置/prefork 子进程初始化后重挂，正常等待的 retry 行不刷屏；
 - **策略级并发**：`ACCESS_FLOW_WRITE_THREADS`（默认 4）线程池按策略并行，每线程独立
   Django DB 连接、结束 `connection.close()`；`ACCESS_FLOW_WRITE_BATCH` 默认 1000 流/批。
   策略间共享点只有 `AccessFlow` 的唯一 `key_hash`（`INSERT IGNORE` 安全）与 InnoDB 唯一索引
