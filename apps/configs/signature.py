@@ -165,14 +165,17 @@ def policy_hash(policy) -> str:
 
     policy 不直接对原始地址/端口算 hash，而是引用 ``address_book_hash`` / ``service_hash``：
     被引用的地址簿组或服务定义变了，引用它的策略 hash 自动跟着变（共享依赖自动传播）。
+    **不包含 policy_pk**：策略身份由外层的 ``(device, policy_pk)`` / ``policy_id`` 表达，
+    hash 只表示内容版本（这样新策略写库前也能算候选签名）。
     """
+    context = context_of(policy)
+    context.pop("policy_pk", None)
     payload = {
-        "policy_pk": policy.pk,
         "action": policy_action(policy),
         "sources": sorted({address_book_hash(book) for book in policy.source_addresses.all()}),
         "destinations": sorted({address_book_hash(book) for book in policy.destination_addresses.all()}),
         "services": sorted({service_hash(service) for service in policy.services.all()}),
-        "context": context_of(policy),
+        "context": context,
     }
     return object_hash("policy", payload)
 

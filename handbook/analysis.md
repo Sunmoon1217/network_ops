@@ -148,6 +148,10 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
   仍互相可见，首轮重建后写新 hash 并清旧 hash）。
 - 迁移 `analysis.0020`：`AccessFlow.has_hit` + 复合索引 `(has_hit, -created_at, -id)`，
   并按现有命中回填 `has_hit=TRUE`（大表需维护窗口）。
+- 改了 `policy_hash` 输入（例如去掉 `policy_pk`）属于算法变更：旧 `ConfigSignature` /
+  `AccessFlowPolicy.signature` 里的 hash 会与新算的对不上；部署后需重新触发一次配置保存/
+  reparse 刷新 `ConfigSignature`（随后首轮任务会把所有策略判为变化重建），否则两边旧 hash
+  相等会继续跳过。
 
 ### 配置对象哈希与当前签名（`configs/signature.py`、`ConfigSignature`）
 
@@ -157,7 +161,9 @@ blake2b-128 hex 32 位，`kind` 区分对象域，后续 GTM/LTM 等对象域可
 - `address_book_hash`：归一展开后的地址三段集合（组递归展开、嵌套成员变化会传导）；
 - `service_hash`：归一后的 `(protocol, port, port2, service_name)`（与展开同源）；
 - `policy_hash`：所引用地址簿/服务 hash 集合 + `action` + 上下文（含名称、order、enabled
-  等，上下文变化也换 hash）→ 共享依赖变化自动传导到所有引用它的策略。
+  等，上下文变化也换 hash）→ 共享依赖变化自动传导到所有引用它的策略。**不包含 `policy_pk`**：
+  策略身份由外层 `(device, policy_pk)` / `policy_id` 表达，hash 只表示内容版本（同内容
+  重复策略 hash 相同但各有自己的行/签名），这样新策略写库前也能用同一套输入算候选签名。
 
 归一函数（`addr_parts` / `dim_parts` / `service_parts` / `policy_action` / `context_of` /
 `device_policies`）统一放在 `configs.signature`，`analysis.policy_expand` 反向 import 复用。

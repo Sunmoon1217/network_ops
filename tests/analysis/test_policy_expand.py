@@ -264,6 +264,40 @@ def test_device_policy_hashes_stable_and_track_changes():
     assert device_policy_hashes(device) != third, "服务 hash 变化应传导到策略签名"
 
 
+def test_policy_hash_excludes_policy_pk_but_context_keeps_it():
+    """策略 hash 是内容版本：两个仅 pk 不同的同内容策略 hash 相同；快照 context 仍带 policy_pk。"""
+    from types import SimpleNamespace
+
+    from configs.signature import context_of, policy_hash
+
+    class _Books:
+        def __init__(self, items):
+            self._items = items
+
+        def all(self):
+            return list(self._items)
+
+    device = SimpleNamespace(pk=1, hostname="fw-1")
+    first = SimpleNamespace(
+        pk=10,
+        device=device,
+        device_id=1,
+        policy_id="p1",
+        name="allow web",
+        action="allow",
+        order=0,
+        enabled=True,
+        source_addresses=_Books([]),
+        destination_addresses=_Books([]),
+        services=_Books([]),
+    )
+    second = SimpleNamespace(**{**vars(first), "pk": 20})
+
+    assert policy_hash(first) == policy_hash(second), "pk 不进 hash"
+    assert context_of(first)["policy_pk"] == 10
+    assert context_of(second)["policy_pk"] == 20
+
+
 @pytest.mark.django_db
 def test_apply_policy_replaces_only_target_policy():
     """策略级写库：变化策略按新 hash 版本写入并清旧 hash，未变策略命中保留。"""
