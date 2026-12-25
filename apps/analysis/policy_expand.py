@@ -36,6 +36,8 @@ _CHUNK = 500
 _HIT_BATCH = 500
 #: 空流清理的 id 批量（比 _CHUNK 大：孤儿判定走 pk + 命中表索引，批量大些少几轮）
 _PRUNE_CHUNK = 2000
+#: key_hash 单列 IN 查询的批量（比 _CHUNK 大：单列 IN 2000 个参数约 70KB，少几轮往返）
+_KEY_LOOKUP_CHUNK = 2000
 _KEY_FIELDS = (
     "src_ip",
     "src_prefix",
@@ -245,8 +247,8 @@ def _existing_flow_hashes(flow_hashes: Iterable[str]) -> set[str]:
     """按 ``key_hash`` 批量查已存在的流行（单列 IN，只取一列，不回查自增 id）。"""
     existing: set[str] = set()
     hashes = list(dict.fromkeys(flow_hashes))
-    for start in range(0, len(hashes), _CHUNK):
-        chunk = hashes[start : start + _CHUNK]
+    for start in range(0, len(hashes), _KEY_LOOKUP_CHUNK):
+        chunk = hashes[start : start + _KEY_LOOKUP_CHUNK]
         existing.update(AccessFlow.objects.filter(key_hash__in=chunk).values_list("key_hash", flat=True))
     return existing
 
@@ -360,16 +362,18 @@ def _ensure_policies(merged: dict[ComboKey, dict]) -> dict[tuple[int, int], int]
     return {pair: value[0] for pair, value in existing.items() if pair in desired}
 
 
-def _upsert_hits(flow_keys: dict[ComboKey, str], policy_map: dict[tuple[int, int], int], merged: dict[ComboKey, dict]) -> None:
-    """批量写入 M2M 关系（``ignore_conflicts``，唯一约束兜底重复），不再先查已有关系。
+def _upsert_hits(flow_keys: dict[ComboKey, str], policy_map: dict[tuple[int, int], int], merged: dict[ComboKey, dict]) -> int:
+    """批量写入 M2M 关系（``ignore_conflicts``，唯一约束兜底重复），返回本批尝试写入的行数。
 
     flow 身份是 ``key_hash``，policy 仍是快照代理 id；同一 ``(flow_key, policy)`` 跨片
     不会重复（片内按流键聚合），重放/重投由唯一约束忽略。因为不查已有关系，无法精确
-    统计「变更流数」（``updated`` 恒 0）。
+    统计「变更流数」（``updated`` 恒 0）。每块先按 ``flow_key`` 排序再插入，缓解随机
+    hash 导致 ``(flow_key, policy)`` 唯一索引页分裂（前几片慢的根因之一）。
     """
     keys = list(merged)
+    written = 0
     for start in range(0, len(keys), _CHUNK):
-        chunk = keys[start : start + _CHUNK]
+        chunk = sorted(keys[start : start + _CHUNK], key=lambda item: flow_keys[item])
         desired: dict[tuple[str, int], AccessFlowHit] = {}
         for key in chunk:
             flow_key = flow_keys[key]
@@ -378,7 +382,10 @@ def _upsert_hits(flow_keys: dict[ComboKey, str], policy_map: dict[tuple[int, int
                 policy_row_id = policy_map[(device_id, policy_pk)]
                 desired[(flow_key, policy_row_id)] = AccessFlowHit(flow_key_id=flow_key, policy_id=policy_row_id)
         if desired:
-            AccessFlowHit.objects.bulk_create(list(desired.values()), batch_size=_HIT_BATCH, ignore_conflicts=True)
+            rows = sorted(desired.values(), key=lambda row: (row.flow_key_id, row.policy_id))
+            AccessFlowHit.objects.bulk_create(rows, batch_size=_HIT_BATCH, ignore_conflicts=True)
+            written += len(rows)
+    return written
 
 
 def _upsert_merged(merged: dict[ComboKey, dict]) -> tuple[int, int, dict[ComboKey, str], dict[tuple[int, int], int]]:
@@ -394,11 +401,12 @@ def _upsert_merged(merged: dict[ComboKey, dict]) -> tuple[int, int, dict[ComboKe
     policy_map = _ensure_policies(merged)
     policies_ms = (time.perf_counter() - started) * 1000
     started = time.perf_counter()
-    _upsert_hits(flow_keys, policy_map, merged)
+    hit_rows = _upsert_hits(flow_keys, policy_map, merged)
     hits_ms = (time.perf_counter() - started) * 1000
     logger.info(
-        "[访问流计时] 写库细分 键=%d 流=%dms 策略=%dms 关系=%dms",
+        "[访问流计时] 写库细分 键=%d 关系行=%d 流=%dms 策略=%dms 关系=%dms",
         len(merged),
+        hit_rows,
         round(flows_ms),
         round(policies_ms),
         round(hits_ms),
