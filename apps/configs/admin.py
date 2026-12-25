@@ -65,7 +65,12 @@ class DeviceConfigAdmin(admin.ModelAdmin):
     autocomplete_fields = ("device",)
     search_fields = ("device__hostname", "git_commit_hash")
     list_select_related = ("device",)
+    list_per_page = 25
     date_hierarchy = "updated_at"
+
+    def get_queryset(self, request):
+        # 同 DeviceConfigViewSet.list：大 JSON 行不进 ORDER BY 排序缓冲，避免 Out of sort memory
+        return super().get_queryset(request).defer("config_json")
 
     def save_model(self, request, obj, form, change):
         """新建快照后投递解析入库任务；编辑已有快照不重跑。"""
