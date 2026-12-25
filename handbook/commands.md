@@ -31,7 +31,7 @@
 | 命令 | 用途 |
 |------|------|
 | `manage.py reparse --device <H> / --all [--no-parse] [--workers N]` | 重跑已入库配置的解析与 Saver |
-| `manage.py rebuild access-flows --device <H> / --all [--force] [--sync]` | 重建访问流；默认投递 `access_flow` 队列，`--force` 忽略签名未变跳过（不写 `--sync` 时也绕过投递总开关），`--sync` 进程内全量执行 |
+| `manage.py rebuild access-flows --device <H> / --all [--force] [--sync]` | 重建访问流；默认投递 `access_flow` 队列，`--force` 忽略签名未变跳过（不写 `--sync` 时也绕过投递总开关，先清旧命中再全量重写），`--sync` 进程内全量执行（同样先清后写、使用配置的分片线程数） |
 | `manage.py rebuild internet-soft` | 重建软资产大表快照（`analysis.InternetSoftRow`） |
 | `manage.py dashboard collect [zabbix / autotask] [--sync] [--force]` | 大屏采集：默认投递，`--sync` 本进程采集（写库仍投给 worker） |
 | `manage.py dashboard links [--check] [--force]` | 刷新链路带宽 Redis 缓存；`--check` 只校验数据库链路配置 |
