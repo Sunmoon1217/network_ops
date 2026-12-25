@@ -100,6 +100,10 @@ class DeviceConfigViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
+        # 列表序列化器不输出 config_json，延迟加载避免大 JSON 行进 ORDER BY 排序缓冲
+        # （MySQL 会把整行放入 filesort 缓冲，报 Out of sort memory）；详情按 pk 取全量不受影响
+        if self.action == "list":
+            qs = qs.defer("config_json")
         device_id = self.request.query_params.get("device")
         if device_id:
             # 堆叠组备机没有自己的配置记录，查询统一回退到组内主设备
