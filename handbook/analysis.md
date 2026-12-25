@@ -224,7 +224,8 @@ celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，�
   再按展开分片重写）；
 - **预期等待不刷屏**：`DeviceBusyWaitError` / `BackpressureWaitError` 由 `netops/celery.py`
   的 `ExpectedRetryLogFilter` 压掉 retry 日志；真实异常照常打印；
-- 流式展开 + 跨策略分片：单策略流不整机物化，分片事务写入，内存上界可控。
+- 流式展开 + 跨策略分片 + 哈希分桶：按 `flow_key_hash` 首字符分 16 桶收集、桶内按完整哈希排序
+  再切片写入（唯一索引顺序写，避免大表随机页写），单桶内存有界；分片事务写入。
 
 ### 任务名、任务类型与依赖方向
 
