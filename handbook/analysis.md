@@ -79,6 +79,11 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 写库方式是**先查后合并 + bulk_create/bulk_update**（不是 `update_or_create`——逐行往返
 在万级策略下不可用）。这条路径**只给单写者用**（见下一节），所以不需要 ON CONFLICT / 行锁。
 
+流键回查用**行值 IN**（`(11 列) IN ((...),...)`）而不是逐键 11 列 OR：两者都走
+`uni_accessflow_action_key`，但 OR 版单条 SQL 约 229KB 且带 filesort，行值 IN 约 17KB、
+走 covering index——10 万键回查 30s → 2.5s（MySQL 8.0 实测，`scripts/bench_accessflow_io.py`
+可复跑）。策略快照只按本批 `(device_id, policy_pk)` 回查，不再整设备全量查两次。
+
 几个容易忽略的归一规则：
 
 - 地址维度的「任意」哨兵是 `("0.0.0.0", 0, "")`，与显式 `0.0.0.0/0` 同键——语义相同；
