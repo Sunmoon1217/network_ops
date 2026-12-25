@@ -12,11 +12,9 @@ celery worker 按策略流式展开 → 按片 XADD（每片带 batch_id/seq/las
 
 from __future__ import annotations
 
-import array
 import json
 import os
 import socket
-import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -38,7 +36,7 @@ HEARTBEAT_KEY = "access_flow:heartbeat"
 BATCH_KEY_PREFIX = "access_flow:batch:"
 #: 多片批次首片已入库的标记：后续片未见标记时等待重投
 CLEARED_KEY_PREFIX = "access_flow:cleared:"
-#: 多片批次首片留下的旧候选流 id（int64 小端二进制），末片写入后再清理未再命中的旧流
+#: 多片批次首片留下的旧候选流 key_hash（32 位 hex），末片写入后再清理未再命中的旧流
 ORPHANS_KEY_PREFIX = "access_flow:orphans:"
 _BATCH_TTL = 7 * 24 * 3600
 #: 载荷告警线：单片超过就在生产侧点名（正常按配置切片后应远低于此值）
@@ -136,23 +134,23 @@ def orphans_key(device_id: int, batch_id: str) -> str:
     return f"{ORPHANS_KEY_PREFIX}{device_id}:{batch_id}"
 
 
-def encode_candidate_ids(ids: Iterable[int]) -> bytes:
-    """候选流 id → 紧凑二进制（int64 小端）：447K 个约 3.6MB，一次 set 进 Redis。"""
-    packed = array.array("q", ids)
-    if sys.byteorder != "little":
-        packed.byteswap()
-    return packed.tobytes()
+def encode_candidate_ids(ids: Iterable[str]) -> bytes:
+    """候选流 key_hash（32 位 hex）→ 紧凑二进制（每个 16 字节）：447K 个约 7.2MB。"""
+    return b"".join(bytes.fromhex(str(value)) for value in ids)
 
 
-def decode_candidate_ids(raw) -> list[int]:
-    """``encode_candidate_ids`` 的逆过程；接受 bytes（真实 Redis）或 str（测试假 client）。"""
+def decode_candidate_ids(raw) -> list[str]:
+    """``encode_candidate_ids`` 的逆过程；接受 bytes（真实 Redis）或 str（测试假 client）。
+
+    旧版本用 int64 id 编码（字节数可能是 16 的倍数）；长度不对按空处理，只损失一次清理。
+    """
     if not raw:
         return []
-    packed = array.array("q")
-    packed.frombytes(raw if isinstance(raw, bytes) else str(raw).encode())
-    if sys.byteorder != "little":
-        packed.byteswap()
-    return packed.tolist()
+    data = raw if isinstance(raw, bytes) else str(raw).encode()
+    if len(data) % 16:
+        logger.warning("候选标记长度异常（%d 字节），按空处理", len(data))
+        return []
+    return [data[index : index + 16].hex() for index in range(0, len(data), 16)]
 
 
 def new_batch_id() -> str:

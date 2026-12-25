@@ -78,8 +78,10 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 
 写库方式是**先查后合并 + bulk_create/bulk_update**（不是 `update_or_create`——逐行往返
 在万级策略下不可用）。这条路径**只给单写者用**（见下一节），所以不需要 ON CONFLICT / 行锁。
+3a 之后流与命中关系改为 `key_hash` 身份 + `ignore_conflicts` 批量写入（见下节），只有策略快照
+仍是先查后合并。
 
-流键回查用**行值 IN**（`(11 列) IN ((...),...)`）而不是逐键 11 列 OR：两者都走
+流键回查（3a 之前）用**行值 IN**（`(11 列) IN ((...),...)`）而不是逐键 11 列 OR：两者都走
 `uni_accessflow_action_key`，但 OR 版单条 SQL 约 229KB 且带 filesort，行值 IN 约 17KB、
 走 covering index——10 万键回查 30s → 2.5s（MySQL 8.0 实测，`scripts/bench_accessflow_io.py`
 可复跑）。策略快照只按本批 `(device_id, policy_pk)` 回查，不再整设备全量查两次。
@@ -131,6 +133,22 @@ int64 小端二进制，447K 个约 3.6MB），末片写入后再 `prune_empty_f
 后片缺标记抛 `ChunkWaitingError`（不 ack 等重投）；`access_flow:batch:<device>` 记最新批次版本，
 过期批次分片直接跳过。**滚动升级注意**：旧 consumer 的首片会立即清空流（不写候选 key），混部时
 建议停 consumer 整体切换（wire 格式未变）。
+
+### 哈希身份（`key_hash` / `flow_key`，2026-12，3a）
+
+- `AccessFlow.key_hash`：规范十一元组的 `blake2b-128`（hex 32 位，JSON 序列化后哈希）唯一列，
+  是流的**稳定身份**；自增 `id` 与 11 列唯一约束保留（API/展示/兜底不变）。
+- `AccessFlowHit.flow_key`：`ForeignKey(AccessFlow, to_field="key_hash", db_column="flow_key")`，
+  唯一约束改为 `(flow_key, policy)`。写命中关系直接用预先算出的 hash，**不再回查流 id**；关系
+  直接 `bulk_create(ignore_conflicts=True)`，不再先查已有关系（同一 `(flow, policy)` 跨片不重复，
+  重放由唯一约束忽略）→ `updated` 返回恒为 0（不再精确统计「变更流数」）。
+- 首片候选流改存 `key_hash`（16 字节二进制打包，447K 约 7.2MB）；`prune_empty_flows` 按
+  `key_hash IN` + `hits__isnull` 清理，不再用自增 id。
+- 迁移 `analysis.0018`：回填 `key_hash` 与 `hit.flow_key`（历史数据用 UPDATE JOIN / 子查询），
+  并**依赖 `configs.0007_mysql_full_collation`**——全库 collation 必须先在全新库/测试库里转成
+  `utf8mb4_0900_as_cs`，否则 varchar 外键与 `CONVERT TO CHARACTER SET` 会撞 `errno 3780`。
+  线上大表（千万级 hits）的回填与加约束需维护窗口。
+- 规范化规则冻结：`flow_key_hash` 算法一旦上线不能改（改规则等于全量重算 `key_hash`）。
 
 ### `AccessFlowPolicy` 与单写者（2026-12 结论，暂不改）
 
