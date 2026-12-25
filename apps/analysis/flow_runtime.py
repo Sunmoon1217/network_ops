@@ -41,12 +41,14 @@ def device_lock(device_id: int, timeout: int = DEVICE_LOCK_TIMEOUT):
     持锁期间由后台线程定时续期（长任务不会被 TTL 误释放）；进程被杀后续期停止，
     锁最多残留一个 TTL（120s），小于等待方 150×2s 的重试预算。
     """
-    lock = get_redis().lock(f"access_flow:device:{device_id}", timeout=timeout, blocking_timeout=0)
+    # token 不能放 thread_local：续期在后台线程执行，thread_local 令牌会让续期线程
+    # 读不到 acquire 写入的 token（AttributeError / 永不续期）
+    lock = get_redis().lock(f"access_flow:device:{device_id}", timeout=timeout, blocking_timeout=0, thread_local=False)
     acquired = lock.acquire(blocking=False)
     stop = threading.Event()
     renewer: threading.Thread | None = None
     if acquired:
-        interval = max(1, min(DEVICE_LOCK_RENEW_INTERVAL, timeout / 2))
+        interval = max(0.05, min(DEVICE_LOCK_RENEW_INTERVAL, timeout / 2))
 
         def _renew() -> None:
             while not stop.wait(interval):
