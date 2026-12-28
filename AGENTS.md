@@ -221,7 +221,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   平台高频心跳 `core.integrations.probe_all` 也只记异常：正常探活不建 Task，失败才补一条
   `integration_probe` 记录。
   broker/backend 都是 Redis，**必须有 worker 消费**；beat 周期条目的清单在 `core/taskcatalog.py`
-  （大屏三链 / 巡检 / 探活 / 软资产大表都列在「周期任务目录」），由 `seed periodic` 播种进
+  （大屏三链 / 巡检 / 探活 / 软资产大表 / 访问流空流回收都列在「周期任务目录」），由 `seed periodic` 播种进
   django_celery_beat 的 DB 表——**只在缺失时创建，之后调度以 DB 为准**（admin 里按分组展示、
   开关写 `PeriodicTask.enabled`，settings 里已没有 `CELERY_BEAT_SCHEDULE` 种子）；
   仓库外不要再挂调度器；队列分组（celery / access_flow / fast）见 `CELERY_TASK_ROUTES`，

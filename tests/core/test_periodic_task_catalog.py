@@ -19,8 +19,8 @@ def _seed(**kwargs):
 
 def test_seed_creates_periodic_tasks_and_catalog():
     _seed()
-    assert PeriodicTask.objects.count() == 8
-    assert PeriodicTaskCatalog.objects.count() == 9
+    assert PeriodicTask.objects.count() == 9
+    assert PeriodicTaskCatalog.objects.count() == 10
 
     collect = PeriodicTask.objects.get(name="dashboard-collect-zabbix")
     assert collect.task == "ingest.collect_dashboard"
@@ -53,7 +53,7 @@ def test_seed_is_idempotent_and_preserves_edits():
     collect.refresh_from_db()
     assert collect.enabled is False
     assert collect.interval.every == 999
-    assert PeriodicTask.objects.count() == 8
+    assert PeriodicTask.objects.count() == 9
 
 
 def test_seed_syncs_stale_task_name_and_keeps_toggle():

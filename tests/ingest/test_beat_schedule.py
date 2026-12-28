@@ -67,6 +67,14 @@ def test_beat_manifest_covers_internet_soft_rebuild():
     assert beat["internet-soft-rebuild"].interval_seconds > 0
 
 
+def test_beat_manifest_covers_accessflow_prune():
+    """访问流空流回收由内置 beat 每周投递，任务名与 settings / analysis.tasks 一致。"""
+    beat = _beat_entries()
+    assert beat["accessflow-prune"].task == settings.ACCESS_FLOW_PRUNE_TASK
+    assert beat["accessflow-prune"].task == getattr(analysis_tasks.prune_access_flows, "name")
+    assert beat["accessflow-prune"].crontab["day_of_week"] == "0"
+
+
 def test_autotask_period_not_faster_than_zabbix():
     """外部工单系统比 Zabbix 慢，默认周期不能比设备状态链更短。"""
     beat = _beat_entries()

@@ -228,3 +228,15 @@ def refresh_internet_soft():
 
     count = rebuild_internet_soft()
     return count
+
+
+@shared_task(name=settings.ACCESS_FLOW_PRUNE_TASK)
+def prune_access_flows():
+    """空流回收：分批删除无命中且过冷却期的 ``AccessFlow``。
+
+    beat 周期条目 accessflow-prune 与 ``manage.py prune access-flows`` 共用；纯 SQL 分批、
+    自动提交，不建 core.Task。设计见 handbook/analysis.md「空流回收」。
+    """
+    from analysis.flow_prune import prune_orphan_flows
+
+    return prune_orphan_flows()

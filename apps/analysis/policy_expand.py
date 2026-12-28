@@ -52,24 +52,8 @@ _HIT_WRITE_BATCH = 5000
 _DELETE_BATCH = 5000
 #: 策略快照 bulk_update 批量
 _POLICY_UPDATE_BATCH = 500
-#: 空流清理的批量（仅管理/维护工具显式调用）
-_PRUNE_CHUNK = 2000
 #: 写库每组默认流键数（运行级配置 ACCESS_FLOW_SHARD_SIZE 可覆盖）
 _DEFAULT_WRITE_BATCH = 5000
-#: 空流判空用的列（保留给手工清理/兼容）
-_KEY_FIELDS = (
-    "src_ip",
-    "src_prefix",
-    "src_range_end",
-    "dst_ip",
-    "dst_prefix",
-    "dst_range_end",
-    "protocol",
-    "port",
-    "port2",
-    "service_name",
-    "action",
-)
 
 
 @dataclass
@@ -716,29 +700,6 @@ def remove_device_context(device_id: int) -> int:
         round((time.perf_counter() - started) * 1000),
     )
     return deleted_hits + deleted_policies
-
-
-def prune_empty_flows(flow_keys: Iterable[str]) -> int:
-    """删掉已无命中关系的流行（按 ``key_hash``），返回删除行数（维护工具用，重建链路不再调用）。"""
-    keys = list(dict.fromkeys(flow_keys))
-    if not keys:
-        return 0
-    started = time.perf_counter()
-    deleted = 0
-    with transaction.atomic():
-        for start in range(0, len(keys), _PRUNE_CHUNK):
-            chunk = keys[start : start + _PRUNE_CHUNK]
-            orphans = list(AccessFlow.objects.filter(key_hash__in=chunk, hits__isnull=True).order_by().values_list("key_hash", flat=True))
-            if orphans:
-                AccessFlow.objects.filter(key_hash__in=orphans).delete()
-                deleted += len(orphans)
-    logger.info(
-        "[访问流计时] 清空流 候选=%d 删除=%d 耗时=%dms",
-        len(keys),
-        deleted,
-        round((time.perf_counter() - started) * 1000),
-    )
-    return deleted
 
 
 def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:

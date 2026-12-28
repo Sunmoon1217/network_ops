@@ -81,10 +81,11 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 - **策略签名是重建 diff 的基线，不是命中版本**：`AccessFlowPolicy.signature` 记录该策略
   已应用的内容签名，worker 拿它和 configs 域 `ConfigSignature` 对比得到待重建策略；命中
   行本身没有版本，写入事务提交即可见；
-- `AccessFlow` 流表**只增不删**（`INSERT IGNORE` + `key_hash` 唯一），空流留在表里；
+- `AccessFlow` 流表**只增不删**（`INSERT IGNORE` + `key_hash` 唯一），重建不删流；
   `has_hit` 标记维护「是否有命中关系」（组事务内写入后置 True，「旧有新无」的空流回落
   False），列表/计数按 `has_hit=True` 走 `(has_hit, -created_at, -id)` 复合索引，
-  不再对百万流逐行相关子查询；`?device=` / `?policy=` 过滤由命中侧子查询驱动。
+  不再对百万流逐行相关子查询；已无命中的旧流由周回收清理（见下「空流回收」）；
+  `?device=` / `?policy=` 过滤由命中侧子查询驱动。
 
 ### 按策略分组差异写库（`apply_policies`）
 
@@ -124,7 +125,18 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 展开比较。
 
 `delete_policy_state(device_id, pks)` 删除一组策略的命中与 `AccessFlowPolicy` 快照
-（流不删）；`prune_empty_flows` 仅作为手工清理工具保留，重建链路不再调用。
+（流不删）；重建链路不删流。
+
+### 空流回收（`flow_prune.py`）
+
+流表只增不删，`has_hit=False` 且无任何命中的旧流靠周回收清理：beat 周期条目
+`accessflow-prune`（每周日 03:00）与 `manage.py prune access-flows` 共用
+`prune_orphan_flows()`。纯 SQL 分批：SELECT 走 `(has_hit, -created_at, -id)` 索引取候选 id
+（`has_hit=FALSE AND created_at < NOW() - N 天 AND NOT EXISTS 命中`），再按主键批量
+`DELETE`；DELETE 条件重复 `has_hit=FALSE` 与 `NOT EXISTS`，避免与并发重建误删（外键也会拒绝），
+冷却期（默认 7 天）避开刚建、`has_hit` 尚未刷新的流。默认每批 5000 行、最多 200 批、
+批间 sleep 0.2s；不建 core.Task，失败由 Celery 记 FAILURE。不采用数据库存储过程
+（MySQL 专有、双后端不兼容、无日志/Task 可观测）。
 
 ### 性能与批量
 
