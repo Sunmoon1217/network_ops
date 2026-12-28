@@ -310,6 +310,12 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   开发 / 构建 / type-check 都在 worktree 里做；合并后可 remove 目录，分支不删（远程留档）。
   **每个改动及时 commit**（中文 conventional message），合并后 `push origin develop <分支>`；
   **除非用户主动要求，不做任何 merge / 合并推送**——默认终点是「已提交在 worktree 分支里」。
+- **合并前压缩分支迁移**：feature / fix 分支新增的迁移**超过 2 个（≥ 3）或含撤销动作**（同一字段 /
+  索引 / 约束先加后删、先建后改，如 `policy_hash` 加列又删列）时，合并 develop 前必须把分支迁移压缩成
+  基于 develop 最新迁移的 1–2 个「最终态」迁移：删掉分支上的迁移文件 → `makemigrations <app>` 重新
+  生成 → `makemigrations --check --dry-run` 确认无遗漏；已按旧迁移执行过的测试库用
+  `migrate <app> <develop 末迁移> --fake` 再 `migrate <app> --fake` 对账（表结构已是最终态，不改表），
+  merge 说明里写明已压缩。合并后的迁移不再压缩（历史迁移不改）。
 
 ## 三层架构
 
