@@ -96,11 +96,15 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
    查询看不到新命中）；
 2. 组事务：按 `policy_id` 取本组旧命中的流键集合（distinct）→ `DELETE` 本组旧命中 →
    `AccessFlow` 按 `key_hash` `INSERT IGNORE` → `AccessFlowHit` 以 `(flow_key, policy_id)`
-   `INSERT IGNORE` → 「旧命中有、新命中无」的流 `_refresh_has_hit` 回落 False → 本组流
-   `has_hit` 置 True → `bulk_update` 本组 `signature = target, context = 当前上下文`
+   `INSERT IGNORE` → `bulk_update` 本组 `signature = target, context = 当前上下文`
    （**这一拍切换**）；
+   - 事务提交后再刷 `has_hit`：「旧命中有、新命中无」的流（orphans）`_refresh_has_hit`
+     回落 False，本组流置 True。放事务外是为了不在事务内长期持有 `AccessFlow` 行 X 锁
+     （与并发组插命中时的外键 S 锁、流表插入互卡出死锁）；
 3. 各组立即提交线程池并发（`ACCESS_FLOW_WRITE_THREADS` 个 worker、在途最多 2 倍；
-   调用方已在事务内或线程数 ≤ 1 时顺序写），组间策略互斥；
+   调用方已在事务内或线程数 ≤ 1 时顺序写），组间策略互斥；**线程独占连接开场设
+   `READ COMMITTED` 与 MySQL 会话级 `foreign_key_checks=0`**（消 next-key 间隙锁、去每插一行
+   命中的父行 S 锁与外键检查，大幅减少并发组之间的锁等待与死锁）；
 4. `check_current=True` 时每组事务前校验目标签名仍等于 configs 域当前签名
    （`ConfigSignature`），过期的策略**整组跳过不写**，留给下次重建。
 

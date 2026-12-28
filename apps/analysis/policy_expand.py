@@ -345,7 +345,7 @@ def _write_group(
     *,
     check_current: bool,
 ) -> tuple[int, int, int, int, int, int, int]:
-    """一组策略一个事务：删本组旧命中 → 写新命中 → 回落空流 → 切换签名。
+    """一组策略一个事务：删本组旧命中 → 写新命中 → 切换签名；事务提交后再刷 has_hit。
 
     目标签名已过期（configs 当前签名已不等于目标）的策略不写也不切换，计入返回的
     ``stale``，留给下次重建。返回
@@ -386,15 +386,16 @@ def _write_group(
         if hit_rows:
             AccessFlowHit.objects.bulk_create(hit_rows, batch_size=_HIT_WRITE_BATCH, ignore_conflicts=True)
         insert_ms = (time.perf_counter() - insert_started) * 1000
-        new_keys = set(key_map.values())
-        orphans = old_keys - new_keys
-        if orphans:
-            _refresh_has_hit(orphans)
-        _mark_has_hit_true(new_keys)
         for row in policy_rows:
             row.signature = targets[row.policy_pk]
             row.context = contexts[row.policy_pk]
         AccessFlowPolicy.objects.bulk_update(policy_rows, ["signature", "context"], batch_size=_POLICY_UPDATE_BATCH)
+    # has_hit 刷新放事务外：事务内不再持有 AccessFlow 行的 X 锁，避免与并发组的插入/外键 S 锁互卡
+    new_keys = set(key_map.values())
+    orphans = old_keys - new_keys
+    if orphans:
+        _refresh_has_hit(orphans)
+    _mark_has_hit_true(new_keys)
     return (created, len(hit_rows), deleted or 0, stale, round(delete_ms), round(ensure_ms), round(insert_ms))
 
 
@@ -402,8 +403,17 @@ def _write_group_inline(rows_by_pk, targets, contexts, group, policy_pks, check_
     return _with_db_retry(lambda: _write_group(rows_by_pk, targets, contexts, group, policy_pks, check_current=check_current))
 
 
+def _configure_write_session() -> None:
+    """线程独占连接上的会话设置：READ COMMITTED 消间隙锁、关外键检查消父行 S 锁。"""
+    with connection.cursor() as cursor:
+        cursor.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        if connection.vendor == "mysql":
+            cursor.execute("SET SESSION foreign_key_checks = 0")
+
+
 def _write_group_threaded(rows_by_pk, targets, contexts, group, policy_pks, check_current: bool) -> tuple:
     try:
+        _configure_write_session()
         return _with_db_retry(lambda: _write_group(rows_by_pk, targets, contexts, group, policy_pks, check_current=check_current))
     finally:
         connection.close()
