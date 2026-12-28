@@ -107,6 +107,17 @@ def _source_parts(policy) -> list:
     return ip_parts
 
 
+def _policy_flow_estimate(policy) -> int:
+    """策略展开流数的粗略估计（源成员数 × 目的成员数 × 服务数），只用于把大策略排前调度。
+
+    走 ``device_policies`` 的 prefetch 缓存不额外查库；地址组按 1 个成员计，只求量级正确。
+    """
+    sources = len(policy.source_addresses.all())
+    destinations = len(policy.destination_addresses.all())
+    services = len(policy.services.all()) or 1
+    return max(1, sources * destinations * services)
+
+
 def iter_policy_flows(policy):
     """一条策略 → 流式笛卡尔积；逐条产出 ``{"key", "contexts"}``，不整批物化。"""
     sources = _source_parts(policy)
@@ -409,12 +420,13 @@ def apply_policies(
 ) -> PoliciesApplyResult:
     """把一批策略按组写入访问流：每组一个事务「删本组旧命中 → 写新命中 → 切换签名」。
 
-    展开按策略顺序累加，凑满 ``ACCESS_FLOW_SHARD_SIZE`` 个流键切一组（组边界只在策略之间，
-    一条策略的命中不跨组，超大策略单独成组），组内按 ``key_hash`` 排序写；首组同步写，
-    后续组按 ``ACCESS_FLOW_WRITE_THREADS`` 并发。某组失败只影响该组：其签名未切换，
+    展开前先按估计流数把大策略排前（删除耗时与策略的旧命中数成正比，大组先开工避免小组
+    排队等它），再按策略顺序累加，凑满 ``ACCESS_FLOW_SHARD_SIZE`` 个流键切一组（组边界只在
+    策略之间，一条策略的命中不跨组，超大策略单独成组），组内按 ``key_hash`` 排序写；首组
+    同步写，后续组按 ``ACCESS_FLOW_WRITE_THREADS`` 并发。某组失败只影响该组：其签名未切换，
     下次重建的 diff 仍会命中它，重放幂等。
     """
-    policy_list = list(policies)
+    policy_list = sorted(policies, key=_policy_flow_estimate, reverse=True)
     if not policy_list:
         return PoliciesApplyResult()
     device_id = device.pk
