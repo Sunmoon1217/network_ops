@@ -161,22 +161,18 @@ def test_domain_destination_flow_is_listed_and_searchable(client):
 
 
 @pytest.mark.django_db
-def test_old_version_hits_are_hidden(client):
-    """旧策略 hash 的命中不算当前访问流（新版切换后、旧版清理前也不可见）。"""
-    from analysis.models import AccessFlowHit, AccessFlowPolicy
-
-    device = _device("_t_afapi_stale")
-    _seed(device, 1)
-    flow = AccessFlow.objects.get(src_ip="10.0.0.1", port="80")
-    policy = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=1)
-    AccessFlowHit.objects.create(flow_key=flow, policy=policy, policy_hash="old" * 10 + "ab")
-    policy.signature = "new" * 10 + "cd"
-    policy.save(update_fields=["signature"])
-    AccessFlowHit.objects.create(flow_key=flow, policy=policy, policy_hash=policy.signature)
+def test_hits_from_two_devices_are_merged(client):
+    """同一流被两台设备的策略命中：命中即生效，device_ids / contexts 合并展示。"""
+    device_a = _device("_t_afapi_merged_a")
+    device_b = _device("_t_afapi_merged_b")
+    _seed(device_a, 1)
+    _seed(device_b, 7)
 
     body = client.get(URL).json()
     assert body["count"] == 1
-    assert body["results"][0]["device_ids"] == [device.pk]
+    row = body["results"][0]
+    assert row["device_ids"] == sorted([device_a.pk, device_b.pk])
+    assert set(row["contexts"]) == {f"{device_a.pk}:1", f"{device_b.pk}:7"}
 
 
 @pytest.mark.django_db

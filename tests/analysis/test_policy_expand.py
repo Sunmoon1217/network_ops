@@ -323,7 +323,6 @@ def test_apply_policy_replaces_only_target_policy():
     policy1 = _policy(device, "1", src=(src1,), dst=(dst,), svc=(svc,))
     policy2 = _policy(device, "2", src=(src2,), dst=(dst,), svc=(svc,), order=1)
     rebuild_device(device)
-    old_sig1 = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy1.pk).signature
 
     new_src = _host(device, "10.0.0.9")
     policy1.source_addresses.set([new_src])
@@ -337,7 +336,7 @@ def test_apply_policy_replaces_only_target_policy():
 
     assert result.applied is True
     assert set(AccessFlow.objects.filter(hits__policy__policy_pk=policy1.pk).values_list("src_ip", flat=True)) == {"10.0.0.9"}
-    assert not AccessFlowHit.objects.filter(policy__policy_pk=policy1.pk, policy_hash=old_sig1).exists()
+    assert AccessFlowHit.objects.filter(policy__policy_pk=policy1.pk).count() == 1
     assert set(AccessFlow.objects.filter(hits__policy__policy_pk=policy2.pk).values_list("src_ip", flat=True)) == {"10.0.0.5"}
 
     # 删除策略：命中与快照消失、空流 has_hit 回落 False，另一条策略不动
@@ -787,7 +786,7 @@ def test_apply_policy_skips_when_target_is_stale():
     result = apply_policy(device, loaded, stale_target, check_current=True)
 
     assert result.applied is False
-    assert not AccessFlowHit.objects.filter(policy__device_id=device.pk, policy_hash=stale_target).exists()
+    assert not AccessFlowHit.objects.filter(policy__device_id=device.pk).exists()
     assert not AccessFlowPolicy.objects.filter(device_id=device.pk, signature=stale_target).exists()
 
 
@@ -917,14 +916,14 @@ def test_apply_policies_switches_valid_and_drops_stale():
     assert AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=valid.pk).signature == signatures[valid.pk]
     stale_row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=stale.pk)
     assert stale_row.signature == ""
-    assert not AccessFlowHit.objects.filter(policy=stale_row, policy_hash=stale_target).exists()
+    assert not AccessFlowHit.objects.filter(policy=stale_row).exists()
     assert AccessFlow.objects.get(src_ip="10.0.0.1").has_hit is True
-    assert AccessFlow.objects.get(src_ip="10.0.0.3").has_hit is False
+    assert not AccessFlow.objects.filter(src_ip="10.0.0.3").exists(), "过期策略不写流也不写命中"
 
 
 @pytest.mark.django_db
 def test_apply_policies_reapply_cleans_old_hits():
-    """策略内容变化后重跑：旧 hash 命中清掉、空流 has_hit 回落、新流标记为有命中。"""
+    """策略内容变化后重跑：旧命中清掉、空流 has_hit 回落、新流标记为有命中。"""
     from analysis.policy_expand import apply_policies
     from configs.signature import device_policies, policy_hash
 
@@ -945,16 +944,16 @@ def test_apply_policies_reapply_cleans_old_hits():
 
     assert result.switched == 1
     assert result.deleted_hits == 1
-    assert AccessFlowHit.objects.filter(policy__device_id=device.pk, policy_hash=second_sig).count() == 1
-    assert not AccessFlowHit.objects.filter(policy__device_id=device.pk, policy_hash=first_sig).exists()
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 1
+    assert set(AccessFlowHit.objects.filter(policy__device_id=device.pk).values_list("flow_key__src_ip", flat=True)) == {"10.0.0.9"}
     old_flow = AccessFlow.objects.get(src_ip="10.0.0.1")
     assert old_flow.has_hit is False
     assert AccessFlow.objects.get(src_ip="10.0.0.9").has_hit is True
 
 
 @pytest.mark.django_db
-def test_force_same_signature_clears_and_rewrites():
-    """强制重建且签名未变：清空该策略旧命中后按展开重写，多余命中随之清掉。"""
+def test_reapply_same_signature_rewrites_hits():
+    """签名未变时重新应用：先删本组旧命中再按展开重写，多余命中随之清掉。"""
     from analysis.policy_expand import apply_policies
     from configs.signature import device_policies, policy_hash
 
@@ -969,10 +968,10 @@ def test_force_same_signature_clears_and_rewrites():
     AccessFlowHit.objects.filter(policy=row).delete()
 
     other = AccessFlow.objects.create(src_ip="10.9.9.9", src_prefix=32, dst_ip="10.0.0.2", dst_prefix=32, protocol="tcp", action="allow")
-    AccessFlowHit.objects.create(flow_key=other, policy=row, policy_hash=sig)
+    AccessFlowHit.objects.create(flow_key=other, policy=row)
     AccessFlow.objects.filter(pk=other.pk).update(has_hit=True)
 
-    result = apply_policies(device, [loaded], {policy.pk: sig}, check_current=False, threads=1, reset=True)
+    result = apply_policies(device, [loaded], {policy.pk: sig}, check_current=False, threads=1)
 
     assert result.flows == 1
     assert result.hits == 1, "只补回缺失的那条命中"

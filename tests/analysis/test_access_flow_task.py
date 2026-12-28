@@ -186,7 +186,6 @@ def test_first_run_writes_flows_and_signature(stage_factory):
     row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy.pk)
     assert row.signature == signatures[policy.pk]
     hit = AccessFlowHit.objects.get(policy=row)
-    assert hit.policy_hash == signatures[policy.pk]
     assert AccessFlow.objects.filter(key_hash=hit.flow_key_id).exists()
 
 
@@ -264,7 +263,7 @@ def test_changed_policy_rewrites_only_it_and_cleans_old_hash(stage_factory, monk
     new_row_a = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy_a.pk)
     assert new_row_a.signature == signatures[policy_a.pk] != old_sig_a
     assert AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy_b.pk).signature == old_sig_b
-    assert AccessFlowHit.objects.filter(policy__policy_pk=policy_a.pk, policy_hash=old_sig_a).count() == 0
+    assert AccessFlowHit.objects.filter(policy__policy_pk=policy_a.pk, flow_key__src_ip="10.0.0.1").count() == 0
     assert AccessFlowHit.objects.filter(policy__policy_pk=policy_a.pk).count() == old_hits_a
     assert set(AccessFlowHit.objects.filter(policy__policy_pk=policy_a.pk).values_list("flow_key__src_ip", flat=True)) == {"10.0.0.9"}
     assert AccessFlowHit.objects.filter(policy__policy_pk=policy_b.pk).count() == hits_b

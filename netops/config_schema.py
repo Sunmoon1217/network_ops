@@ -120,7 +120,7 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         "runtime",
         "int",
         4,
-        "访问流重建 worker 内写库分片并发写库的线程数（0/1 = 首片后也顺序写）",
+        "访问流重建 worker 内写库分组并发写库的线程数（0/1 = 首组后也顺序写）",
         "access_flow",
     ),
     SettingSpec(
@@ -128,7 +128,7 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         "runtime",
         "int",
         5000,
-        "访问流写库每个分片的流键数（跨策略合并成片）",
+        "访问流写库每组的流键数（按策略边界取整，一条策略不跨组）",
         "access_flow",
     ),
     SettingSpec("DASHBOARD_LINK_WINDOW_HOURS", "runtime", "int", 3, "大屏链路折线窗口（小时），改完下一轮缓存刷新生效", "dashboard"),

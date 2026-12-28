@@ -94,7 +94,7 @@ class AccessFlowHitInline(admin.TabularInline):
     """命中关系只读查看（模型只由访问流重建任务写入）。"""
 
     model = AccessFlowHit
-    fields = ("policy", "policy_hash")
+    fields = ("policy",)
     readonly_fields = fields
     extra = 0
     can_delete = False

@@ -215,10 +215,10 @@ class AccessFlowHit(models.Model):
     """访问流 → 策略上下文的 M2M 关系（一条流被哪些设备的哪些策略命中）。
 
     ``flow_key`` 指向 ``AccessFlow.key_hash``（不是自增 id）：流身份由规范键预先算出，
-    命中关系可以直接批量写入、不需要回查流 id。``policy_hash`` 是该命中写入时的策略
-    签名版本：新版本先以新 hash 写入、切换 ``AccessFlowPolicy.signature`` 后才可见，
-    旧版本命中由查询过滤掉再清理；唯一约束 ``(flow_key, policy, policy_hash)`` 的前缀
-    已覆盖 flow_key 查询。
+    命中关系可以直接批量写入、不需要回查流 id。命中即生效：重建在一组策略的同一事务里
+    「删本组旧命中 → 写新命中 → 切换 ``AccessFlowPolicy.signature``」，不保留历史版本；
+    唯一约束 ``(flow_key, policy)`` 的前缀已覆盖 flow_key 查询，``policy`` 外键默认单列
+    索引负责按策略删除。
     API 的 ``contexts`` / ``device_ids`` / ``policy_ids`` 由本表 join 策略上下文组装。
     """
 
@@ -232,18 +232,16 @@ class AccessFlowHit(models.Model):
         verbose_name="访问流键",
     )
     policy = models.ForeignKey(AccessFlowPolicy, on_delete=models.CASCADE, related_name="flow_hits", verbose_name="策略上下文")
-    policy_hash = models.CharField(max_length=32, blank=True, default="", verbose_name="策略签名版本")
 
     class Meta:
         verbose_name = "访问流命中关系"
         verbose_name_plural = verbose_name
         constraints = (
             models.UniqueConstraint(
-                fields=("flow_key", "policy", "policy_hash"),
+                fields=("flow_key", "policy"),
                 name="uni_accessflow_hit",
             ),
         )
-        indexes = (models.Index(fields=["policy", "policy_hash"], name="idx_af_hit_policy_hash"),)
 
     def __str__(self):
         return f"{self.flow_key_id}: {self.policy}"

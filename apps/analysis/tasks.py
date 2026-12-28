@@ -3,7 +3,7 @@
 访问流重建是 ``core.Task`` 的单阶段任务（任务页可查），任务名与任务类型名的唯一定义处
 分别是 ``settings.ACCESS_FLOW_TASK`` / ``settings.ACCESS_FLOW_TASK_TYPE``；
 worker 在设备锁内对比 configs 当前策略签名与 ``AccessFlowPolicy.signature``（已应用），
-把变化策略的展开结果跨策略合并成固定大小分片批量写库（worker 内线程池并发写分片）。
+把变化策略按策略边界分组批量写库（worker 内线程池并发写各组）。
 软资产大表重建不走 core.Task：成功不打扰、失败由 Celery 记 FAILURE（worker 日志可查）。
 参数取舍与并发模型见 handbook/analysis.md
 """
@@ -61,11 +61,11 @@ def _policy_diff(device) -> tuple[dict[int, str], list[int], list[int]]:
     return current, changed, removed
 
 
-def _apply_policies(device, current: dict[int, str], changed: list[int], *, reset: bool = False):
-    """按跨策略分片写库；返回 ``(flows, hits, 失败列表)``。
+def _apply_policies(device, current: dict[int, str], changed: list[int]):
+    """按策略分组写库；返回 ``(flows, hits, 失败列表)``。
 
-    同策略由设备锁 + 目标签名校验保证串行；分片写库失败不回滚其他已落库命中
-    （签名未切换，重试时 diff 仍会命中它们，重放幂等）。失败交给上层把阶段置失败。
+    同策略由设备锁保证串行；每组事务独立（删本组旧命中 → 写新命中 → 切签名），某组失败
+    只影响该组（签名未切换，重试时 diff 仍会命中它们，重放幂等）。失败交给上层把阶段置失败。
     """
     from analysis.policy_expand import apply_policies
     from configs.signature import device_policies
@@ -93,7 +93,6 @@ def _apply_policies(device, current: dict[int, str], changed: list[int], *, rese
             {policy.pk: current[policy.pk] for policy in policies},
             check_current=True,
             threads=threads,
-            reset=reset,
         )
     except Exception as exc:  # noqa: BLE001 - 收集后统一抛出
         errors.append((0, exc))
@@ -187,7 +186,7 @@ def rebuild_access_flows(self, stage_id):
                 removed_hits, removed_policies = delete_policy_state(device_id, removed)
                 logger.info("设备 %s 删除策略访问流状态: 策略=%d 命中=%d", device.hostname, removed_policies, removed_hits)
 
-            flows, hits, errors = _apply_policies(device, current, changed, reset=force)
+            flows, hits, errors = _apply_policies(device, current, changed)
             if errors:
                 detail = "；".join(f"策略 {policy_pk}: {exc}" if policy_pk else str(exc) for policy_pk, exc in errors)
                 update_stage_status(stage_id, "failed", error_message=detail[:2000])

@@ -1,11 +1,11 @@
 """``/api/analysis/access-flows/``：访问流（策略展开结果）的只读查询。
 
-只返回当前生效版本（``hit.policy_hash == policy.signature`` 且至少有一条命中）的流；
-写库由 worker 按策略/接口直接完成，改数据要重建源头的策略再 ``manage.py rebuild access-flows``。
+只返回至少有一条命中的流（命中即生效，重建在组事务里删旧写新）；
+写库由 worker 按策略直接完成，改数据要重建源头的策略再 ``manage.py rebuild access-flows``。
 过滤参数 ``?device=`` / ``?policy=`` / ``?action=`` / ``?search=`` 都命中索引。
 """
 
-from django.db.models import F, Prefetch
+from django.db.models import Prefetch
 from rest_framework import serializers, viewsets
 from rest_framework.exceptions import ValidationError
 
@@ -42,7 +42,7 @@ class AccessFlowSerializer(serializers.ModelSerializer):
         )
 
     def _active_hits(self, obj: AccessFlow):
-        return [hit for hit in obj.hits.all() if hit.policy_hash == hit.policy.signature]
+        return list(obj.hits.all())
 
     def get_contexts(self, obj: AccessFlow) -> dict[str, dict]:
         return {f"{hit.policy.device_id}:{hit.policy.policy_pk}": hit.policy.context for hit in self._active_hits(obj)}
@@ -65,8 +65,8 @@ class AccessFlowViewSet(viewsets.ReadOnlyModelViewSet):
         device = self._int_param("device")
         policy = self._int_param("policy")
         if device is not None or policy is not None:
-            # 设备/策略过滤由命中侧驱动（只取当前版本命中），避免对全表做相关子查询
-            hits = AccessFlowHit.objects.filter(policy_hash=F("policy__signature"))
+            # 设备/策略过滤由命中侧驱动，避免对全表做相关子查询
+            hits = AccessFlowHit.objects.all()
             if device is not None:
                 hits = hits.filter(policy__device_id=device)
             if policy is not None:
