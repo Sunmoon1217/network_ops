@@ -422,8 +422,9 @@ def apply_policies(
 
     展开前先按估计流数把大策略排前（删除耗时与策略的旧命中数成正比，大组先开工避免小组
     排队等它），再按策略顺序累加，凑满 ``ACCESS_FLOW_SHARD_SIZE`` 个流键切一组（组边界只在
-    策略之间，一条策略的命中不跨组，超大策略单独成组），组内按 ``key_hash`` 排序写；首组
-    同步写，后续组按 ``ACCESS_FLOW_WRITE_THREADS`` 并发。某组失败只影响该组：其签名未切换，
+    策略之间，一条策略的命中不跨组，超大策略单独成组），组内按 ``key_hash`` 排序写；
+    各组立即提交线程池并发（数组按 ``ACCESS_FLOW_WRITE_THREADS``；调用方已在事务内或
+    线程数 ≤ 1 时顺序写）。某组失败只影响该组：其签名未切换，
     下次重建的 diff 仍会命中它，重放幂等。
     """
     policy_list = sorted(policies, key=_policy_flow_estimate, reverse=True)
@@ -455,7 +456,6 @@ def apply_policies(
     stale_count = 0
     pool = None
     in_flight: dict = {}
-    first_written = False
     group_no = 0
 
     def drain_one() -> None:
@@ -505,7 +505,7 @@ def apply_policies(
             drain_one()
 
     def flush(current_group: dict[ComboKey, list[int]], current_pks: list[int]) -> None:
-        nonlocal pool, first_written, group_no, created_flows, total_hits, deleted_hits, switched, stale_count
+        nonlocal pool, group_no, created_flows, total_hits, deleted_hits, switched, stale_count
         if not current_group:
             return
         group_no += 1
@@ -521,14 +521,13 @@ def apply_policies(
             round((group_started - started) * 1000),
         )
         args = (rows_by_pk, target_map, context_map, current_group, current_pks, check_current)
-        if not first_written or worker_threads <= 1:
+        if worker_threads <= 1:
             created, hits, deleted, stale, delete_ms, ensure_ms, insert_ms = _write_group_inline(*args)
             created_flows += created
             total_hits += hits
             deleted_hits += deleted
             switched += len(current_pks) - stale
             stale_count += stale
-            first_written = True
             write_ms = delete_ms + ensure_ms + insert_ms
             logger.info(
                 "[访问流计时] 分组 #%d 完成 设备=%s 键=%d 策略=%d 新建流=%d 命中=%d 删旧命中=%d 过期=%d 删=%dms 查流=%dms 写命中=%dms 排队=0ms 写总=%dms 累计=%dms",

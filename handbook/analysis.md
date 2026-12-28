@@ -99,8 +99,8 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
    `INSERT IGNORE` → 「旧命中有、新命中无」的流 `_refresh_has_hit` 回落 False → 本组流
    `has_hit` 置 True → `bulk_update` 本组 `signature = target, context = 当前上下文`
    （**这一拍切换**）；
-3. 首组同步写（小任务/单事务测试不启线程池），后续组按 `ACCESS_FLOW_WRITE_THREADS`
-   并发写，组间策略互斥；
+3. 各组立即提交线程池并发（`ACCESS_FLOW_WRITE_THREADS` 个 worker、在途最多 2 倍；
+   调用方已在事务内或线程数 ≤ 1 时顺序写），组间策略互斥；
 4. `check_current=True` 时每组事务前校验目标签名仍等于 configs 域当前签名
    （`ConfigSignature`），过期的策略**整组跳过不写**，留给下次重建。
 
@@ -206,7 +206,7 @@ celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，�
     读 ConfigSignature 当前签名 vs AccessFlowPolicy.signature 已应用签名
     → removed：删除策略命中 + 策略快照
     → changed/added：按策略分组、组事务「删本组旧命中 → 写新命中 → 切 signature/context」
-        首组同步写，后续组线程池并发；过期签名策略整组跳过
+        各组立即提交线程池并发；过期签名策略整组跳过
   → 阶段 success（output: flows / hits / policies / removed）或 failed
 ```
 
@@ -220,11 +220,11 @@ celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，�
   重试耗尽时把阶段明确置 `failed`（不再留在 running）；`netops.celery` 的过滤器在 Celery
   日志配置/prefork 子进程初始化后重挂，正常等待的 retry 行不刷屏；
 - **分组并发**：`ACCESS_FLOW_SHARD_SIZE`（默认 5000 流键/组）按策略边界切组（一条策略的
-  命中不跨组，组内按 `key_hash` 排序写）；首组同步写，后续组由 `ACCESS_FLOW_WRITE_THREADS`
-  （默认 4）线程池并发写，每线程独立 Django DB 连接、结束 `connection.close()`。组间共享点
+  命中不跨组，组内按 `key_hash` 排序写）；各组立即提交线程池并发（`ACCESS_FLOW_WRITE_THREADS`
+  默认 4，在途最多 2 倍），每线程独立 Django DB 连接、结束 `connection.close()`。组间共享点
   只有 `AccessFlow` 的唯一 `key_hash`（`INSERT IGNORE` 安全）、`has_hit` 行锁与 InnoDB
-  唯一索引锁等待/死锁（需事务重试）；实测 4 线程与单线程耗时相当（瓶颈在命中表逐行删写），
-  线程数是旋钮不是前提；
+  唯一索引锁等待/死锁（需事务重试）；大策略组按估计流数排前调度（避免小组排队等大组），
+  删除耗与策略旧命中数成正比，总时长由最大组决定；
 - **执行期间配置又变**：每组写前校验 `target == ConfigSignature` 当前值，
   不等则该策略整组跳过不写，新任务按最新签名重建；
 - **投递总开关**：`ACCESS_FLOW_DISPATCH=false` 时配置保存不建任务、已排队任务执行也直接
