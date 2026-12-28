@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from itertools import product
@@ -43,8 +44,6 @@ from configs.signature import service_parts as service_parts
 
 logger = getLogger(__name__)
 
-#: 按 key 分块查已存在流时的块大小（5000 个占位符在 MySQL/PG 上限内）
-_CHUNK = 5000
 #: 流行一次 bulk 写入的批量（流列多，2000 行接近 MySQL 占位符上限）
 _FLOW_WRITE_BATCH = 2000
 #: 命中关系一次 bulk 写入的批量
@@ -201,16 +200,6 @@ def _flow_from_key(key: ComboKey) -> AccessFlow:
     )
 
 
-def _existing_flow_hashes(flow_hashes: Iterable[str]) -> set[str]:
-    """按 ``key_hash`` 批量查已存在的流行（单列 IN，只取一列，不回查自增 id）。"""
-    existing: set[str] = set()
-    hashes = list(dict.fromkeys(flow_hashes))
-    for start in range(0, len(hashes), _CHUNK):
-        chunk = hashes[start : start + _CHUNK]
-        existing.update(AccessFlow.objects.filter(key_hash__in=chunk).order_by().values_list("key_hash", flat=True))
-    return existing
-
-
 def _is_retryable_db_error(exc: Exception) -> bool:
     """并发唯一索引/范围删除常见死锁与锁等待（MySQL 1213/1205、PG 40001/40P01）可重试。"""
     from django.db import OperationalError
@@ -237,17 +226,21 @@ def _with_db_retry(func, attempts: int = 3):
 def _ensure_flow_keys(keys: Iterable[ComboKey]) -> tuple[dict[ComboKey, str], int]:
     """确保本批流键都有 ``AccessFlow`` 行，返回 ``({key: key_hash}, 新建行数)``。
 
-    按 ``key_hash`` 排序后再查/写，批量插入落在唯一索引连续区间，避免随机页写入。
+    按 ``key_hash`` 排序后直接 ``INSERT IGNORE``（不再先查已存在）：已存在的流键被唯一索引
+    静默忽略，省掉存在性查询的往返与回传；新建行数用 MySQL ``ROW_COUNT()`` 统计。
     """
     unique = list(dict.fromkeys(keys))
     flow_keys = {key: flow_key_hash(key) for key in unique}
     unique.sort(key=flow_keys.__getitem__)
-    existing = _existing_flow_hashes(flow_keys[key] for key in unique)
-    created_keys = [key for key in unique if flow_keys[key] not in existing]
-    for start in range(0, len(created_keys), _FLOW_WRITE_BATCH):
-        chunk = created_keys[start : start + _FLOW_WRITE_BATCH]
+    created = 0
+    for start in range(0, len(unique), _FLOW_WRITE_BATCH):
+        chunk = unique[start : start + _FLOW_WRITE_BATCH]
         AccessFlow.objects.bulk_create([_flow_from_key(key) for key in chunk], batch_size=_FLOW_WRITE_BATCH, ignore_conflicts=True)
-    return flow_keys, len(created_keys)
+        if connection.vendor == "mysql":
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT ROW_COUNT()")
+                created += int(cursor.fetchone()[0] or 0)
+    return flow_keys, created
 
 
 def _hit_identity(context_key: str, context: dict) -> tuple[int, int]:
@@ -333,6 +326,22 @@ def _refresh_has_hit(flow_keys: Iterable[str]) -> None:
         AccessFlow.objects.filter(has_hit=True, key_hash__in=chunk).exclude(Exists(has_hit_elsewhere)).update(has_hit=False)
 
 
+def _hits_fingerprint(policy_ids: list[int]) -> tuple[int, int]:
+    """按 policy_id 集合取旧命中的 ``(行数, CRC32 和)``，MySQL 专用；非 MySQL 返回 ``(-1, 0)``。
+
+    与 Python 侧对展开结果的同口径计算比对：行数 + CRC32 和一致则跳过 12 万行回传与内存 diff。
+    """
+    if connection.vendor != "mysql":
+        return (-1, 0)
+    placeholders = ",".join(["%s"] * len(policy_ids))
+    table = AccessFlowHit._meta.db_table
+    sql = f"SELECT COUNT(*), COALESCE(SUM(CRC32(CONCAT(flow_key, ':', policy_id))), 0) FROM {table} WHERE policy_id IN ({placeholders})"
+    with connection.cursor() as cursor:
+        cursor.execute(sql, policy_ids)
+        count, checksum = cursor.fetchone()
+    return int(count), int(checksum) % (1 << 32)
+
+
 def _write_group(
     rows_by_pk: dict[int, AccessFlowPolicy],
     targets: dict[int, str],
@@ -342,11 +351,13 @@ def _write_group(
     *,
     check_current: bool,
 ) -> tuple[int, int, int, int, int, int, int, int]:
-    """一组策略一个事务：读旧命中 → 与展开结果内存 diff → 只删多余、只插新增 → 切换签名。
+    """一组策略一个事务：旧命中与新展开一致则跳过读旧/删插，否则内存 diff 只写差异，最后切签名。
 
-    旧命中集合为空（新设备）或与新展开完全一致（强制重建未变）时，删除与插入都不发生。
-    has_hit 刷新在事务提交后只针对确实变化的流。目标签名已过期的策略不写也不切换，计入
-    ``stale``。返回 ``(新建流, 命中写入数, 删除命中数, 过期策略数, 读旧ms, 删除ms, 查流ms, 写命中ms)``。
+    MySQL 下先比「旧命中集合指纹」（行数 + CRC32 和）：一致时不必回传 12 万旧行（pymysql 逐行解析
+    是秒级开销），直接跳过读旧与 diff；不一致/非 MySQL 才读旧命中做内存 diff。旧命中集合为空
+    （新设备）时差集即全量插入。has_hit 刷新在事务提交后只针对确实变化的流。目标签名已过期的
+    策略不写也不切换，计入 ``stale``。返回
+    ``(新建流, 命中写入数, 删除命中数, 过期策略数, 读旧ms, 删除ms, 查流ms, 写命中ms)``。
     """
     stale = 0
     if check_current:
@@ -366,36 +377,49 @@ def _write_group(
     id_to_pk = {row.pk: row.policy_pk for row in policy_rows}
     old_signatures = {row.pk: row.signature for row in policy_rows}
     old_contexts = {row.pk: row.context for row in policy_rows}
+    key_map = {key: flow_key_hash(key) for key in group}
+    new_crc = 0
+    new_count = 0
+    for key, pks in group.items():
+        digest = key_map[key]
+        for policy_pk in pks:
+            new_count += 1
+            new_crc = (new_crc + zlib.crc32(f"{digest}:{rows_by_pk[policy_pk].pk}".encode("ascii"))) & 0xFFFFFFFF
     read_ms = delete_ms = ensure_ms = insert_ms = 0.0
     old_map: dict[tuple[int, str], int] = {}
+    to_delete_ids: list[int] = []
+    insert_items: list[tuple[str, int]] = []
+    created = 0
     with transaction.atomic():
         read_started = time.perf_counter()
-        for hit_id, flow_key_id, policy_id in (
-            AccessFlowHit.objects.filter(policy_id__in=policy_ids).order_by().values_list("id", "flow_key_id", "policy_id").iterator(chunk_size=5000)
-        ):
-            old_map[(id_to_pk.get(policy_id, policy_id), flow_key_id)] = hit_id
+        old_count, old_crc = _hits_fingerprint(policy_ids)
+        same = old_count == new_count and old_crc == new_crc
+        if not same:
+            for hit_id, flow_key_id, policy_id in (
+                AccessFlowHit.objects.filter(policy_id__in=policy_ids).order_by().values_list("id", "flow_key_id", "policy_id").iterator(chunk_size=5000)
+            ):
+                old_map[(id_to_pk.get(policy_id, policy_id), flow_key_id)] = hit_id
         read_ms = (time.perf_counter() - read_started) * 1000
-        key_map = {key: flow_key_hash(key) for key in group}
-        new_pairs = {(policy_pk, key_map[key]) for key, pks in group.items() for policy_pk in pks}
-        to_delete_ids = [hit_id for pair, hit_id in old_map.items() if pair not in new_pairs]
-        insert_items = sorted(
-            ((key_map[key], policy_pk) for key, pks in group.items() for policy_pk in pks if (policy_pk, key_map[key]) not in old_map),
-        )
-        ensure_started = time.perf_counter()
-        insert_keys = {key for key, pks in group.items() if any((policy_pk, key_map[key]) not in old_map for policy_pk in pks)}
-        created = 0
-        if insert_keys:
-            _insert_key_map, created = _ensure_flow_keys(insert_keys)
-        ensure_ms = (time.perf_counter() - ensure_started) * 1000
-        delete_started = time.perf_counter()
-        for start in range(0, len(to_delete_ids), _DELETE_BATCH):
-            AccessFlowHit.objects.filter(id__in=to_delete_ids[start : start + _DELETE_BATCH]).delete()
-        delete_ms = (time.perf_counter() - delete_started) * 1000
-        insert_started = time.perf_counter()
-        if insert_items:
-            hit_rows = [AccessFlowHit(flow_key_id=flow_key_id, policy_id=rows_by_pk[policy_pk].pk) for flow_key_id, policy_pk in insert_items]
-            AccessFlowHit.objects.bulk_create(hit_rows, batch_size=_HIT_WRITE_BATCH, ignore_conflicts=True)
-        insert_ms = (time.perf_counter() - insert_started) * 1000
+        if not same:
+            new_pairs = {(policy_pk, key_map[key]) for key, pks in group.items() for policy_pk in pks}
+            to_delete_ids = [hit_id for pair, hit_id in old_map.items() if pair not in new_pairs]
+            insert_items = sorted(
+                ((key_map[key], policy_pk) for key, pks in group.items() for policy_pk in pks if (policy_pk, key_map[key]) not in old_map),
+            )
+            ensure_started = time.perf_counter()
+            insert_keys = {key for key, pks in group.items() if any((policy_pk, key_map[key]) not in old_map for policy_pk in pks)}
+            if insert_keys:
+                _insert_key_map, created = _ensure_flow_keys(insert_keys)
+            ensure_ms = (time.perf_counter() - ensure_started) * 1000
+            delete_started = time.perf_counter()
+            for start in range(0, len(to_delete_ids), _DELETE_BATCH):
+                AccessFlowHit.objects.filter(id__in=to_delete_ids[start : start + _DELETE_BATCH]).delete()
+            delete_ms = (time.perf_counter() - delete_started) * 1000
+            insert_started = time.perf_counter()
+            if insert_items:
+                hit_rows = [AccessFlowHit(flow_key_id=flow_key_id, policy_id=rows_by_pk[policy_pk].pk) for flow_key_id, policy_pk in insert_items]
+                AccessFlowHit.objects.bulk_create(hit_rows, batch_size=_HIT_WRITE_BATCH, ignore_conflicts=True)
+            insert_ms = (time.perf_counter() - insert_started) * 1000
         for row in policy_rows:
             row.signature = targets[row.policy_pk]
             row.context = contexts[row.policy_pk]

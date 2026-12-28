@@ -94,13 +94,16 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 旧命中、要么看到新命中：
 
 1. 批量取/建这批策略的 `AccessFlowPolicy` 行（新建时以 `signature=""` 占位）；
-2. 组事务：读本组旧命中 `(id, flow_key, policy)` → 展开得到新命中集合 → **内存 diff**：
-   只删「旧有新无」的多余命中（按主键 id 分批 `DELETE`）、只插「新有旧无」的命中
-   （`AccessFlow` 只对新增命中的流键 `_ensure_flow_keys`；命中 `(flow_key, policy_id)`
-   `INSERT IGNORE`）→ 签名/上下文有变化的行 `bulk_update` 本组
+2. 组事务：**MySQL 下先比旧命中集合指纹**（`SELECT COUNT(*), SUM(CRC32(CONCAT(flow_key, ':',
+   policy_id))) WHERE policy_id IN (...)`，与 Python 侧对新展开的同口径 CRC32 和对比）——
+   一致则**跳过读旧与 diff**（省 12 万行经 pymysql 逐行解析的秒级客户端开销），直接到切签名；
+   不一致/非 MySQL 时读本组旧命中 `(id, flow_key, policy)` → 展开得到新命中集合 →
+   **内存 diff**：只删「旧有新无」的多余命中（按主键 id 分批 `DELETE`）、只插「新有旧无」的
+   命中（`AccessFlow` 对新增命中的流键直接 `INSERT IGNORE`，不先查已存在；命中
+   `(flow_key, policy_id)` `INSERT IGNORE`）；签名/上下文有变化的行 `bulk_update` 本组
    `signature = target, context = 当前上下文`（**这一拍切换**）。旧命中与新展开一致
-   （强制重建且内容未变）时**删除、插入、查流、签名写全部为零**；
-   新设备旧命中集合为空，退化为全量插入；
+   （强制重建且内容未变）时**删除、插入、查流、签名写全部为零**；新设备旧命中集合为空，
+   退化为全量插入；
    - 事务提交后只对变化的流刷 `has_hit`：新增命中的流置 True，「旧有新无」的流按
      `NOT EXISTS` 回落 False（单条 UPDATE，无竞争窗口）；放事务外是为了不在事务内长期
      持有 `AccessFlow` 行 X 锁（与并发组插命中时的外键 S 锁互卡出死锁）；

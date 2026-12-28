@@ -1003,3 +1003,24 @@ def test_reapply_unchanged_writes_no_hits():
     assert second.deleted_hits == 0, "没有多余命中可删"
     assert second.switched == 1
     assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 1
+
+
+@pytest.mark.django_db
+def test_hits_fingerprint_matches_python_crc():
+    """MySQL 侧的 COUNT + SUM(CRC32(CONCAT(flow_key, ':', policy_id))) 与 Python 侧同口径。"""
+    import zlib
+
+    from analysis.policy_expand import _hits_fingerprint
+
+    device = _device("_t_af_fingerprint")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    rebuild_device(device)
+    row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy.pk)
+    hit = AccessFlowHit.objects.get(policy=row)
+    expected = zlib.crc32(f"{hit.flow_key_id}:{row.pk}".encode("ascii")) & 0xFFFFFFFF
+
+    count, checksum = _hits_fingerprint([row.pk])
+
+    assert count == 1
+    assert checksum == expected
