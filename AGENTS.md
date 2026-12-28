@@ -236,8 +236,10 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   docs 业务域）；UI 资源走 sidecar（内网不通外网），权限由 `DJANGO_API_DOCS_REQUIRE_LOGIN` 控制。
   见 [`handbook/api.md`](handbook/api.md)。
 - **业务日志**：`LOGGING` 只给项目命名空间（core/ingest/assets/analysis/docs/llmtools/netops）
-  装 stderr handler，级别 `DJANGO_LOG_LEVEL`（默认 INFO）；**不动 root**（celery 会 hijack）、
-  `propagate` 保持 True（`caplog` 仍可捕获）。
+  装 stderr handler，级别 `DJANGO_LOG_LEVEL`（默认 INFO）；**不动 root**、
+  `propagate` 保持 True（`caplog` 仍可捕获）；celery 侧由 `netops/celery.py` 的
+  `setup_logging` 接收器接管（否则 hijack root 会和项目 handler 各打一次，worker 日志
+  每条重复两遍）。细节：[`handbook/settings.md`](handbook/settings.md)「LOGGING」节。
 - **DeviceConfig 解析入库在创建点显式投递**：后台新增经 `configs.hooks` 在事务提交后投「导入配置」Task；
   **批量导入**按份建 Task，阶段里跑同一条 pipeline。模型 `save()` 不再有隐式联动。
 - **部署**：app 直接对外（`WEB_PORT` 映射容器内 8000，`--bind 0.0.0.0:8000` 写死在 app.sh）；
