@@ -156,7 +156,7 @@ def collect_device_flows(device) -> list[dict]:
             bucket = merged.setdefault(key, {"key": key, "contexts": {}})
             bucket["contexts"].update(flow["contexts"])
     expand_ms = (time.perf_counter() - expand_started) * 1000
-    logger.info(
+    logger.debug(
         "[访问流计时] 设备=%s 策略=%d 组合=%d 查询=%dms 展开=%dms",
         device.hostname,
         len(policy_list),
@@ -471,7 +471,7 @@ def apply_policies(
         # 调用方已持有事务时工作线程看不到未提交数据/会等锁，强制顺序写
         worker_threads = 1
     started = time.perf_counter()
-    logger.info(
+    logger.debug(
         "[访问流计时] 分组写库开始 设备=%s 策略=%d 组大小=%d 线程=%d",
         device.hostname,
         len(policy_list),
@@ -514,7 +514,7 @@ def apply_policies(
         stale_count += stale
         total_ms = round((time.perf_counter() - meta["started"]) * 1000)
         write_ms = read_ms + delete_ms + ensure_ms + insert_ms
-        logger.info(
+        logger.debug(
             "[访问流计时] 分组 #%d 完成 设备=%s 键=%d 策略=%d 新建流=%d 命中=%d 删旧命中=%d 过期=%d 读旧=%dms 删=%dms 查流=%dms 写命中=%dms 排队=%dms 写总=%dms 累计=%dms",
             meta["number"],
             device.hostname,
@@ -544,7 +544,7 @@ def apply_policies(
         group_no += 1
         keys = len(current_group)
         group_started = time.perf_counter()
-        logger.info(
+        logger.debug(
             "[访问流计时] 分组 #%d 开始 设备=%s 键=%d 策略=%d 累计流=%d 累计=%dms",
             group_no,
             device.hostname,
@@ -562,7 +562,7 @@ def apply_policies(
             switched += len(current_pks) - stale
             stale_count += stale
             write_ms = read_ms + delete_ms + ensure_ms + insert_ms
-            logger.info(
+            logger.debug(
                 "[访问流计时] 分组 #%d 完成 设备=%s 键=%d 策略=%d 新建流=%d 命中=%d 删旧命中=%d 过期=%d 读旧=%dms 删=%dms 查流=%dms 写命中=%dms 排队=0ms 写总=%dms 累计=%dms",
                 group_no,
                 device.hostname,
@@ -617,7 +617,7 @@ def apply_policies(
         if pool is not None:
             pool.shutdown(wait=True, cancel_futures=not successful)
 
-    logger.info(
+    logger.debug(
         "[访问流计时] 设备=%s 分组写库 策略=%d 流=%d 新建流=%d 命中=%d 切换=%d 过期=%d 删旧命中=%d 分组=%d 耗时=%dms",
         device.hostname,
         len(policy_list),
@@ -692,7 +692,7 @@ def remove_device_context(device_id: int) -> int:
     started = time.perf_counter()
     pks = list(AccessFlowPolicy.objects.filter(device_id=device_id).values_list("policy_pk", flat=True))
     deleted_hits, deleted_policies = delete_policy_state(device_id, pks)
-    logger.info(
+    logger.debug(
         "[访问流计时] 摘残留 设备=%d 删除命中=%d 删除策略=%d 耗时=%dms",
         device_id,
         deleted_hits,

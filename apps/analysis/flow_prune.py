@@ -72,7 +72,7 @@ def prune_orphan_flows(
                 break
             if sleep_seconds:
                 time.sleep(sleep_seconds)
-    logger.info(
+    logger.debug(
         "[访问流计时] 空流回收 删除=%d 批=%d 冷却天数=%d 耗时=%dms",
         total,
         batches,

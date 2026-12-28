@@ -99,7 +99,7 @@ def _apply_policies(device, current: dict[int, str], changed: list[int]):
 
     total_flows = result.flows if result else 0
     total_hits = result.hits if result else 0
-    logger.info(
+    logger.debug(
         "[访问流计时] 设备=%s 策略写库完成 变化策略=%d 线程=%d 流=%d 命中=%d 失败=%d 耗时=%dms",
         device.hostname,
         len(policies),
