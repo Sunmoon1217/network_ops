@@ -1,206 +1,149 @@
-"""策略展开：把 Policy 的 src/dst/service 三个 M2M 展开成访问流（AccessFlow）并合并入库。
+"""策略展开与策略级写库：把 Policy 的 src/dst/service 三个 M2M 展开成访问流并落库。
 
-三个维度是笛卡尔积（≈343 行/策略），同一条访问流又可能出现在多台设备/多条策略上——
-所以唯一键是归一化后的**十一元组**（地址三段 ×2 + protocol/port/port2/service_name + action），
-策略上下文快照拆在 ``AccessFlowPolicy``（每策略一份），命中关系拆在 ``AccessFlowHit``（``flow + policy``）。
+写库模型（2026-12）：按策略分组、组内事务「读旧命中 → 内存 diff → 只写差异再切签名」：
 
-写库是**先查后合并 + bulk**，**只给单写者用**（只有 access_flow_consumer 写 AccessFlow），
-所以不需要 ON CONFLICT / 行锁。键语义、归一规则与同步语义见 handbook/analysis.md
+- 待写策略按估计流数降序排列（大策略先开工），再按顺序累加展开流键，凑满
+  ``ACCESS_FLOW_SHARD_SIZE`` 个流键切一组（组边界只在策略之间，一条策略的全部命中始终
+  落在同一组，超大策略单独成组）；
+- 每组一个事务：读本组旧命中 ``(id, flow_key, policy)`` → 与新展开集合内存 diff →
+  只删「旧有新无」的多余命中、只插「新有旧无」的命中（``INSERT IGNORE``，按 ``key_hash``
+  排序）→ 更新本组 ``AccessFlowPolicy.signature/context``；旧命中与新展开一致（如强制重建
+  且内容未变）时删除和插入都为零；
+- 事务提交后只对变化的流刷 ``has_hit``（新增命中置 True、删除后无命中的流回落 False）；
+- 组间策略互斥，可多线程并发（写线程连接 READ COMMITTED + MySQL 关外键检查）；
+  某组失败只影响该组（签名未切换，下次 diff 重做，重放幂等）；
+- 目标签名已过期（configs 当前签名又变了）的策略跳过不写，留给下次重建；
+- ``AccessFlow`` 流表不删，空流由查询按 ``has_hit`` 过滤；
+- ``AccessFlowPolicy.signature`` 同时是 worker 增量对比的「已应用签名」基线。
+
+键语义、归一规则与增量链路见 handbook/analysis.md
 """
 
 from __future__ import annotations
 
-import ipaddress
 import time
+import zlib
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from itertools import product
 from logging import getLogger
-from typing import Any, Iterable
+from typing import Iterable
 
-from django.db import transaction
-from django.db.models import Count, Prefetch, Q
-from django.utils import timezone
+from django.db import connection, transaction
+from django.db.models import Exists, OuterRef
 
-from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy
+from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy, flow_key_hash
+from configs.signature import ANY, current_policy_signatures, is_domain_part, object_hash, policy_hash
+from configs.signature import ANY_ADDR as ANY_ADDR
+from configs.signature import ComboKey as ComboKey
+from configs.signature import context_of as _context_of
+from configs.signature import device_policies as _device_policies
+from configs.signature import dim_parts as _dim_parts
+from configs.signature import policy_action as _policy_action
+from configs.signature import service_parts as service_parts
 
 logger = getLogger(__name__)
 
-#: 协议维度的「任意」哨兵（protocol 字段的合法取值之一）
-ANY = "any"
-
-#: 地址维度的「任意」哨兵三段：0.0.0.0/0。与显式的 0.0.0.0/0 子网同键——语义本就
-#: 相同，聚到一行是期望行为（见 AccessFlow 的 docstring）
-ANY_ADDR: tuple[str, int, str] = ("0.0.0.0", 0, "")
-
-#: 按 key 分块查已存在行时的块大小：OR 出上千个键会把 SQL 撑爆
-_CHUNK = 500
-#: 命中关系一次 bulk 写入/更新的批量
-_HIT_BATCH = 500
-_KEY_FIELDS = (
-    "src_ip",
-    "src_prefix",
-    "src_range_end",
-    "dst_ip",
-    "dst_prefix",
-    "dst_range_end",
-    "protocol",
-    "port",
-    "port2",
-    "service_name",
-    "action",
-)
-
-#: 归一化后的地址三段：(ip, 前缀长度, 范围结束地址)
-AddrPart = tuple[str, int, str]
-#: 唯一键十一元组：(源ip, 源前缀, 源范围尾, 目的ip, 目的前缀, 目的范围尾,
-#: 协议, 起始端口, 结束端口, 占位服务名, 动作)——占位服务名是「解析依据为服务名」
-#: 的内置/无定义段服务的键位（protocol 固定 any、端口两段空），非占位流恒为空串
-ComboKey = tuple[str, int, str, str, int, str, str, str, str, str, str]
+#: 流行一次 bulk 写入的批量（流列多，2000 行接近 MySQL 占位符上限）
+_FLOW_WRITE_BATCH = 2000
+#: 命中关系一次 bulk 写入的批量
+_HIT_WRITE_BATCH = 5000
+#: 回落无命中空流 has_hit 的批量
+_DELETE_BATCH = 5000
+#: 策略快照 bulk_update 批量
+_POLICY_UPDATE_BATCH = 500
+#: 写库每组默认流键数（运行级配置 ACCESS_FLOW_SHARD_SIZE 可覆盖）
+_DEFAULT_WRITE_BATCH = 5000
 
 
-def _canon_ip(value: Any) -> str | None:
-    """IP 规范化：IPv6 大小写/压缩写法必须落到同一个键。委托给 ``netops.utils.ip``。"""
-    from netops.utils.ip import canon_ip_or_none
+@dataclass
+class PolicyApplyResult:
+    """一条策略写库结果。"""
 
-    return canon_ip_or_none(value)
-
-
-def _host_part(ip: str) -> AddrPart:
-    """单 IP → 三段（前缀长度按地址族取满：v4=32、v6=128）。"""
-    return (ip, 32 if ipaddress.ip_address(ip).version == 4 else 128, "")
+    flows: int = 0
+    created_flows: int = 0
+    hits: int = 0
+    applied: bool = True
 
 
-def _addr_parts(book) -> list[AddrPart]:
-    """一条 AddressBook 记录 → 归一化后的地址三段列表（组会展开成多个成员）。"""
-    kind = book.address_type
-    if kind == "host":
-        ip = _canon_ip(book.ip_address)
-        return [_host_part(ip)] if ip else [ANY_ADDR]
-    if kind == "subnet":
-        if book.ip_address and book.ip_netmask is not None:
-            try:
-                network = ipaddress.ip_network(f"{book.ip_address}/{book.ip_netmask}", strict=False)
-                return [(str(network.network_address), network.prefixlen, "")]
-            except ValueError:
-                pass
-        ip = _canon_ip(book.ip_address)
-        return [_host_part(ip)] if ip else [ANY_ADDR]
-    if kind == "range":
-        start, end = _canon_ip(book.ip_start), _canon_ip(book.ip_end)
-        # range 没有前缀语义，prefix 固定 0；区分度靠 range_end 非空
-        return [(start, 0, end)] if start and end else [ANY_ADDR]
-    if kind == "addressbook":
-        # 组展开成成员；空组（占位记录或解析还没填内容）按 any——宁可标「任意」也不丢策略
-        parts: list[AddrPart] = []
-        seen: set[AddrPart] = set()
-        for child in book.children.all():
-            for part in _addr_parts(child):
-                if part not in seen:
-                    seen.add(part)
-                    parts.append(part)
-        return parts or [ANY_ADDR]
-    return [ANY_ADDR]
+@dataclass
+class PoliciesApplyResult:
+    """一批策略（分组写库）结果。"""
+
+    flows: int = 0
+    created_flows: int = 0
+    hits: int = 0
+    switched: int = 0
+    stale: int = 0
+    deleted_hits: int = 0
 
 
-def _dim_parts(books: Iterable) -> list[AddrPart]:
-    """一个地址维度（M2M 查询集）→ 去重后的三段列表；空维度回退 ``[ANY_ADDR]``。"""
-    parts: list[AddrPart] = []
-    seen: set[AddrPart] = set()
-    for book in books:
-        for part in _addr_parts(book):
-            if part not in seen:
-                seen.add(part)
-                parts.append(part)
-    return parts or [ANY_ADDR]
+def _source_parts(policy) -> list:
+    """源地址维度：域名不合法（源侧不支持域名），过滤后为空则整条策略不展开。
 
-
-def service_parts(service) -> tuple[str, str, str, str]:
-    """一条 Service → ``(protocol, port, port2, service_name)``。
-
-    protocol 取值与 ``Service.protocol`` 同一套（空值归 any）；port2 表示范围结束，
-    与 port 相同或为空时归一成空串（``80-80`` 就是单端口）；icmp 等无端口的服务
-    两段皆空。端口归一委托 ``netops.utils.ports.normalize_port``。
-
-    占位记录（内置服务 / 服务组等没有定义段的引用）以**服务名**作为解析依据：
-    返回 ``(any, "", "", 名字)``——名字进键，不与真正的 any 流混键、审计口径
-    不被放大；协议字段恒 any 是「解析不出协议端口」的忠实表达。
+    源地址组本身为空时仍按旧的 any 兜底；非空但成员全是域名/解析不出时返回空列表，
+    由调用方跳过（不能放大成任意源）。
     """
-    from netops.utils.ports import normalize_port
-
-    if service.placeholder:
-        return (ANY, "", "", str(service.name).strip().lower())
-
-    protocol = str(service.protocol or "").strip().lower() or ANY
-    if protocol == "icmp":
-        # ICMP 无端口语义：存量行可能带着模板误抓的 type 值（icmp/8），出口处统一归空，
-        # 保证这条流与其它设备真正的 icmp 行同键聚合
-        return (protocol, "", "", "")
-    port, port2 = normalize_port(service.port, service.port2)
-    return (protocol, port, port2, "")
+    books = list(policy.source_addresses.all())
+    parts = _dim_parts(books)
+    if not books or not any(is_domain_part(part) for part in parts):
+        return parts
+    ip_parts = [part for part in parts if not is_domain_part(part)]
+    if not ip_parts:
+        logger.warning("策略 %s(%s) 源地址仅含域名，已跳过展开", policy.pk, policy.policy_id)
+        return []
+    logger.warning("策略 %s(%s) 源地址含域名成员，已忽略域名部分", policy.pk, policy.policy_id)
+    return ip_parts
 
 
-def _context_of(policy) -> dict[str, Any]:
-    """一条策略 → 它在这行 contexts 里的载荷（设备信息冗余进来，查询时免 join）。"""
-    return {
-        "device_id": policy.device_id,
-        "hostname": policy.device.hostname,
-        "policy_pk": policy.pk,
-        # Policy.policy_id 是设备内的策略编号（与 pk 不是一回事），两个都留
-        "policy_id": policy.policy_id,
-        "name": policy.name,
-        "action": policy.action,
-        "order": policy.order,
-        "enabled": policy.enabled,
-    }
+def _policy_flow_estimate(policy) -> int:
+    """策略展开流数的粗略估计（源成员数 × 目的成员数 × 服务数），只用于把大策略排前调度。
 
-
-def _device_policies(device):
-    """一台设备的策略查询集（prefetch 地址组与端口定义，按 order 排序）。"""
-    from configs.models import AddressBook, Policy
-
-    return (
-        Policy.objects.filter(device=device)
-        .select_related("device")
-        .prefetch_related(
-            # 组成员要随组一起取，否则 _addr_parts 里逐本书查 children 是 N+1
-            Prefetch("source_addresses", queryset=AddressBook.objects.prefetch_related("children")),
-            Prefetch("destination_addresses", queryset=AddressBook.objects.prefetch_related("children")),
-            "services",
-        )
-        .order_by("order")
-    )
+    走 ``device_policies`` 的 prefetch 缓存不额外查库；地址组按 1 个成员计，只求量级正确。
+    """
+    sources = len(policy.source_addresses.all())
+    destinations = len(policy.destination_addresses.all())
+    services = len(policy.services.all()) or 1
+    return max(1, sources * destinations * services)
 
 
 def iter_policy_flows(policy):
     """一条策略 → 流式笛卡尔积；逐条产出 ``{"key", "contexts"}``，不整批物化。"""
-    sources = _dim_parts(policy.source_addresses.all())
+    sources = _source_parts(policy)
+    if not sources:
+        return
     destinations = _dim_parts(policy.destination_addresses.all())
     services = list(dict.fromkeys(service_parts(s) for s in policy.services.all())) or [(ANY, "", "", "")]
 
     context_key = f"{policy.device_id}:{policy.pk}"
     context = _context_of(policy)
-    # action 归一进键：模型 choices 管不到「没走序列化器的手工数据」，与端口归一
-    # 同哲学——出口处兜一次底，键值恒为小写 allow/deny
-    action = str(policy.action or "allow").strip().lower() or "allow"
-    if action not in ("allow", "deny"):
-        action = "allow"
+    action = _policy_action(policy)
     for source, destination, service in product(sources, destinations, services):
         yield {"key": (*source, *destination, *service, action), "contexts": {context_key: context}}
 
 
 def expand_policy(policy) -> list[dict]:
-    """一条策略 → 笛卡尔积展开结果列表（测试 / 小规模调用；流式投递用 iter_policy_flows）。"""
+    """一条策略 → 笛卡尔积展开结果列表（测试 / 小规模调用；流式写库用 iter_policy_flows）。"""
     return list(iter_policy_flows(policy))
 
 
 def iter_device_flows(device):
-    """一台设备 → 逐策略流式展开的流条目（不整机合并，投递侧按片消费）。"""
+    """一台设备 → 逐策略流式展开的流条目（兼容/诊断用，不整机合并）。"""
     for policy in _device_policies(device):
         yield from iter_policy_flows(policy)
 
 
+def iter_selected_flows(device, policy_pks: Iterable[int]):
+    """只展开指定 pk 的策略（测试 / 增量工具用）。"""
+    pks = list(dict.fromkeys(policy_pks))
+    if not pks:
+        return
+    for policy in _device_policies(device).filter(pk__in=pks):
+        yield from iter_policy_flows(policy)
+
+
 def collect_device_flows(device) -> list[dict]:
-    """一台设备的全部策略 → 按唯一键聚合后的展开结果（--sync / 重建用）。"""
-    # 计时口径：查询 = 主表 + prefetch 取数，展开 = 笛卡尔积 + 聚合（纯 CPU）
+    """一台设备的全部策略 → 按唯一键聚合后的展开结果（测试 / 诊断用）。"""
     started = time.perf_counter()
     policy_list = list(_device_policies(device))
     query_ms = (time.perf_counter() - started) * 1000
@@ -224,43 +167,9 @@ def collect_device_flows(device) -> list[dict]:
     return list(merged.values())
 
 
-def _row_key(row: AccessFlow) -> ComboKey:
-    return (
-        row.src_ip,
-        row.src_prefix,
-        row.src_range_end,
-        row.dst_ip,
-        row.dst_prefix,
-        row.dst_range_end,
-        row.protocol,
-        row.port,
-        row.port2,
-        row.service_name,
-        row.action,
-    )
-
-
-def _key_query(keys: list[ComboKey]) -> Q:
-    query = Q()
-    for key in keys:
-        query |= Q(
-            src_ip=key[0],
-            src_prefix=key[1],
-            src_range_end=key[2],
-            dst_ip=key[3],
-            dst_prefix=key[4],
-            dst_range_end=key[5],
-            protocol=key[6],
-            port=key[7],
-            port2=key[8],
-            service_name=key[9],
-            action=key[10],
-        )
-    return query
-
-
 def _flow_from_key(key: ComboKey) -> AccessFlow:
     return AccessFlow(
+        key_hash=flow_key_hash(key),
         src_ip=key[0],
         src_prefix=key[1],
         src_range_end=key[2],
@@ -275,29 +184,47 @@ def _flow_from_key(key: ComboKey) -> AccessFlow:
     )
 
 
-def _fetch_flow_ids(keys: list[ComboKey]) -> dict[ComboKey, int]:
-    """按流键分块查主键映射（只取 id + 键字段，不物化 ORM 实例）。"""
-    mapping: dict[ComboKey, int] = {}
-    for start in range(0, len(keys), _CHUNK):
-        chunk = keys[start : start + _CHUNK]
-        for row in AccessFlow.objects.filter(_key_query(chunk)).values_list("id", *_KEY_FIELDS):
-            flow_id = int(row[0])
-            key: ComboKey = tuple(row[1:])  # type: ignore[assignment]
-            mapping[key] = flow_id
-    return mapping
+def _is_retryable_db_error(exc: Exception) -> bool:
+    """并发唯一索引/范围删除常见死锁与锁等待（MySQL 1213/1205、PG 40001/40P01）可重试。"""
+    from django.db import OperationalError
+
+    if not isinstance(exc, OperationalError):
+        return False
+    text = str(exc).lower()
+    return any(marker in text for marker in ("deadlock", "lock wait timeout", "database is locked", "could not serialize", "40001", "40p01", "1213", "1205"))
 
 
-def _ensure_flows(merged: dict[ComboKey, dict]) -> tuple[dict[ComboKey, int], set[ComboKey]]:
-    """确保本批流键都有 AccessFlow 行，返回 ``(key→id 映射, 新建键集合)``。"""
-    keys = list(merged)
-    flow_ids = _fetch_flow_ids(keys)
-    created_keys = {key for key in keys if key not in flow_ids}
-    missing = list(created_keys)
-    for start in range(0, len(missing), _CHUNK):
-        chunk = missing[start : start + _CHUNK]
-        AccessFlow.objects.bulk_create([_flow_from_key(key) for key in chunk], batch_size=_CHUNK)
-        flow_ids.update(_fetch_flow_ids(chunk))
-    return flow_ids, created_keys
+def _with_db_retry(func, attempts: int = 3):
+    """对可重试的数据库死锁/锁等待做短退避重试（事务已整体回滚，调用方重入即可）。"""
+    for attempt in range(attempts):
+        try:
+            return func()
+        except Exception as exc:  # noqa: BLE001 - 只重试明确可重试的 DB 异常
+            if attempt == attempts - 1 or not _is_retryable_db_error(exc):
+                raise
+            logger.warning("数据库可重试错误（第 %d/%d 次）: %s", attempt + 1, attempts, exc)
+            time.sleep(0.05 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
+def _ensure_flow_keys(keys: Iterable[ComboKey]) -> tuple[dict[ComboKey, str], int]:
+    """确保本批流键都有 ``AccessFlow`` 行，返回 ``({key: key_hash}, 新建行数)``。
+
+    按 ``key_hash`` 排序后直接 ``INSERT IGNORE``（不再先查已存在）：已存在的流键被唯一索引
+    静默忽略，省掉存在性查询的往返与回传；新建行数用 MySQL ``ROW_COUNT()`` 统计。
+    """
+    unique = list(dict.fromkeys(keys))
+    flow_keys = {key: flow_key_hash(key) for key in unique}
+    unique.sort(key=flow_keys.__getitem__)
+    created = 0
+    for start in range(0, len(unique), _FLOW_WRITE_BATCH):
+        chunk = unique[start : start + _FLOW_WRITE_BATCH]
+        AccessFlow.objects.bulk_create([_flow_from_key(key) for key in chunk], batch_size=_FLOW_WRITE_BATCH, ignore_conflicts=True)
+        if connection.vendor == "mysql":
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT ROW_COUNT()")
+                created += int(cursor.fetchone()[0] or 0)
+    return flow_keys, created
 
 
 def _hit_identity(context_key: str, context: dict) -> tuple[int, int]:
@@ -327,270 +254,518 @@ def _merge_flows(flows: Iterable[dict]) -> dict[ComboKey, dict]:
     return merged
 
 
-def _desired_policy_contexts(merged: dict[ComboKey, dict]) -> dict[tuple[int, int], dict]:
-    """本批涉及的 ``(device_id, policy_pk) → 策略上下文快照``。"""
-    desired: dict[tuple[int, int], dict] = {}
-    for bucket in merged.values():
-        for context_key, context in bucket["contexts"].items():
-            desired[_hit_identity(context_key, context)] = context
-    return desired
+def _write_batch_size() -> int:
+    """每批写入流条数（运行级配置；非法值回落默认）。"""
+    from core import config
+
+    try:
+        value = config.get_int("ACCESS_FLOW_SHARD_SIZE")
+    except Exception:
+        return _DEFAULT_WRITE_BATCH
+    return value if value > 0 else _DEFAULT_WRITE_BATCH
 
 
-def _fetch_policy_map(device_ids: list[int]) -> dict[tuple[int, int], tuple[int, dict]]:
-    mapping: dict[tuple[int, int], tuple[int, dict]] = {}
-    rows = AccessFlowPolicy.objects.filter(device_id__in=device_ids).values_list("id", "device_id", "policy_pk", "context")
-    for row in rows:
-        mapping[(int(row[1]), int(row[2]))] = (int(row[0]), row[3])
-    return mapping
+def _ensure_policy_rows(device_id: int, policy_pks: Iterable[int]) -> dict[int, AccessFlowPolicy]:
+    """批量取/建策略上下文行；新建行先以空 signature/context 占位。"""
+    pks = list(dict.fromkeys(int(pk) for pk in policy_pks))
+    if not pks:
+        return {}
+    rows = {row.policy_pk: row for row in AccessFlowPolicy.objects.filter(device_id=device_id, policy_pk__in=pks)}
+    missing = [pk for pk in pks if pk not in rows]
+    if missing:
+        AccessFlowPolicy.objects.bulk_create(
+            [AccessFlowPolicy(device_id=device_id, policy_pk=pk, context={}, signature="") for pk in missing],
+            batch_size=500,
+            ignore_conflicts=True,
+        )
+        rows = {row.policy_pk: row for row in AccessFlowPolicy.objects.filter(device_id=device_id, policy_pk__in=pks)}
+    return rows
 
 
-def _ensure_policies(merged: dict[ComboKey, dict]) -> tuple[dict[tuple[int, int], int], set[int]]:
-    """确保本批策略上下文快照存在且内容最新，返回 ``(key→id 映射, 内容变更的 id 集合)``。"""
-    desired = _desired_policy_contexts(merged)
-    if not desired:
-        return {}, set()
-    device_ids = sorted({device_id for device_id, _policy_pk in desired})
-    existing = _fetch_policy_map(device_ids)
-    to_create: list[AccessFlowPolicy] = []
-    to_update: list[AccessFlowPolicy] = []
-    changed_ids: set[int] = set()
-    for (device_id, policy_pk), context in desired.items():
-        found = existing.get((device_id, policy_pk))
-        if found is None:
-            to_create.append(AccessFlowPolicy(device_id=device_id, policy_pk=policy_pk, context=context))
-            continue
-        policy_row_id, old_context = found
-        if old_context != context:
-            to_update.append(AccessFlowPolicy(pk=policy_row_id, context=context))
-            changed_ids.add(policy_row_id)
-    if to_create:
-        AccessFlowPolicy.objects.bulk_create(to_create, batch_size=_HIT_BATCH)
-        existing = _fetch_policy_map(device_ids)
-    if to_update:
-        AccessFlowPolicy.objects.bulk_update(to_update, ["context"], batch_size=_HIT_BATCH)
-    policy_map = {pair: value[0] for pair, value in existing.items() if pair in desired}
-    return policy_map, changed_ids
+def _write_threads() -> int:
+    """写库分组并发线程数（运行级配置；非法值回落 4）。"""
+    from core import config
+
+    try:
+        value = config.get_int("ACCESS_FLOW_WRITE_THREADS")
+    except Exception:
+        return 4
+    return value if value > 0 else 4
 
 
-def _upsert_hits(
-    flow_ids: dict[ComboKey, int],
-    policy_map: dict[tuple[int, int], int],
-    merged: dict[ComboKey, dict],
-    new_flow_ids: set[int],
-) -> set[int]:
-    """合并 M2M 关系，返回新增了关系的已存在流行集合。"""
-    keys = list(merged)
-    touched: set[int] = set()
-    for start in range(0, len(keys), _CHUNK):
-        chunk = keys[start : start + _CHUNK]
-        desired: set[tuple[int, int]] = set()
-        for key in chunk:
-            flow_id = flow_ids[key]
-            for context_key, context in merged[key]["contexts"].items():
-                device_id, policy_pk = _hit_identity(context_key, context)
-                desired.add((flow_id, policy_map[(device_id, policy_pk)]))
-        if not desired:
-            continue
-        chunk_flow_ids = sorted({flow_id for flow_id, _policy_id in desired})
-        existing = {(int(row[0]), int(row[1])) for row in AccessFlowHit.objects.filter(flow_id__in=chunk_flow_ids).values_list("flow_id", "policy_id")}
-        to_create: list[AccessFlowHit] = []
-        for flow_id, policy_row_id in desired:
-            if (flow_id, policy_row_id) in existing:
-                continue
-            to_create.append(AccessFlowHit(flow_id=flow_id, policy_id=policy_row_id))
-            if flow_id not in new_flow_ids:
-                touched.add(flow_id)
-        if to_create:
-            AccessFlowHit.objects.bulk_create(to_create, batch_size=_HIT_BATCH)
-    return touched
+def _mark_has_hit_true(flow_keys: Iterable[str]) -> None:
+    """把一批流的 ``has_hit`` 置 True（命中写入并切换生效后调用）。"""
+    keys = list(dict.fromkeys(str(key) for key in flow_keys if key))
+    for start in range(0, len(keys), _DELETE_BATCH):
+        chunk = keys[start : start + _DELETE_BATCH]
+        AccessFlow.objects.filter(key_hash__in=chunk, has_hit=False).update(has_hit=True)
 
 
-def _touch_flows(flow_ids: Iterable[int]) -> int:
-    """刷新流行 updated_at（bulk_update 不走 pre_save），返回实际触及的 id 数。"""
-    ids = sorted({flow_id for flow_id in flow_ids})
-    if not ids:
-        return 0
-    now = timezone.now()
-    for start in range(0, len(ids), _CHUNK):
-        chunk = ids[start : start + _CHUNK]
-        AccessFlow.objects.filter(pk__in=chunk).update(updated_at=now)
-    return len(ids)
+def _refresh_has_hit(flow_keys: Iterable[str]) -> None:
+    """把已无任何命中的流 ``has_hit`` 回落 False（``NOT EXISTS`` 单条 UPDATE，无竞态窗口）。"""
+    keys = list(dict.fromkeys(str(key) for key in flow_keys if key))
+    has_hit_elsewhere = AccessFlowHit.objects.filter(flow_key_id=OuterRef("key_hash"))
+    for start in range(0, len(keys), _DELETE_BATCH):
+        chunk = keys[start : start + _DELETE_BATCH]
+        AccessFlow.objects.filter(has_hit=True, key_hash__in=chunk).exclude(Exists(has_hit_elsewhere)).update(has_hit=False)
 
 
-def _upsert_merged(merged: dict[ComboKey, dict]) -> tuple[int, int, dict[ComboKey, int], dict[tuple[int, int], int]]:
-    """合并写入流行、策略上下文与关系，返回 ``(新建流数, 变更流数, 流映射, 策略映射)``。"""
-    flow_ids, created_keys = _ensure_flows(merged)
-    new_flow_ids = {flow_ids[key] for key in created_keys}
-    policy_map, changed_policy_ids = _ensure_policies(merged)
-    touched = _upsert_hits(flow_ids, policy_map, merged, new_flow_ids)
-    if changed_policy_ids:
-        linked = AccessFlowHit.objects.filter(policy_id__in=changed_policy_ids).values_list("flow_id", flat=True).distinct()
-        touched.update(int(flow_id) for flow_id in linked if int(flow_id) not in new_flow_ids)
-    updated = _touch_flows(touched)
-    return len(created_keys), updated, flow_ids, policy_map
+def _hits_fingerprint(policy_ids: list[int]) -> tuple[int, int]:
+    """按 policy_id 集合取旧命中的 ``(行数, CRC32 和)``，MySQL 专用；非 MySQL 返回 ``(-1, 0)``。
+
+    与 Python 侧对展开结果的同口径计算比对：行数 + CRC32 和一致则跳过 12 万行回传与内存 diff。
+    """
+    if connection.vendor != "mysql":
+        return (-1, 0)
+    placeholders = ",".join(["%s"] * len(policy_ids))
+    table = AccessFlowHit._meta.db_table
+    sql = f"SELECT COUNT(*), COALESCE(SUM(CRC32(CONCAT(flow_key, ':', policy_id))), 0) FROM {table} WHERE policy_id IN ({placeholders})"
+    with connection.cursor() as cursor:
+        cursor.execute(sql, policy_ids)
+        count, checksum = cursor.fetchone()
+    return int(count), int(checksum) % (1 << 32)
+
+
+def _write_group(
+    rows_by_pk: dict[int, AccessFlowPolicy],
+    targets: dict[int, str],
+    contexts: dict[int, dict],
+    group: dict[ComboKey, list[int]],
+    policy_pks: list[int],
+    *,
+    check_current: bool,
+) -> tuple[int, int, int, int, int, int, int, int]:
+    """一组策略一个事务：旧命中与新展开一致则跳过读旧/删插，否则内存 diff 只写差异，最后切签名。
+
+    MySQL 下先比「旧命中集合指纹」（行数 + CRC32 和）：一致时不必回传 12 万旧行（pymysql 逐行解析
+    是秒级开销），直接跳过读旧与 diff；不一致/非 MySQL 才读旧命中做内存 diff。旧命中集合为空
+    （新设备）时差集即全量插入。has_hit 刷新在事务提交后只针对确实变化的流。目标签名已过期的
+    策略不写也不切换，计入 ``stale``。返回
+    ``(新建流, 命中写入数, 删除命中数, 过期策略数, 读旧ms, 删除ms, 查流ms, 写命中ms)``。
+    """
+    stale = 0
+    if check_current:
+        latest = current_policy_signatures(rows_by_pk[policy_pks[0]].device_id)
+        valid_pks = [pk for pk in policy_pks if latest.get(pk, targets[pk]) == targets[pk]]
+        stale = len(policy_pks) - len(valid_pks)
+        if stale:
+            valid_set = set(valid_pks)
+            group = {key: [pk for pk in pks if pk in valid_set] for key, pks in group.items()}
+            group = {key: pks for key, pks in group.items() if pks}
+    else:
+        valid_pks = list(policy_pks)
+    if not valid_pks or not group:
+        return (0, 0, 0, stale, 0, 0, 0, 0)
+    policy_rows = [rows_by_pk[pk] for pk in valid_pks]
+    policy_ids = [row.pk for row in policy_rows]
+    id_to_pk = {row.pk: row.policy_pk for row in policy_rows}
+    old_signatures = {row.pk: row.signature for row in policy_rows}
+    old_contexts = {row.pk: row.context for row in policy_rows}
+    key_map = {key: flow_key_hash(key) for key in group}
+    new_crc = 0
+    new_count = 0
+    for key, pks in group.items():
+        digest = key_map[key]
+        for policy_pk in pks:
+            new_count += 1
+            new_crc = (new_crc + zlib.crc32(f"{digest}:{rows_by_pk[policy_pk].pk}".encode("ascii"))) & 0xFFFFFFFF
+    read_ms = delete_ms = ensure_ms = insert_ms = 0.0
+    old_map: dict[tuple[int, str], int] = {}
+    to_delete_ids: list[int] = []
+    insert_items: list[tuple[str, int]] = []
+    created = 0
+    with transaction.atomic():
+        read_started = time.perf_counter()
+        old_count, old_crc = _hits_fingerprint(policy_ids)
+        same = old_count == new_count and old_crc == new_crc
+        if not same:
+            for hit_id, flow_key_id, policy_id in (
+                AccessFlowHit.objects.filter(policy_id__in=policy_ids).order_by().values_list("id", "flow_key_id", "policy_id").iterator(chunk_size=5000)
+            ):
+                old_map[(id_to_pk.get(policy_id, policy_id), flow_key_id)] = hit_id
+        read_ms = (time.perf_counter() - read_started) * 1000
+        if not same:
+            new_pairs = {(policy_pk, key_map[key]) for key, pks in group.items() for policy_pk in pks}
+            to_delete_ids = [hit_id for pair, hit_id in old_map.items() if pair not in new_pairs]
+            insert_items = sorted(
+                ((key_map[key], policy_pk) for key, pks in group.items() for policy_pk in pks if (policy_pk, key_map[key]) not in old_map),
+            )
+            ensure_started = time.perf_counter()
+            insert_keys = {key for key, pks in group.items() if any((policy_pk, key_map[key]) not in old_map for policy_pk in pks)}
+            if insert_keys:
+                _insert_key_map, created = _ensure_flow_keys(insert_keys)
+            ensure_ms = (time.perf_counter() - ensure_started) * 1000
+            delete_started = time.perf_counter()
+            for start in range(0, len(to_delete_ids), _DELETE_BATCH):
+                AccessFlowHit.objects.filter(id__in=to_delete_ids[start : start + _DELETE_BATCH]).delete()
+            delete_ms = (time.perf_counter() - delete_started) * 1000
+            insert_started = time.perf_counter()
+            if insert_items:
+                hit_rows = [AccessFlowHit(flow_key_id=flow_key_id, policy_id=rows_by_pk[policy_pk].pk) for flow_key_id, policy_pk in insert_items]
+                AccessFlowHit.objects.bulk_create(hit_rows, batch_size=_HIT_WRITE_BATCH, ignore_conflicts=True)
+            insert_ms = (time.perf_counter() - insert_started) * 1000
+        for row in policy_rows:
+            row.signature = targets[row.policy_pk]
+            row.context = contexts[row.policy_pk]
+        changed_rows = [row for row in policy_rows if row.signature != old_signatures[row.pk] or row.context != old_contexts[row.pk]]
+        if changed_rows:
+            AccessFlowPolicy.objects.bulk_update(changed_rows, ["signature", "context"], batch_size=_POLICY_UPDATE_BATCH)
+    # has_hit 只在变化的流上刷新，且放事务外：事务内不持有 AccessFlow 行 X 锁
+    if insert_items:
+        _mark_has_hit_true({flow_key_id for flow_key_id, _policy_pk in insert_items})
+    if to_delete_ids:
+        new_key_set = set(key_map.values())
+        orphans = {flow_key_id for (_pk, flow_key_id) in old_map if flow_key_id not in new_key_set}
+        if orphans:
+            _refresh_has_hit(orphans)
+    return (created, len(insert_items), len(to_delete_ids), stale, round(read_ms), round(delete_ms), round(ensure_ms), round(insert_ms))
+
+
+def _write_group_inline(rows_by_pk, targets, contexts, group, policy_pks, check_current: bool) -> tuple:
+    return _with_db_retry(lambda: _write_group(rows_by_pk, targets, contexts, group, policy_pks, check_current=check_current))
+
+
+def _configure_write_session() -> None:
+    """线程独占连接上的会话设置：READ COMMITTED 消间隙锁、关外键检查消父行 S 锁。"""
+    with connection.cursor() as cursor:
+        cursor.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        if connection.vendor == "mysql":
+            cursor.execute("SET SESSION foreign_key_checks = 0")
+
+
+def _write_group_threaded(rows_by_pk, targets, contexts, group, policy_pks, check_current: bool) -> tuple:
+    try:
+        _configure_write_session()
+        return _with_db_retry(lambda: _write_group(rows_by_pk, targets, contexts, group, policy_pks, check_current=check_current))
+    finally:
+        connection.close()
+
+
+def apply_policies(
+    device,
+    policies: Iterable,
+    targets: dict[int, str],
+    *,
+    check_current: bool = True,
+    batch_size: int | None = None,
+    threads: int | None = None,
+) -> PoliciesApplyResult:
+    """把一批策略按组写入访问流：每组一个事务「读旧命中 → 内存 diff → 只写差异 → 切签名」。
+
+    展开前先按估计流数把大策略排前（删除耗时与策略的旧命中数成正比，大组先开工避免小组
+    排队等它），再按策略顺序累加，凑满 ``ACCESS_FLOW_SHARD_SIZE`` 个流键切一组（组边界只在
+    策略之间，一条策略的命中不跨组，超大策略单独成组），组内按 ``key_hash`` 排序写；
+    各组立即提交线程池并发（数组按 ``ACCESS_FLOW_WRITE_THREADS``；调用方已在事务内或
+    线程数 ≤ 1 时顺序写）。某组失败只影响该组：其签名未切换，
+    下次重建的 diff 仍会命中它，重放幂等。
+    """
+    policy_list = sorted(policies, key=_policy_flow_estimate, reverse=True)
+    if not policy_list:
+        return PoliciesApplyResult()
+    device_id = device.pk
+    target_map = {int(pk): str(sig or "") for pk, sig in targets.items()}
+    context_map = {policy.pk: _context_of(policy) for policy in policy_list}
+    batch = batch_size or _write_batch_size()
+    worker_threads = _write_threads() if threads is None else threads
+    if connection.in_atomic_block:
+        # 调用方已持有事务时工作线程看不到未提交数据/会等锁，强制顺序写
+        worker_threads = 1
+    started = time.perf_counter()
+    logger.info(
+        "[访问流计时] 分组写库开始 设备=%s 策略=%d 组大小=%d 线程=%d",
+        device.hostname,
+        len(policy_list),
+        batch,
+        worker_threads,
+    )
+
+    rows_by_pk = _ensure_policy_rows(device_id, [policy.pk for policy in policy_list])
+    total_flows = 0
+    created_flows = 0
+    total_hits = 0
+    deleted_hits = 0
+    switched = 0
+    stale_count = 0
+    pool = None
+    in_flight: dict = {}
+    group_no = 0
+
+    def drain_one() -> None:
+        nonlocal created_flows, total_hits, deleted_hits, switched, stale_count
+        future = next(as_completed(in_flight))
+        meta = in_flight.pop(future)
+        try:
+            created, hits, deleted, stale, read_ms, delete_ms, ensure_ms, insert_ms = future.result()
+        except Exception as exc:
+            logger.error(
+                "[访问流计时] 分组 #%d 失败 设备=%s 键=%d 策略=%d 耗时=%dms 错误=%s",
+                meta["number"],
+                device.hostname,
+                meta["keys"],
+                len(meta["pks"]),
+                round((time.perf_counter() - meta["started"]) * 1000),
+                exc,
+            )
+            raise
+        created_flows += created
+        total_hits += hits
+        deleted_hits += deleted
+        switched += len(meta["pks"]) - stale
+        stale_count += stale
+        total_ms = round((time.perf_counter() - meta["started"]) * 1000)
+        write_ms = read_ms + delete_ms + ensure_ms + insert_ms
+        logger.info(
+            "[访问流计时] 分组 #%d 完成 设备=%s 键=%d 策略=%d 新建流=%d 命中=%d 删旧命中=%d 过期=%d 读旧=%dms 删=%dms 查流=%dms 写命中=%dms 排队=%dms 写总=%dms 累计=%dms",
+            meta["number"],
+            device.hostname,
+            meta["keys"],
+            len(meta["pks"]),
+            created,
+            hits,
+            deleted,
+            stale,
+            read_ms,
+            delete_ms,
+            ensure_ms,
+            insert_ms,
+            max(0, total_ms - write_ms),
+            write_ms,
+            round((time.perf_counter() - started) * 1000),
+        )
+
+    def drain_all() -> None:
+        while in_flight:
+            drain_one()
+
+    def flush(current_group: dict[ComboKey, list[int]], current_pks: list[int]) -> None:
+        nonlocal pool, group_no, created_flows, total_hits, deleted_hits, switched, stale_count
+        if not current_group:
+            return
+        group_no += 1
+        keys = len(current_group)
+        group_started = time.perf_counter()
+        logger.info(
+            "[访问流计时] 分组 #%d 开始 设备=%s 键=%d 策略=%d 累计流=%d 累计=%dms",
+            group_no,
+            device.hostname,
+            keys,
+            len(current_pks),
+            total_flows,
+            round((group_started - started) * 1000),
+        )
+        args = (rows_by_pk, target_map, context_map, current_group, current_pks, check_current)
+        if worker_threads <= 1:
+            created, hits, deleted, stale, read_ms, delete_ms, ensure_ms, insert_ms = _write_group_inline(*args)
+            created_flows += created
+            total_hits += hits
+            deleted_hits += deleted
+            switched += len(current_pks) - stale
+            stale_count += stale
+            write_ms = read_ms + delete_ms + ensure_ms + insert_ms
+            logger.info(
+                "[访问流计时] 分组 #%d 完成 设备=%s 键=%d 策略=%d 新建流=%d 命中=%d 删旧命中=%d 过期=%d 读旧=%dms 删=%dms 查流=%dms 写命中=%dms 排队=0ms 写总=%dms 累计=%dms",
+                group_no,
+                device.hostname,
+                keys,
+                len(current_pks),
+                created,
+                hits,
+                deleted,
+                stale,
+                read_ms,
+                delete_ms,
+                ensure_ms,
+                insert_ms,
+                write_ms,
+                round((time.perf_counter() - started) * 1000),
+            )
+            return
+        if pool is None:
+            pool = ThreadPoolExecutor(max_workers=worker_threads, thread_name_prefix="af-group")
+        in_flight[pool.submit(_write_group_threaded, *args)] = {
+            "number": group_no,
+            "keys": keys,
+            "pks": list(current_pks),
+            "started": group_started,
+        }
+        if len(in_flight) >= worker_threads * 2:
+            drain_one()
+
+    successful = False
+    try:
+        current_group: dict[ComboKey, list[int]] = {}
+        current_pks: list[int] = []
+        for policy in policy_list:
+            policy_pk = policy.pk
+            for flow in iter_policy_flows(policy):
+                key: ComboKey = flow["key"]
+                total_flows += 1
+                bucket_pks = current_group.get(key)
+                if bucket_pks is None:
+                    current_group[key] = [policy_pk]
+                elif policy_pk not in bucket_pks:
+                    bucket_pks.append(policy_pk)
+            current_pks.append(policy_pk)
+            if len(current_group) >= batch:
+                flush(current_group, current_pks)
+                current_group = {}
+                current_pks = []
+        flush(current_group, current_pks)
+        drain_all()
+        successful = True
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=not successful)
+
+    logger.info(
+        "[访问流计时] 设备=%s 分组写库 策略=%d 流=%d 新建流=%d 命中=%d 切换=%d 过期=%d 删旧命中=%d 分组=%d 耗时=%dms",
+        device.hostname,
+        len(policy_list),
+        total_flows,
+        created_flows,
+        total_hits,
+        switched,
+        stale_count,
+        deleted_hits,
+        group_no,
+        round((time.perf_counter() - started) * 1000),
+    )
+    return PoliciesApplyResult(
+        flows=total_flows,
+        created_flows=created_flows,
+        hits=total_hits,
+        switched=switched,
+        stale=stale_count,
+        deleted_hits=deleted_hits,
+    )
+
+
+def apply_policy(
+    device,
+    policy,
+    target_signature: str,
+    *,
+    check_current: bool = True,
+    batch_size: int | None = None,
+) -> PolicyApplyResult:
+    """兼容单策略入口：内部走分组写库（线程数固定 1，顺序写）。"""
+    result = apply_policies(
+        device,
+        [policy],
+        {policy.pk: target_signature},
+        check_current=check_current,
+        batch_size=batch_size,
+        threads=1,
+    )
+    return PolicyApplyResult(
+        flows=result.flows,
+        created_flows=result.created_flows,
+        hits=result.hits,
+        applied=result.switched > 0,
+    )
+
+
+def delete_policy_state(device_id: int, policy_pks: Iterable[int]) -> tuple[int, int]:
+    """删除一组策略的命中与上下文快照（流不删，空流交给查询过滤），返回 ``(删命中, 删快照)``。"""
+    pks = list(dict.fromkeys(int(pk) for pk in policy_pks))
+    if not pks:
+        return (0, 0)
+    deleted_hits = 0
+    deleted_policies = 0
+    with transaction.atomic():
+        while True:
+            rows = list(AccessFlowHit.objects.filter(policy__device_id=device_id, policy__policy_pk__in=pks).values_list("pk", "flow_key_id")[:_DELETE_BATCH])
+            if not rows:
+                break
+            ids = [row[0] for row in rows]
+            keys = [row[1] for row in rows]
+            count, _detail = AccessFlowHit.objects.filter(pk__in=ids).delete()
+            deleted_hits += count or len(ids)
+            _refresh_has_hit(keys)
+        count, _detail = AccessFlowPolicy.objects.filter(device_id=device_id, policy_pk__in=pks).delete()
+        deleted_policies = count or len(pks)
+    return deleted_hits, deleted_policies
+
+
+def remove_device_context(device_id: int) -> int:
+    """删掉一台设备的全部命中关系与策略快照（流不删），返回受影响行数。"""
+    started = time.perf_counter()
+    pks = list(AccessFlowPolicy.objects.filter(device_id=device_id).values_list("policy_pk", flat=True))
+    deleted_hits, deleted_policies = delete_policy_state(device_id, pks)
+    logger.info(
+        "[访问流计时] 摘残留 设备=%d 删除命中=%d 删除策略=%d 耗时=%dms",
+        device_id,
+        deleted_hits,
+        deleted_policies,
+        round((time.perf_counter() - started) * 1000),
+    )
+    return deleted_hits + deleted_policies
 
 
 def upsert_flows(flows: Iterable[dict]) -> tuple[int, int]:
-    """批量合并入库，返回 ``(新建流数, 变更流数)``。
+    """兼容旧调用方的直接写入（测试/种子数据）：按旧 contexts 格式写最优键与命中。
 
-    同批按流键聚合 → 分块确保流行存在 → 按 (device, policy) 维护策略快照 →
-    按 (flow, policy) 合并 M2M 关系；无实际变化的重放不产生写入。
+    新链路使用 ``apply_policy``；这里为旧种子/API 测试保留最小实现，签名从 context
+    派生（与真实策略签名无关），返回 ``(新建流数, 0)``。
     """
     merged = _merge_flows(flows)
     if not merged:
         return (0, 0)
+    contexts: dict[tuple[int, int], dict] = {}
+    for bucket in merged.values():
+        for context_key, context in bucket["contexts"].items():
+            contexts[_hit_identity(context_key, context)] = context
+    policy_map: dict[tuple[int, int], tuple[int, str]] = {}
+    for (device_id, policy_pk), context in contexts.items():
+        signature = object_hash("legacy_policy", context)
+        row, created = AccessFlowPolicy.objects.get_or_create(
+            device_id=device_id,
+            policy_pk=policy_pk,
+            defaults={"context": context, "signature": signature},
+        )
+        if not created and not row.signature:
+            row.signature = signature
+            row.context = context
+            row.save(update_fields=["signature", "context"])
+        policy_map[(device_id, policy_pk)] = (row.pk, row.signature or signature)
+    key_map, created_flows = _ensure_flow_keys(merged.keys())
+    hit_rows: list[AccessFlowHit] = []
+    seen: set[tuple[str, int]] = set()
+    for key, bucket in merged.items():
+        digest = key_map[key]
+        for context_key, context in bucket["contexts"].items():
+            device_id, policy_pk = _hit_identity(context_key, context)
+            policy_id, _signature = policy_map[(device_id, policy_pk)]
+            identity = (digest, policy_id)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            hit_rows.append(AccessFlowHit(flow_key_id=digest, policy_id=policy_id))
+    if hit_rows:
+        AccessFlowHit.objects.bulk_create(hit_rows, batch_size=_HIT_WRITE_BATCH, ignore_conflicts=True)
+        _mark_has_hit_true(key_map.values())
+    return (created_flows, 0)
+
+
+def rebuild_device(device, *, threads: int | None = None) -> tuple[int, int]:
+    """一台设备的完整重建（同步、进程内，``--sync`` / 测试入口）。
+
+    按当前内容签名全量重写（每组先删旧命中再写，忽略 ConfigSignature），并删除已不存在的
+    策略快照；流表不清理，返回 ``(新建流数, 0)``。``threads=None`` 时用运行级配置。
+    """
     started = time.perf_counter()
-    with transaction.atomic():
-        created, updated, _flow_ids, _policy_map = _upsert_merged(merged)
+    policies = list(_device_policies(device))
+    hashes = {policy.pk: policy_hash(policy) for policy in policies}
+    result = apply_policies(device, policies, hashes, check_current=False, threads=threads)
+    created_total = result.created_flows
+    stale_pks = list(AccessFlowPolicy.objects.filter(device_id=device.pk).exclude(policy_pk__in=list(hashes)).values_list("policy_pk", flat=True))
+    if stale_pks:
+        delete_policy_state(device.pk, stale_pks)
     logger.info(
-        "[访问流计时] upsert 键=%d 新建=%d 更新=%d 耗时=%dms",
-        len(merged),
-        created,
-        updated,
+        "设备 %s AccessFlow 重建完成: 策略=%d 新建流=%d 耗时=%dms",
+        device.hostname,
+        len(policies),
+        created_total,
         round((time.perf_counter() - started) * 1000),
     )
-    return (created, updated)
-
-
-def _prune_empty_flows(flow_ids: Iterable[int]) -> int:
-    """删掉已无命中关系的流行，并刷新仍有其它命中的流行时间戳；返回删除行数。"""
-    ids = list(dict.fromkeys(flow_ids))
-    if not ids:
-        return 0
-    deleted = 0
-    now = timezone.now()
-    for start in range(0, len(ids), _CHUNK):
-        chunk = ids[start : start + _CHUNK]
-        orphans = list(AccessFlow.objects.filter(pk__in=chunk).annotate(hit_count=Count("hits")).filter(hit_count=0).values_list("pk", flat=True))
-        if orphans:
-            AccessFlow.objects.filter(pk__in=orphans).delete()
-            deleted += len(orphans)
-            survivors = list(AccessFlow.objects.filter(pk__in=chunk).exclude(pk__in=orphans).values_list("pk", flat=True))
-        else:
-            survivors = chunk
-        if survivors:
-            AccessFlow.objects.filter(pk__in=survivors).update(updated_at=now)
-    return deleted
-
-
-def _remove_device_state(device_id: int) -> tuple[int, int]:
-    """删掉一台设备的全部命中关系与策略快照并清理空流行，返回 ``(删除命中数, 删除流数)``。"""
-    candidate_ids = list(AccessFlowHit.objects.filter(policy__device_id=device_id).values_list("flow_id", flat=True).distinct())
-    deleted_hits, _ = AccessFlowHit.objects.filter(policy__device_id=device_id).delete()
-    AccessFlowPolicy.objects.filter(device_id=device_id).delete()
-    deleted_flows = _prune_empty_flows(candidate_ids)
-    return deleted_hits, deleted_flows
-
-
-def remove_device_context(device_id: int) -> int:
-    """删掉一台设备的全部命中关系与策略快照，返回受影响行数（空流行一并删除）。"""
-    started = time.perf_counter()
-    with transaction.atomic():
-        deleted_hits, deleted_flows = _remove_device_state(device_id)
-    logger.info(
-        "[访问流计时] 摘残留 设备=%d 删除命中=%d 删除流=%d 耗时=%dms",
-        device_id,
-        deleted_hits,
-        deleted_flows,
-        round((time.perf_counter() - started) * 1000),
-    )
-    return deleted_hits + deleted_flows
-
-
-def reset_device(device_id: int, flows: list[dict]) -> tuple[int, int]:
-    """多片批次首片：同一事务里清掉该设备旧状态并写入本片（后续片只增量 upsert）。"""
-    merged = _merge_flows(flows)
-    with transaction.atomic():
-        _remove_device_state(device_id)
-        created, updated, _flow_ids, _policy_map = _upsert_merged(merged)
-    return (created, updated)
-
-
-def _delete_stale_device_hits(
-    device_id: int,
-    desired_hits: set[tuple[int, int]],
-    desired_policy_ids: set[int],
-) -> None:
-    """删掉该设备不再命中的关系与无用策略快照（分批，内存不随命中数增长）。"""
-    stale_flow_ids: set[int] = set()
-    obsolete_ids = list(AccessFlowPolicy.objects.filter(device_id=device_id).exclude(pk__in=desired_policy_ids).values_list("pk", flat=True))
-    if obsolete_ids:
-        stale_flow_ids.update(int(flow_id) for flow_id in AccessFlowHit.objects.filter(policy_id__in=obsolete_ids).values_list("flow_id", flat=True).distinct())
-        AccessFlowHit.objects.filter(policy_id__in=obsolete_ids).delete()
-        AccessFlowPolicy.objects.filter(pk__in=obsolete_ids).delete()
-
-    last_pk = 0
-    while True:
-        rows = list(AccessFlowHit.objects.filter(policy__device_id=device_id, pk__gt=last_pk).order_by("pk").values_list("pk", "flow_id", "policy_id")[:2000])
-        if not rows:
-            break
-        last_pk = int(rows[-1][0])
-        stale: list[int] = []
-        for pk, flow_id, policy_id in rows:
-            if (int(flow_id), int(policy_id)) not in desired_hits:
-                stale.append(int(pk))
-                stale_flow_ids.add(int(flow_id))
-        if stale:
-            AccessFlowHit.objects.filter(pk__in=stale).delete()
-    if stale_flow_ids:
-        _prune_empty_flows(stale_flow_ids)
-
-
-def sync_device(device_id: int, flows: list[dict]) -> tuple[int, int]:
-    """把一台设备的访问流状态**同步**成 ``flows``：先合并写入，再摘除残留命中。
-
-    与「先删后建」的区别：重放同一批数据时两步都是空操作（真幂等，行 pk 不抖动，
-    created 不虚高）；策略改了则是新键并入、旧键残留被摘掉。整段一个事务——中途
-    失败不会留下「合了一半」的残局。设备没有策略时等价于清理。
-    """
-    merged = _merge_flows(flows)
-    with transaction.atomic():
-        created, updated, flow_ids, policy_map = _upsert_merged(merged)
-        desired_hits: set[tuple[int, int]] = set()
-        desired_policy_ids: set[int] = set()
-        for key, bucket in merged.items():
-            flow_id = flow_ids[key]
-            for context_key, context in bucket["contexts"].items():
-                context_device_id, policy_pk = _hit_identity(context_key, context)
-                if context_device_id != device_id:
-                    continue
-                policy_row_id = policy_map[(context_device_id, policy_pk)]
-                desired_hits.add((flow_id, policy_row_id))
-                desired_policy_ids.add(policy_row_id)
-        _delete_stale_device_hits(device_id, desired_hits, desired_policy_ids)
-    return (created, updated)
-
-
-def rebuild_device(device) -> tuple[int, int]:
-    """一台设备的完整重建（同步、进程内，--sync 入口）：流式展开 + 分片写库。
-
-    单片走整机差量 ``sync_device``（重放零写入）；达到分片阈值后首片 ``reset_device``
-    清旧状态、后续片 ``upsert_flows`` 增量合并。设备没有策略时等价于清理。
-    """
-    from analysis.access_stream import decode_batch, encode_chunks
-
-    chunks = iter(encode_chunks(device, iter_device_flows(device)))
-    first = next(chunks, None)
-    if first is None:
-        return sync_device(device.pk, [])
-    first_fields, rows = first
-    first_flows = decode_batch(first_fields).flows
-    second = next(chunks, None)
-    if second is None:
-        created, updated = sync_device(device.pk, first_flows)
-        logger.info("设备 %s AccessFlow 重建完成: 组合 %s，+%s ~%s", device.hostname, rows, created, updated)
-        return (created, updated)
-
-    created, updated = reset_device(device.pk, first_flows)
-    total_created, total_updated, total_chunks = created, updated, 1
-    pending = second
-    while pending is not None:
-        fields, count = pending
-        c, u = upsert_flows(decode_batch(fields).flows)
-        total_created += c
-        total_updated += u
-        rows += count
-        total_chunks += 1
-        pending = next(chunks, None)
-    logger.info("设备 %s AccessFlow 重建完成: 组合 %s 分片 %d，+%s ~%s", device.hostname, rows, total_chunks, total_created, total_updated)
-    return (total_created, total_updated)
+    return (created_total, 0)

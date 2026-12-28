@@ -134,3 +134,62 @@ def test_search_matches_ip_and_port(client):
 
     resp = client.get(URL, {"search": "10.0.0.1"})
     assert resp.json()["count"] == 0
+
+
+@pytest.mark.django_db
+def test_domain_destination_flow_is_listed_and_searchable(client):
+    """目的域名流：dst_ip 存归一域名、后缀 0，搜索命中域名。"""
+    device = _device("_t_afapi_domain")
+    context = {
+        "device_id": device.pk,
+        "hostname": device.hostname,
+        "policy_pk": 1,
+        "policy_id": "1",
+        "name": "p-domain",
+        "action": "allow",
+        "order": 0,
+        "enabled": True,
+    }
+    key = ("10.0.0.1", 32, "", "*.example.com", 0, "", "tcp", "443", "", "", "allow")
+    upsert_flows([{"key": key, "contexts": {f"{device.pk}:1": context}}])
+
+    body = client.get(URL, {"search": "example.com"}).json()
+    assert body["count"] == 1
+    row = body["results"][0]
+    assert row["dst_ip"] == "*.example.com"
+    assert row["dst_prefix"] == 0
+
+
+@pytest.mark.django_db
+def test_hits_from_two_devices_are_merged(client):
+    """同一流被两台设备的策略命中：命中即生效，device_ids / contexts 合并展示。"""
+    device_a = _device("_t_afapi_merged_a")
+    device_b = _device("_t_afapi_merged_b")
+    _seed(device_a, 1)
+    _seed(device_b, 7)
+
+    body = client.get(URL).json()
+    assert body["count"] == 1
+    row = body["results"][0]
+    assert row["device_ids"] == sorted([device_a.pk, device_b.pk])
+    assert set(row["contexts"]) == {f"{device_a.pk}:1", f"{device_b.pk}:7"}
+
+
+@pytest.mark.django_db
+def test_empty_flow_without_hit_is_not_listed(client):
+    """流表只增不删：没有命中关系的流（has_hit=False）不进列表与计数。"""
+    AccessFlow.objects.create(
+        src_ip="192.0.2.99",
+        src_prefix=32,
+        dst_ip="192.0.2.100",
+        dst_prefix=32,
+        protocol="tcp",
+        port="9999",
+        action="allow",
+    )
+    device = _device("_t_afapi_empty")
+    _seed(device, 1)
+
+    body = client.get(URL).json()
+    assert body["count"] == 1
+    assert body["results"][0]["port"] == "80"

@@ -131,4 +131,12 @@ def entries() -> list[CatalogEntry]:
             description="全量解析域名资产链路落 analysis.InternetSoftRow 快照，读接口只查库",
             interval_seconds=settings.INTERNET_SOFT_REBUILD_SECONDS,
         ),
+        CatalogEntry(
+            name="accessflow-prune",
+            task=settings.ACCESS_FLOW_PRUNE_TASK,
+            display_name="访问流空流回收",
+            group="assets",
+            description="每周清理 has_hit=False、无命中且过冷却期的旧访问流（分批纯 SQL 删除，不建 Task）",
+            crontab={"day_of_week": "0", "hour": "3", "minute": "0"},
+        ),
     ]

@@ -28,16 +28,18 @@ def test_format_helpers_survive_merge():
     address = _format_address_entry(
         SimpleNamespace(
             address_type="subnet",
-            ip_start=None,
-            ip_end=None,
-            ip_address="10.0.0.0",
-            ip_netmask=24,
+            host="",
+            ip_start="10.0.0.0",
+            ip_end="10.0.0.255",
+            ip_netmask="24",
             name="办公网段",
         )
     )
     service = _format_service_entry(SimpleNamespace(protocol="tcp", port="443", port2="", name="https"))
     assert address == "办公网段(10.0.0.0/24)"
     assert service == "tcp/443"
+    placeholder = _format_service_entry(SimpleNamespace(protocol="any", port="", port2="", name="HTTP", placeholder=True))
+    assert placeholder == "HTTP"
 
 
 def test_decorator_completes_model_fields():

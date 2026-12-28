@@ -38,7 +38,7 @@ ENV VIRTUAL_ENV=/opt/venv
 ENV PATH=${VIRTUAL_ENV}/bin:${PATH}
 ENV UV_PYTHON_DOWNLOADS=never
 
-# 运行时 CWD：app/worker/consumer 直接跑本镜像 + 挂载 code_data:/app，
+# 运行时 CWD：app/worker 直接跑本镜像 + 挂载 code_data:/app，
 # 没有 WORKDIR 的话 CWD 落在 /，python manage.py 会找成 //manage.py
 WORKDIR /app
 

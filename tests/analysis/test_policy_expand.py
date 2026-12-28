@@ -38,7 +38,19 @@ def _device(hostname: str) -> Device:
 
 
 def _host(device: Device, ip: str) -> AddressBook:
-    return AddressBook.objects.create(device=device, name=f"h-{ip}", address_type="host", ip_address=ip)
+    version = ipaddress.ip_address(ip).version
+    return AddressBook.objects.create(
+        device=device,
+        name=f"h-{ip}",
+        address_type="subnet",
+        ip_start=ip,
+        ip_end=ip,
+        ip_netmask="32" if version == 4 else "128",
+    )
+
+
+def _domain(device: Device, host: str) -> AddressBook:
+    return AddressBook.objects.create(device=device, name=f"d-{host}", address_type="host", host=host)
 
 
 def _subnet(device: Device, cidr: str) -> AddressBook:
@@ -47,8 +59,9 @@ def _subnet(device: Device, cidr: str) -> AddressBook:
         device=device,
         name=f"s-{cidr}",
         address_type="subnet",
-        ip_address=str(network.network_address),
-        ip_netmask=network.prefixlen,
+        ip_start=str(network.network_address),
+        ip_end=str(network.broadcast_address),
+        ip_netmask=str(network.prefixlen),
     )
 
 
@@ -231,6 +244,112 @@ def test_expand_is_cartesian_product_with_single_context():
 
 
 @pytest.mark.django_db
+def test_device_policy_hashes_stable_and_track_changes():
+    """对象 hash（addressbook/service）+ policy 引用它们：任一对象变化都传导到策略签名。"""
+    from configs.signature import address_book_hash, device_policy_hashes, service_hash
+
+    device = _device("_t_af_sig")
+    child = _host(device, "10.0.0.1")
+    group = _group(device, "grp", (child,))
+    dst = _host(device, "10.0.0.2")
+    svc = _service(device, "http", protocol="tcp", port="80")
+    policy = _policy(device, "1", src=(group,), dst=(dst,), svc=(svc,))
+
+    first = device_policy_hashes(device)
+    assert device_policy_hashes(device) == first
+    assert set(first) == {policy.pk}
+    group_hash = address_book_hash(group)
+    service_sig = service_hash(svc)
+
+    extra = _host(device, "10.0.0.9")
+    AddressBook.objects.filter(pk=extra.pk).update(parent=group)
+    group = AddressBook.objects.get(pk=group.pk)
+    assert address_book_hash(group) != group_hash, "地址组新增成员应改变对象 hash"
+    second = device_policy_hashes(device)
+    assert second != first, "引用对象 hash 变化应传导到策略签名"
+
+    Policy.objects.filter(pk=policy.pk).update(enabled=False)
+    third = device_policy_hashes(device)
+    assert third != second, "策略 context 变化应改变签名"
+
+    Service.objects.filter(pk=svc.pk).update(port="8080")
+    assert service_hash(Service.objects.get(pk=svc.pk)) != service_sig, "服务端口变化应改变对象 hash"
+    assert device_policy_hashes(device) != third, "服务 hash 变化应传导到策略签名"
+
+
+def test_policy_hash_excludes_policy_pk_but_context_keeps_it():
+    """策略 hash 是内容版本：两个仅 pk 不同的同内容策略 hash 相同；快照 context 仍带 policy_pk。"""
+    from types import SimpleNamespace
+
+    from configs.signature import context_of, policy_hash
+
+    class _Books:
+        def __init__(self, items):
+            self._items = items
+
+        def all(self):
+            return list(self._items)
+
+    device = SimpleNamespace(pk=1, hostname="fw-1")
+    first = SimpleNamespace(
+        pk=10,
+        device=device,
+        device_id=1,
+        policy_id="p1",
+        name="allow web",
+        action="allow",
+        order=0,
+        enabled=True,
+        source_addresses=_Books([]),
+        destination_addresses=_Books([]),
+        services=_Books([]),
+    )
+    second = SimpleNamespace(**{**vars(first), "pk": 20})
+
+    assert policy_hash(first) == policy_hash(second), "pk 不进 hash"
+    assert context_of(first)["policy_pk"] == 10
+    assert context_of(second)["policy_pk"] == 20
+
+
+@pytest.mark.django_db
+def test_apply_policy_replaces_only_target_policy():
+    """策略级写库：变化策略按新 hash 版本写入并清旧 hash，未变策略命中保留。"""
+    from analysis.policy_expand import apply_policy, delete_policy_state
+    from configs.signature import policy_hash
+
+    device = _device("_t_af_delta")
+    src1, src2, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.5"), _host(device, "10.0.0.2")
+    svc = _service(device, "http", protocol="tcp", port="80")
+    policy1 = _policy(device, "1", src=(src1,), dst=(dst,), svc=(svc,))
+    policy2 = _policy(device, "2", src=(src2,), dst=(dst,), svc=(svc,), order=1)
+    rebuild_device(device)
+
+    new_src = _host(device, "10.0.0.9")
+    policy1.source_addresses.set([new_src])
+    policy1 = Policy.objects.get(pk=policy1.pk)
+    # 重新从模型取 prefetch 后的对象用于展开
+    from configs.signature import device_policies
+
+    loaded = device_policies(device).get(pk=policy1.pk)
+    new_sig = policy_hash(loaded)
+    result = apply_policy(device, loaded, new_sig, check_current=False)
+
+    assert result.applied is True
+    assert set(AccessFlow.objects.filter(hits__policy__policy_pk=policy1.pk).values_list("src_ip", flat=True)) == {"10.0.0.9"}
+    assert AccessFlowHit.objects.filter(policy__policy_pk=policy1.pk).count() == 1
+    assert set(AccessFlow.objects.filter(hits__policy__policy_pk=policy2.pk).values_list("src_ip", flat=True)) == {"10.0.0.5"}
+
+    # 删除策略：命中与快照消失、空流 has_hit 回落 False，另一条策略不动
+    flow2 = AccessFlow.objects.get(src_ip="10.0.0.5")
+    delete_policy_state(device.pk, [policy2.pk])
+    assert not AccessFlowHit.objects.filter(policy__policy_pk=policy2.pk).exists()
+    assert not AccessFlowPolicy.objects.filter(device_id=device.pk, policy_pk=policy2.pk).exists()
+    flow2.refresh_from_db()
+    assert flow2.has_hit is False
+    assert set(AccessFlow.objects.filter(hits__policy__device_id=device.pk).values_list("src_ip", flat=True)) == {"10.0.0.9"}
+
+
+@pytest.mark.django_db
 def test_upsert_merges_same_key_across_devices():
     """跨设备同键聚合成一行：contexts 两条、device_ids 两台——聚合审计的前提"""
     key = ("10.0.0.1", 32, "", "10.0.0.2", 32, "", "tcp", "80", "", "", "allow")
@@ -339,8 +458,8 @@ def test_remove_device_context_keeps_other_devices_and_deletes_empty_rows():
     )
     policy_a = AccessFlowPolicy.objects.create(device_id=device_a.pk, policy_pk=1, context={"device_id": device_a.pk, "policy_pk": 1})
     policy_b = AccessFlowPolicy.objects.create(device_id=device_b.pk, policy_pk=2, context={"device_id": device_b.pk, "policy_pk": 2})
-    AccessFlowHit.objects.create(flow=shared, policy=policy_a)
-    AccessFlowHit.objects.create(flow=shared, policy=policy_b)
+    AccessFlowHit.objects.create(flow_key=shared, policy=policy_a)
+    AccessFlowHit.objects.create(flow_key=shared, policy=policy_b)
     only_a = AccessFlow.objects.create(
         src_ip="192.0.2.1",
         src_prefix=32,
@@ -351,13 +470,13 @@ def test_remove_device_context_keeps_other_devices_and_deletes_empty_rows():
         action="allow",
     )
     policy_a2 = AccessFlowPolicy.objects.create(device_id=device_a.pk, policy_pk=9, context={"device_id": device_a.pk, "policy_pk": 9})
-    AccessFlowHit.objects.create(flow=only_a, policy=policy_a2)
+    AccessFlowHit.objects.create(flow_key=only_a, policy=policy_a2)
 
     remove_device_context(device_a.pk)
 
     assert list(shared.hits.values_list("policy__device_id", "policy__policy_pk")) == [(device_b.pk, 2)], "B 设备的上下文要保留"
     assert not AccessFlowPolicy.objects.filter(device_id=device_a.pk).exists()
-    assert not AccessFlow.objects.filter(pk=only_a.pk).exists(), "只剩 A 的行要整行删除"
+    assert AccessFlow.objects.filter(pk=only_a.pk).exists(), "flow 表只增不删，空流由查询过滤"
 
 
 @pytest.mark.django_db
@@ -375,8 +494,8 @@ def test_remove_device_context_does_not_touch_other_device_ids():
     )
     policy_1 = AccessFlowPolicy.objects.create(device_id=device_1.pk, policy_pk=1, context={"device_id": device_1.pk, "policy_pk": 1})
     policy_11 = AccessFlowPolicy.objects.create(device_id=device_11.pk, policy_pk=2, context={"device_id": device_11.pk, "policy_pk": 2})
-    AccessFlowHit.objects.create(flow=row, policy=policy_1)
-    AccessFlowHit.objects.create(flow=row, policy=policy_11)
+    AccessFlowHit.objects.create(flow_key=row, policy=policy_1)
+    AccessFlowHit.objects.create(flow_key=row, policy=policy_11)
 
     remove_device_context(device_1.pk)
 
@@ -401,6 +520,7 @@ def test_rebuild_device_drops_stale_flows_after_policy_change():
     rows = list(_device_rows(device))
     assert len(rows) == 1
     assert rows[0].src_ip == "172.16.0.1"
+    assert rows[0].has_hit is True, "写入命中后 has_hit 标记为 True"
 
 
 @pytest.mark.django_db
@@ -414,15 +534,15 @@ def test_rebuild_device_cleans_up_when_all_policies_removed():
     Policy.objects.filter(device=device).delete()
     created, updated = rebuild_device(device)
 
-    assert AccessFlow.objects.count() == 0, "设备没有策略时重建等于清理"
+    assert _device_rows(device).count() == 0, "设备没有策略时重建清理命中与快照（流保留）"
+    assert not AccessFlowPolicy.objects.filter(device_id=device.pk).exists()
     assert (created, updated) == (0, 0)
 
 
 @pytest.mark.django_db
-def test_rebuild_device_streams_chunks_and_clears_stale(monkeypatch):
-    """--sync 复用分片路径：单片阈值触发多片 reset + 增量写，旧键仍被清掉"""
-    monkeypatch.setattr("analysis.access_stream._chunk_rows", lambda: 1)
-    monkeypatch.setattr("analysis.access_stream._chunk_bytes", lambda: 1024 * 1024)
+def test_rebuild_device_streams_batches_and_clears_stale(monkeypatch):
+    """批量写库：即使每批 1 条流也能写入并切换签名，旧 hash 命中被清掉"""
+    monkeypatch.setattr("analysis.policy_expand._write_batch_size", lambda: 1)
     device = _device("_t_af_sync_chunks")
     src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
     svc = _service(device, "http", protocol="tcp", port="80")
@@ -437,6 +557,9 @@ def test_rebuild_device_streams_chunks_and_clears_stale(monkeypatch):
     rows = list(_device_rows(device))
     assert len(rows) == 1
     assert rows[0].src_ip == "10.0.0.9"
+    row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy.pk)
+    assert row.signature
+    assert set(AccessFlowHit.objects.filter(policy=row).values_list("flow_key__src_ip", flat=True)) == {"10.0.0.9"}
 
 
 # rebuild_access_flows 管理命令
@@ -465,7 +588,7 @@ def test_command_sync_rebuilds_in_process():
 def test_command_dispatches_by_default(monkeypatch):
     device = _device("_t_af_cmd2")
     calls: list[int] = []
-    monkeypatch.setattr("configs.trigger.request_rebuild", lambda device_id, hostname: calls.append(device_id))
+    monkeypatch.setattr("configs.trigger.request_rebuild", lambda device_id, hostname, force=False: calls.append(device_id))
 
     _run_command("--device", device.hostname)
 
@@ -476,11 +599,23 @@ def test_command_dispatches_by_default(monkeypatch):
 def test_command_dedupes_repeated_devices(monkeypatch):
     device = _device("_t_af_cmd3")
     calls: list[int] = []
-    monkeypatch.setattr("configs.trigger.request_rebuild", lambda device_id, hostname: calls.append(device_id))
+    monkeypatch.setattr("configs.trigger.request_rebuild", lambda device_id, hostname, force=False: calls.append(device_id))
 
     _run_command("--device", device.hostname, "--device", device.hostname)
 
     assert calls == [device.pk], "同一台设备重复传入只投一次"
+
+
+@pytest.mark.django_db
+def test_command_force_passes_flag_to_dispatch(monkeypatch):
+    """--force 通过任务参数透传（任务侧据此忽略签名未变化跳过）。"""
+    device = _device("_t_af_cmd_force")
+    calls: list[tuple[int, bool]] = []
+    monkeypatch.setattr("configs.trigger.request_rebuild", lambda device_id, hostname, force=False: calls.append((device_id, force)))
+
+    _run_command("--device", device.hostname, "--force")
+
+    assert calls == [(device.pk, True)]
 
 
 @pytest.mark.django_db
@@ -634,3 +769,258 @@ def test_placeholder_service_keyed_by_name_not_any():
     assert set(by_name) == {"", "http"}
     assert by_name[""].protocol == "any"
     assert by_name["http"].protocol == "any", "占位行协议位是「解析不出协议端口」的忠实表达"
+
+
+@pytest.mark.django_db
+def test_apply_policy_skips_when_target_is_stale():
+    """目标签名不等于 configs 当前签名：放弃切换并清理本次新版本命中。"""
+    from analysis.policy_expand import apply_policy
+    from configs.signature import sync_policy_signatures
+
+    device = _device("_t_af_stale_target")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    sync_policy_signatures(device)
+    loaded = device_policies_get(device, policy.pk)
+    stale_target = "f" * 32
+    result = apply_policy(device, loaded, stale_target, check_current=True)
+
+    assert result.applied is False
+    assert not AccessFlowHit.objects.filter(policy__device_id=device.pk).exists()
+    assert not AccessFlowPolicy.objects.filter(device_id=device.pk, signature=stale_target).exists()
+
+
+@pytest.mark.django_db
+def test_sync_policy_signatures_drops_removed_policy():
+    """删除策略后同步签名：ConfigSignature 对应行被清掉。"""
+    from configs.models import ConfigSignature
+    from configs.signature import sync_policy_signatures
+
+    device = _device("_t_af_sig_drop")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    sync_policy_signatures(device)
+    assert ConfigSignature.objects.filter(device=device, kind="policy").count() == 1
+
+    policy.delete()
+    sync_policy_signatures(device)
+    assert ConfigSignature.objects.filter(device=device, kind="policy").count() == 0
+
+
+def device_policies_get(device, pk):
+    from configs.signature import device_policies
+
+    return device_policies(device).get(pk=pk)
+
+
+# 域名（仅目的侧）
+
+
+@pytest.mark.django_db
+def test_domain_destination_flows_into_key_and_normalizes():
+    """目的域名归一后进 dst_ip、前缀固定 0；通配符与精确域名是不同键。"""
+    device = _device("_t_af_domain")
+    src = _host(device, "10.0.0.1")
+    wildcard = _domain(device, "*.Example.COM.")
+    exact = _domain(device, "www.example.com")
+    svc = _service(device, "web", protocol="tcp", port="443")
+    _policy(device, "1", src=(src,), dst=(wildcard, exact), svc=(svc,))
+    rebuild_device(device)
+
+    keys = {_key(row) for row in _device_rows(device)}
+    assert ("10.0.0.1", 32, "", "*.example.com", 0, "", "tcp", "443", "", "", "allow") in keys
+    assert ("10.0.0.1", 32, "", "www.example.com", 0, "", "tcp", "443", "", "", "allow") in keys
+
+
+@pytest.mark.django_db
+def test_domain_source_is_rejected_and_does_not_amplify_to_any():
+    """源侧不支持域名：全是域名的策略不展开（不回退 any）；混合时只保留 IP 成员。"""
+    device = _device("_t_af_src_domain")
+    src_domain = _domain(device, "example.com")
+    src_ip = _host(device, "10.0.0.1")
+    dst = _host(device, "10.0.0.2")
+    _policy(device, "1", src=(src_domain,), dst=(dst,))
+    _policy(device, "2", src=(src_ip, src_domain), dst=(dst,), order=1)
+    rebuild_device(device)
+
+    rows = list(_device_rows(device))
+    assert rows, "混合源的策略仍应展开出 IP 流"
+    assert {row.src_ip for row in rows} == {"10.0.0.1"}
+    assert all(row.src_ip != "0.0.0.0" for row in rows), "含域名的源组不能放大成任意"
+
+
+@pytest.mark.django_db
+def test_address_book_hash_tracks_domain_members():
+    """域名成员进地址组 hash；归一后同域名的不同写法 hash 相同。"""
+    from configs.signature import address_book_hash
+
+    device = _device("_t_af_domain_hash")
+    upper = _domain(device, "*.Example.com")
+    lower = _domain(device, "*.example.com")
+    assert address_book_hash(upper) == address_book_hash(lower)
+    changed = _domain(device, "example.com")
+    assert address_book_hash(upper) != address_book_hash(changed)
+
+
+# 跨策略分片写库
+
+
+@pytest.mark.django_db(transaction=True)
+def test_apply_policies_shards_across_policies_and_threads():
+    """多个策略的流合并成固定大小分片写入（多片 + 线程池），签名/命中/标记都落库。"""
+    from analysis.policy_expand import apply_policies
+    from configs.signature import device_policies, policy_hash
+
+    device = _device("_t_af_shard_multi")
+    policies = []
+    for index in range(3):
+        src = _host(device, f"10.0.{index}.1")
+        dsts = tuple(_host(device, f"10.0.{index}.{suffix}") for suffix in range(2, 6))
+        svc = _service(device, f"http-{index}", protocol="tcp", port="80")
+        policies.append(_policy(device, str(index), src=(src,), dst=dsts, svc=(svc,), order=index))
+    loaded = list(device_policies(device).filter(pk__in=[policy.pk for policy in policies]))
+    targets = {policy.pk: policy_hash(policy) for policy in loaded}
+
+    result = apply_policies(device, loaded, targets, check_current=False, batch_size=2, threads=2)
+
+    assert result.flows == 12
+    assert result.hits == 12
+    assert result.switched == 3
+    assert AccessFlow.objects.filter(has_hit=True).count() == 12
+    assert {row.policy_pk: row.signature for row in AccessFlowPolicy.objects.filter(device_id=device.pk)} == targets
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 12
+
+
+@pytest.mark.django_db
+def test_apply_policies_switches_valid_and_drops_stale():
+    """同一批里过期目标不切换并清掉新命中；有效策略照常切换并标记 has_hit。"""
+    from analysis.policy_expand import apply_policies
+    from configs.signature import device_policies, sync_policy_signatures
+
+    device = _device("_t_af_shard_stale")
+    valid = _policy(device, "1", src=(_host(device, "10.0.0.1"),), dst=(_host(device, "10.0.0.2"),))
+    stale = _policy(device, "2", src=(_host(device, "10.0.0.3"),), dst=(_host(device, "10.0.0.4"),), order=1)
+    signatures = sync_policy_signatures(device)
+    loaded = {policy.pk: policy for policy in device_policies(device).filter(pk__in=[valid.pk, stale.pk])}
+    stale_target = "f" * 32
+
+    result = apply_policies(
+        device,
+        [loaded[valid.pk], loaded[stale.pk]],
+        {valid.pk: signatures[valid.pk], stale.pk: stale_target},
+        threads=1,
+    )
+
+    assert result.switched == 1
+    assert result.stale == 1
+    assert AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=valid.pk).signature == signatures[valid.pk]
+    stale_row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=stale.pk)
+    assert stale_row.signature == ""
+    assert not AccessFlowHit.objects.filter(policy=stale_row).exists()
+    assert AccessFlow.objects.get(src_ip="10.0.0.1").has_hit is True
+    assert not AccessFlow.objects.filter(src_ip="10.0.0.3").exists(), "过期策略不写流也不写命中"
+
+
+@pytest.mark.django_db
+def test_apply_policies_reapply_cleans_old_hits():
+    """策略内容变化后重跑：旧命中清掉、空流 has_hit 回落、新流标记为有命中。"""
+    from analysis.policy_expand import apply_policies
+    from configs.signature import device_policies, policy_hash
+
+    device = _device("_t_af_shard_reapply")
+    src = _host(device, "10.0.0.1")
+    dst = _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    loaded = device_policies(device).get(pk=policy.pk)
+    first_sig = policy_hash(loaded)
+    apply_policies(device, [loaded], {policy.pk: first_sig}, check_current=False, threads=1)
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 1
+
+    policy.source_addresses.set([_host(device, "10.0.0.9")])
+    loaded = device_policies(device).get(pk=policy.pk)
+    second_sig = policy_hash(loaded)
+    assert second_sig != first_sig
+    result = apply_policies(device, [loaded], {policy.pk: second_sig}, check_current=False, threads=1)
+
+    assert result.switched == 1
+    assert result.deleted_hits == 1
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 1
+    assert set(AccessFlowHit.objects.filter(policy__device_id=device.pk).values_list("flow_key__src_ip", flat=True)) == {"10.0.0.9"}
+    old_flow = AccessFlow.objects.get(src_ip="10.0.0.1")
+    assert old_flow.has_hit is False
+    assert AccessFlow.objects.get(src_ip="10.0.0.9").has_hit is True
+
+
+@pytest.mark.django_db
+def test_reapply_same_signature_rewrites_hits():
+    """签名未变时重新应用：先删本组旧命中再按展开重写，多余命中随之清掉。"""
+    from analysis.policy_expand import apply_policies
+    from configs.signature import device_policies, policy_hash
+
+    device = _device("_t_af_force_diff")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    loaded = device_policies(device).get(pk=policy.pk)
+    sig = policy_hash(loaded)
+    apply_policies(device, [loaded], {policy.pk: sig}, check_current=False, threads=1)
+    row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy.pk)
+    flow = AccessFlow.objects.get(src_ip="10.0.0.1")
+    AccessFlowHit.objects.filter(policy=row).delete()
+
+    other = AccessFlow.objects.create(src_ip="10.9.9.9", src_prefix=32, dst_ip="10.0.0.2", dst_prefix=32, protocol="tcp", action="allow")
+    AccessFlowHit.objects.create(flow_key=other, policy=row)
+    AccessFlow.objects.filter(pk=other.pk).update(has_hit=True)
+
+    result = apply_policies(device, [loaded], {policy.pk: sig}, check_current=False, threads=1)
+
+    assert result.flows == 1
+    assert result.hits == 1, "只补回缺失的那条命中"
+    assert result.deleted_hits == 1, "只删多余的那条命中"
+    assert set(AccessFlowHit.objects.filter(policy=row).values_list("flow_key_id", flat=True)) == {flow.key_hash}
+    flow.refresh_from_db()
+    other.refresh_from_db()
+    assert flow.has_hit is True
+    assert other.has_hit is False
+
+
+@pytest.mark.django_db
+def test_reapply_unchanged_writes_no_hits():
+    """展开结果与旧命中完全一致（强制重建未变）：不删不插，命中表零写入。"""
+    from analysis.policy_expand import apply_policies
+    from configs.signature import device_policies, policy_hash
+
+    device = _device("_t_af_diff_noop")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    loaded = device_policies(device).get(pk=policy.pk)
+    sig = policy_hash(loaded)
+    first = apply_policies(device, [loaded], {policy.pk: sig}, check_current=False, threads=1)
+    assert first.hits == 1
+
+    second = apply_policies(device, [loaded], {policy.pk: sig}, check_current=False, threads=1)
+
+    assert second.hits == 0, "旧命中与新展开一致，不重复插"
+    assert second.deleted_hits == 0, "没有多余命中可删"
+    assert second.switched == 1
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 1
+
+
+@pytest.mark.django_db
+def test_hits_fingerprint_matches_python_crc():
+    """MySQL 侧的 COUNT + SUM(CRC32(CONCAT(flow_key, ':', policy_id))) 与 Python 侧同口径。"""
+    import zlib
+
+    from analysis.policy_expand import _hits_fingerprint
+
+    device = _device("_t_af_fingerprint")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    rebuild_device(device)
+    row = AccessFlowPolicy.objects.get(device_id=device.pk, policy_pk=policy.pk)
+    hit = AccessFlowHit.objects.get(policy=row)
+    expected = zlib.crc32(f"{hit.flow_key_id}:{row.pk}".encode("ascii")) & 0xFFFFFFFF
+
+    count, checksum = _hits_fingerprint([row.pk])
+
+    assert count == 1
+    assert checksum == expected

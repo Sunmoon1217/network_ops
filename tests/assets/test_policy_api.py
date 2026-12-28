@@ -18,8 +18,8 @@ def _device(hostname: str) -> Device:
 
 
 def _policy_with_refs(device: Device) -> Policy:
-    source = AddressBook.objects.create(device=device, name="office", address_type="subnet", ip_address="10.0.0.0", ip_netmask=24)
-    destination = AddressBook.objects.create(device=device, name="srv", address_type="host", ip_address="10.0.0.8")
+    source = AddressBook.objects.create(device=device, name="office", address_type="subnet", ip_start="10.0.0.0", ip_end="10.0.0.255", ip_netmask="24")
+    destination = AddressBook.objects.create(device=device, name="srv", address_type="subnet", ip_start="10.0.0.8", ip_end="10.0.0.8", ip_netmask="32")
     service = Service.objects.create(device=device, name="HTTP", protocol="tcp", port="80")
     policy = Policy.objects.create(device=device, policy_id="1", order=1, name="allow-office", action="allow", enabled=True, log=True)
     policy.source_addresses.set([source])
@@ -50,6 +50,19 @@ def test_list_returns_display_strings_for_cross_table_fields(api_client):
 
 
 @pytest.mark.django_db
+def test_placeholder_service_displays_name(api_client):
+    """占位服务（服务表没有定义段的内置服务）展示服务名，不展示占位的 any。"""
+    device = _device("api-pol-placeholder")
+    service = Service.objects.create(device=device, name="HTTP", protocol="any", port="", port2="", placeholder=True)
+    policy = Policy.objects.create(device=device, policy_id="3", order=1, name="builtin", action="allow")
+    policy.services.set([service])
+
+    row = api_client.get(URL).json()["results"][0]
+
+    assert row["services_display"] == ["HTTP"]
+
+
+@pytest.mark.django_db
 def test_empty_match_conditions_display_as_any(api_client):
     """没有关联地址/服务时 display 为空数组（前端约定显示 any）"""
     device = _device("api-pol-empty")
@@ -67,7 +80,7 @@ def test_list_does_not_query_per_row(django_assert_num_queries, api_client):
     """5 条策略 × 各 3 个 M2M，查询数应与 1 条时相同（prefetch 而非 N+1）"""
     device = _device("api-pol-n1")
     for index in range(5):
-        source = AddressBook.objects.create(device=device, name=f"src{index}", address_type="host", ip_address=f"10.0.{index}.1")
+        source = AddressBook.objects.create(device=device, name=f"src{index}", address_type="subnet", ip_start=f"10.0.{index}.1", ip_end=f"10.0.{index}.1", ip_netmask="32")
         policy = Policy.objects.create(device=device, policy_id=str(index), order=index, name=f"rule-{index}", action="allow")
         policy.source_addresses.set([source])
 

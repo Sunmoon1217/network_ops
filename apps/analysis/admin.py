@@ -91,7 +91,7 @@ class RuntimeMonitorAdmin(admin.ModelAdmin):
 
 
 class AccessFlowHitInline(admin.TabularInline):
-    """命中关系只读查看（模型只由消费进程写入）。"""
+    """命中关系只读查看（模型只由访问流重建任务写入）。"""
 
     model = AccessFlowHit
     fields = ("policy",)

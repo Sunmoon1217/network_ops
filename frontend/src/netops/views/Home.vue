@@ -99,7 +99,7 @@ const buildCharts = () => {
   else list.push({ title: 'NAT 类型', option: emptyOpt('NAT 类型') })
 
   if (d.address_books_by_type?.length)
-    list.push({ title: '地址簿类型', option: pieOpt('地址簿类型', mapItems(d.address_books_by_type.map((i: any) => ({ name: lookup({ host: '主机', subnet: '子网', range: '范围', addressbook: '地址簿组' }, i.address_type, i.address_type), value: i.count })))) })
+    list.push({ title: '地址簿类型', option: pieOpt('地址簿类型', mapItems(d.address_books_by_type.map((i: any) => ({ name: lookup({ host: '域名', subnet: '子网', range: '范围', addressbook: '地址簿组' }, i.address_type, i.address_type), value: i.count })))) })
   else list.push({ title: '地址簿类型', option: emptyOpt('地址簿类型') })
 
   if (d.services_by_protocol?.length)
@@ -183,34 +183,16 @@ const queueCheckedAt = computed(() =>
   queueStatus.value ? new Date(queueStatus.value.checked_at * 1000).toLocaleTimeString() : '--'
 )
 
-const heartbeatLabel = computed(() => {
-  const age = queueStatus.value?.heartbeat_age
-  if (age === null || age === undefined) return '缺失'
-  return `${Math.round(age)}s`
-})
-
-const heartbeatColor = computed(() => {
-  const s = queueStatus.value
-  const age = s?.heartbeat_age
-  if (age === null || age === undefined) return 'var(--el-color-danger)'
-  if (age > (s?.thresholds?.heartbeat_stale ?? Infinity)) return 'var(--el-color-danger)'
-  return 'var(--el-color-success)'
-})
-
 const queueCards = computed(() => {
   const s = queueStatus.value
   if (!s?.redis_ok) return []
   const t = s.thresholds ?? {}
   const danger = 'var(--el-color-danger)'
   const mark = (v: number, limit?: number) => (limit !== undefined && v > limit ? danger : undefined)
-  const lag = s.stream?.lag ?? s.stream?.xlen ?? 0
   return [
     { label: 'celery 队列', value: s.queues['celery'] ?? 0, color: mark(s.queues['celery'] ?? 0, t.max_queue) },
     { label: 'access_flow 队列', value: s.queues['access_flow'] ?? 0, color: mark(s.queues['access_flow'] ?? 0, t.max_queue) },
     { label: '执行中', value: s.unacked, color: mark(s.unacked, t.max_unacked) },
-    { label: 'Stream 积压', value: lag, color: mark(lag, t.max_stream_lag) },
-    { label: '待确认(PEL)', value: s.stream?.pending ?? 0, color: mark(s.stream?.pending ?? 0, t.max_pending) },
-    { label: '消费者心跳', value: heartbeatLabel.value, color: heartbeatColor.value },
   ]
 })
 </script>

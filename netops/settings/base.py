@@ -73,6 +73,8 @@ MCP_ENABLED = STARTUP_VALUES["MCP_ENABLED"]
 # 任务类型名（core.tasktypes 注册键）与执行阶段任务名分开定义。
 ACCESS_FLOW_TASK_TYPE = "access_flow_rebuild"
 ACCESS_FLOW_TASK = "analysis.run_access_flow_rebuild_stage"
+# 空流回收（beat 周期条目 accessflow-prune 与 manage.py prune access-flows 共用）。
+ACCESS_FLOW_PRUNE_TASK = "analysis.prune_access_flows"
 
 # 大屏采集 / 写库两段链路：DASHBOARD_WRITE_TASK 是任务名的唯一定义处，
 # 与 ingest.tasks 的 name= 及测试对账。payload 方案 / TTL 是运行级配置。

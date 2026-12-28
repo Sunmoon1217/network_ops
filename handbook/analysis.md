@@ -59,25 +59,96 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 - **LB 后端查询**：`queryset` 与最终实例分开命名，避免类型检查器把后面那个 Optional
   实例当成 QuerySet。
 
-## 二、策略展开（`policy_expand.py`）
+## 二、策略展开与写库（`policy_expand.py`）
 
 一条策略的三个维度是笛卡尔积（7×7×7 ≈ 343 行/策略），但**同一条访问流可能出现在多台
 设备、多条策略上**——所以唯一键是归一化后的**十一元组**（源 ip/prefix/range_end + 目的
-三段 + protocol/port/port2 + **service_name** + **action**）。命中关系拆成两张表：
+三段 + protocol/port/port2 + **service_name** + **action**）。目的三段的第一位可为域名
+（`dst_ip` 是文本列，域名形态固定 `(归一域名, 0, "")`，通配符 `*.` 前缀）；**源侧不支持
+域名**（遇域名成员过滤并告警，全为域名则整条策略不展开，不放大成 any）。命中关系拆成两张表：
 
 - `AccessFlowPolicy`：策略上下文快照，`(device_id, policy_pk)` 唯一，一条策略只存一份
-  （hostname / policy_id / name / action / order / enabled）；
-- `AccessFlowHit`：M2M 关系，`(flow, policy)` 唯一，只有两个外键。
+  （hostname / policy_id / name / action / order / enabled）；`signature` 是**已应用策略
+  签名**（当前生效配置的版本 hash），空串表示尚未应用/升级前的存量行；
+- `AccessFlowHit`：M2M 关系，`(flow_key, policy)` 唯一，`policy` 外键单列索引负责按策略
+  删除。**命中即生效，不保留历史版本**（2026-12 去掉了 `policy_hash` 版本列：唯一键从 72
+  字节回到 40 字节，删除与写入各省约 1/3 索引维护）。
 
 上下文语义（别改坏）：
 
 - 策略主键而不是内容去重——同一台设备上内容重复的两条策略各有一行快照、互不覆盖，
   这正是「设备内重复策略 / 多开」审计的数据来源；
-- 重跑/重放时快照内容变化才更新、关系缺失才补，幂等且重放零写入；
-- 清理按设备索引删除：`policy__device_id = ?` 找关系，再删该设备不再需要的策略快照。
+- **策略签名是重建 diff 的基线，不是命中版本**：`AccessFlowPolicy.signature` 记录该策略
+  已应用的内容签名，worker 拿它和 configs 域 `ConfigSignature` 对比得到待重建策略；命中
+  行本身没有版本，写入事务提交即可见；
+- `AccessFlow` 流表**只增不删**（`INSERT IGNORE` + `key_hash` 唯一），重建不删流；
+  `has_hit` 标记维护「是否有命中关系」（组事务内写入后置 True，「旧有新无」的空流回落
+  False），列表/计数按 `has_hit=True` 走 `(has_hit, -created_at, -id)` 复合索引，
+  不再对百万流逐行相关子查询；已无命中的旧流由周回收清理（见下「空流回收」）；
+  `?device=` / `?policy=` 过滤由命中侧子查询驱动。
 
-写库方式是**先查后合并 + bulk_create/bulk_update**（不是 `update_or_create`——逐行往返
-在万级策略下不可用）。这条路径**只给单写者用**（见下一节），所以不需要 ON CONFLICT / 行锁。
+### 按策略分组差异写库（`apply_policies`）
+
+待写策略按估计流数降序排列（大策略先开工），再按顺序累加展开流键，凑满
+`ACCESS_FLOW_SHARD_SIZE` 个流键切一组；**组边界只在策略之间**（一条策略的命中不跨组，
+超大策略单独成组），组内按 `key_hash` 排序写入。每组一个事务，查询端要么看到该组策略的
+旧命中、要么看到新命中：
+
+1. 批量取/建这批策略的 `AccessFlowPolicy` 行（新建时以 `signature=""` 占位）；
+2. 组事务：**MySQL 下先比旧命中集合指纹**（`SELECT COUNT(*), SUM(CRC32(CONCAT(flow_key, ':',
+   policy_id))) WHERE policy_id IN (...)`，与 Python 侧对新展开的同口径 CRC32 和对比）——
+   一致则**跳过读旧与 diff**（省 12 万行经 pymysql 逐行解析的秒级客户端开销），直接到切签名；
+   不一致/非 MySQL 时读本组旧命中 `(id, flow_key, policy)` → 展开得到新命中集合 →
+   **内存 diff**：只删「旧有新无」的多余命中（按主键 id 分批 `DELETE`）、只插「新有旧无」的
+   命中（`AccessFlow` 对新增命中的流键直接 `INSERT IGNORE`，不先查已存在；命中
+   `(flow_key, policy_id)` `INSERT IGNORE`）；签名/上下文有变化的行 `bulk_update` 本组
+   `signature = target, context = 当前上下文`（**这一拍切换**）。旧命中与新展开一致
+   （强制重建且内容未变）时**删除、插入、查流、签名写全部为零**；新设备旧命中集合为空，
+   退化为全量插入；
+   - 事务提交后只对变化的流刷 `has_hit`：新增命中的流置 True，「旧有新无」的流按
+     `NOT EXISTS` 回落 False（单条 UPDATE，无竞争窗口）；放事务外是为了不在事务内长期
+     持有 `AccessFlow` 行 X 锁（与并发组插命中时的外键 S 锁互卡出死锁）；
+3. 各组立即提交线程池并发（`ACCESS_FLOW_WRITE_THREADS` 个 worker、在途最多 2 倍；
+   调用方已在事务内或线程数 ≤ 1 时顺序写），组间策略互斥；**线程独占连接开场设
+   `READ COMMITTED` 与 MySQL 会话级 `foreign_key_checks=0`**（消 next-key 间隙锁、去每插一行
+   命中的父行 S 锁与外键检查，大幅减少并发组之间的锁等待与死锁）；
+4. `check_current=True` 时每组事务前校验目标签名仍等于 configs 域当前签名
+   （`ConfigSignature`），过期的策略**整组跳过不写**，留给下次重建。
+
+失败/重试幂等：某组失败只影响该组，已提交的组签名已切换、下次 diff 自动跳过；未提交
+的组签名仍为旧值，重放时重新读旧命中再 diff，差集不变。不保留历史版本、没有版本列，
+代价是重建期间该组策略短暂不可见。
+`apply_policy` 是单策略兼容入口（内部走分组、线程数 1）；`rebuild_device`（`--sync`）
+按当前内容签名一次 `apply_policies`（忽略 `ConfigSignature`），并删除已不存在的策略快照，
+返回 `(新建流数, 0)`。`--force` 只影响任务层的 diff（忽略签名未变、全部策略进入重写），
+写库层不再有单独的「清空重写」路径；无变化时差异写库只读不写，成本是读旧命中回表 +
+展开比较。
+
+`delete_policy_state(device_id, pks)` 删除一组策略的命中与 `AccessFlowPolicy` 快照
+（流不删）；重建链路不删流。
+
+### 空流回收（`flow_prune.py`）
+
+流表只增不删，`has_hit=False` 且无任何命中的旧流靠周回收清理：beat 周期条目
+`accessflow-prune`（每周日 03:00）与 `manage.py prune access-flows` 共用
+`prune_orphan_flows()`。纯 SQL 分批：SELECT 走 `(has_hit, -created_at, -id)` 索引取候选 id
+（`has_hit=FALSE AND created_at < NOW() - N 天 AND NOT EXISTS 命中`），再按主键批量
+`DELETE`；DELETE 条件重复 `has_hit=FALSE` 与 `NOT EXISTS`，避免与并发重建误删（外键也会拒绝），
+冷却期（默认 7 天）避开刚建、`has_hit` 尚未刷新的流。默认每批 5000 行、最多 200 批、
+批间 sleep 0.2s；不建 core.Task，失败由 Celery 记 FAILURE。不采用数据库存储过程
+（MySQL 专有、双后端不兼容、无日志/Task 可观测）。
+
+### 性能与批量
+
+- `_existing_flow_hashes` 按 5000/批单列 `key_hash IN` 查已存在流，新建流按 2000 行/批
+  `INSERT IGNORE`；
+- 命中批量写 5000 行/批（`ignore_conflicts=True`）；每组流键默认 5000，组大小按策略边界取整；
+- 流表 `updated_at` 不随关系新增/策略变化刷新（无业务消费），模型默认排序为
+  `(-created_at, -pk)`；
+- 强制重建的耗时主要是命中表的逐行删写（106 万行删约 25–40 秒、写约 60 秒），是 InnoDB
+  索引维护的物理成本；反复重建会把表写脏（delete-mark / 页分裂），耗时对比前先
+  `OPTIMIZE TABLE analysis_accessflowhit`（InnoDB 上等价于在线重建）再测；
+- 旧 `sync_device` / `reset_device` / 16 桶哈希排序 / 版本共存切换等路径已移除。
 
 几个容易忽略的归一规则：
 
@@ -96,108 +167,94 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
   **不与真正的 any 流混键**——把「只放行 http」算成「任意服务放行」会放大审计口径；
   同名内置服务跨设备同键聚合。占位标记来自 `Service.placeholder`（见 handbook/ingest.md）。
 
-### 同步语义（`sync_device` / `reset_device`）
+### 哈希身份（`key_hash` / `flow_key`，2026-12，3a）
 
-`sync_device` = 先合并写入、再删掉该设备不再命中的关系与空快照，整段一个事务（单片消息与 `--sync` 走它）：
+- `AccessFlow.key_hash`：规范十一元组的 `blake2b-128`（hex 32 位，JSON 序列化后哈希）唯一列，
+  是流的**稳定身份**；自增 `id` 与 11 列唯一约束保留（API/展示/兜底不变）；
+  11 列唯一约束与 `key_hash` 唯一逻辑上重复（hash 由 11 列确定性生成），属于可清理的冗余
+  索引（等内网验证后再决定删不删）。
+- `AccessFlowHit.flow_key`：`ForeignKey(AccessFlow, to_field="key_hash", db_column="flow_key")`；
+  写命中关系直接用预先算出的 hash，**不回查流 id**，关系直接 `bulk_create(ignore_conflicts=True)`。
+- 迁移 `analysis.0017_accessflow_final`（分支压缩后的最终态）：从 `0016` 一步到最终结构——
+  `AccessFlow.key_hash`（回填+唯一）、`has_hit`（按现有命中回填）+ `(has_hit, -created_at, -id)`
+  索引、`dst_ip` 改 `CharField(255)`、`AccessFlowPolicy.signature`、命中表 `(flow_key, policy)`
+  唯一（先去重）与 `(policy, flow_key)` 覆盖索引（`idx_af_hit_policy_flow`，读旧命中不回表），
+  并**依赖 `configs.0007_mysql_full_collation`**（全库 collation 必须先在全新库/测试库里转成
+  `utf8mb4_0900_as_cs`，否则 varchar 外键与 `CONVERT TO CHARACTER SET` 会撞 `errno 3780`）。
+  原分支上的 0018–0023（含 0019 加 `policy_hash` / 0022 删的回退动作）已合并进这一个迁移；
+  已按旧 0017–0023 执行过的测试库对账：`migrate analysis 0016 --fake` 再 `migrate analysis --fake`
+  （表结构已是最终态，不改表）。
+- 规范化规则冻结：`flow_key_hash` 算法一旦上线不能改（改规则等于全量重算 `key_hash`）。
+- 迁移 `core.0019_rename_access_flow_shard_setting`（分支压缩）：原 0019（默认值 1000→5000）
+  与 0020（改名 `ACCESS_FLOW_WRITE_BATCH` → `ACCESS_FLOW_SHARD_SIZE`）合并为一个数据迁移。
+- 改了 `policy_hash` 输入（例如去掉 `policy_pk`）属于算法变更：旧 `ConfigSignature` /
+  `AccessFlowPolicy.signature` 里的 hash 会与新算的对不上；部署后需重新触发一次配置保存/
+  reparse 刷新 `ConfigSignature`（随后首轮任务会把所有策略判为变化重建），否则两边旧 hash
+  相等会继续跳过。
 
-- 重放同一批数据时两步都是空操作（**真幂等**，行 pk 不抖动、`created` 不虚高）；
-- 策略改了则是新流/新关系并入，旧关系、无用策略快照与空流行被清掉；
-- 中途失败不会留下「合了一半」的残局；
-- 关系按 `(flow, policy)` 差量维护：policy 指 `AccessFlowPolicy` 行，设备归属由
-  `policy.device_id` 决定（旧 JSON 版本靠 `device_ids` 数组成员与 keep 集合做 diff，已删除）。
+### 配置对象哈希与当前签名（`configs/signature.py`、`ConfigSignature`）
 
-`reset_device` 用于**多片批次的首片**：同一事务里删掉该设备旧关系/策略快照（空流行一并清）
-再写入本片；后续片只调 `upsert_flows` 增量合并。`--sync` / `rebuild_device` 复用同一条分片路径
-（单片仍走 `sync_device` 差量，超阈值后首片 reset + 后续 upsert），管理命令不再整机物化。多片共用 `batch_id` 与 `seq/last`，
-消费侧首片写成功后才盖 `access_flow:cleared:<device>:<batch>`，后片缺标记抛 `ChunkWaitingError`
-（不 ack 等重投）；`access_flow:batch:<device>` 记最新批次版本，过期批次分片直接跳过。
+`configs/signature.py` 是配置对象的**内容哈希**（通用入口 `object_hash(kind, payload)`：
+blake2b-128 hex 32 位，`kind` 区分对象域，后续 GTM/LTM 等对象域可复用）：
+
+- `address_book_hash`：归一展开后的地址三段集合（域名占 `(域名, 0, "")`；组递归展开、
+  嵌套成员变化会传导）；
+- `service_hash`：归一后的 `(protocol, port, port2, service_name)`（与展开同源）；
+- `policy_hash`：所引用地址簿/服务 hash 集合 + `action` + 上下文（含名称、order、enabled
+  等，上下文变化也换 hash）→ 共享依赖变化自动传导到所有引用它的策略。**不包含 `policy_pk`**：
+  策略身份由外层 `(device, policy_pk)` / `policy_id` 表达，hash 只表示内容版本（同内容
+  重复策略 hash 相同但各有自己的行/签名），这样新策略写库前也能用同一套输入算候选签名。
+
+归一函数（`addr_parts` / `dim_parts` / `service_parts` / `policy_action` / `context_of` /
+`device_policies`）统一放在 `configs.signature`，`analysis.policy_expand` 反向 import 复用。
+
+- **当前签名落 configs 域**：`ConfigSignature(device, kind, object_pk, hash)`，Saver 顺序由
+  `configs.savers.registry.build_saver_payloads` 固定为
+  `ServiceSaver(10) → AddressBookSaver(20) → PolicySaver(30)`；配置保存收尾
+  （`ingest.pipeline.finalize_config_save`）统一 `sync_policy_signatures(device)` 整体重算
+  并 upsert（删除已不存在策略的行）——地址簿/服务单独变化也能传导到引用策略；
+- **已应用签名落 analysis 域**：`AccessFlowPolicy.signature`（只由访问流任务写）；
+- analysis 域**不写** configs 域的表：`ConfigSignature` 只读，Saver 独占写。
 
 ## 三、访问流链路
 
 ```
-configs.trigger（配置保存，事务提交后建 core.Task：access_flow_rebuild）
-     │
+配置保存收尾（ingest.pipeline.finalize_config_save）
+  → sync_policy_signatures(device) 写 configs.ConfigSignature 当前签名
+  → configs.trigger.request_rebuild（事务提交后建 core.Task：access_flow_rebuild，目标=设备）
+        │
 celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，多进程并行）
-    逐策略流式展开 → 按片 XADD（batch_id/seq/last，policies 单独去重，flows 只带 policy_pk）
-                                      │
-access_flow_consumer（独立进程，**唯一**写 AccessFlow 的人）
-    XREADGROUP → 单片/旧格式整机 sync_device；多片首片 reset_device + 后片 upsert_flows
-    → 入库成功才 XACK
+  设备锁内：
+    读 ConfigSignature 当前签名 vs AccessFlowPolicy.signature 已应用签名
+    → removed：删除策略命中 + 策略快照
+    → changed/added：按策略分组、组事务「读旧命中 → 内存 diff → 只删多余/插新增 → 切 signature/context」
+        各组立即提交线程池并发；过期签名策略整组跳过
+  → 阶段 success（output: flows / hits / policies / removed）或 failed
 ```
 
-### 为什么单写者
-
-并行**展开**没问题，冲突都在**写库**：同一条访问流可能被多台设备的策略命中，多个进程
-同时「先查后合并」会互相覆盖关系/策略快照。只有一个进程写，就能沿用先查后合并 + bulk，
-而不需要 ON CONFLICT / 行锁；代价是入库吞吐上限取决于这一个进程（单条毫秒级，够用）。
-
-**消费者只能跑一个实例**：消费者组会把消息摊给多个成员，多起一个就变成多写者，
-「先查后合并」的前提就没了。compose 里的 `access-flow-consumer` 就是这一个。
-
-### 恢复语义
-
-`XACK` 在事务提交**之后**：消费者崩溃时消息留在 PEL，重启后由 `XAUTOCLAIM` 接管重投
-（空闲 60s 才接管，避免抢正在处理的批次），而 `handle_message` 幂等（按 `(flow, policy)`
-差量合并），重放不脏数据。处理失败**不 ack**：留在 PEL 等下一轮收尸，失败在日志里持续可见。
-多片批次里先到且缺首片标记的后片抛 `ChunkWaitingError`，同样不 ack，等前片/重投补齐。
-
-**重投到阈值判死**（运行级配置 `ACCESS_FLOW_MAX_DELIVERIES`，默认 20，后台「系统配置」可改）：处理**之前**查 XPENDING，
-投递次数达标就 `XACK + XDEL` 并打 `critical` 点名设备。原因是超大载荷 OOM 是 SIGKILL，
-进程进不了 `except`，只有处理前检查能断掉「重投 → 打挂 → 重启 → 再重投」死循环
-（2026-10 事故与 2026-11 复发都是这个形态）。判死丢的只是派生缓存快照，需要时
-`manage.py rebuild access-flows --device <H>` 重建；阈值刻意**大于**监控告警线
-`max_deliveries=10`，先报警留人工处置窗口。生产侧 `publish` 对单片 ≥5MB 载荷打 warning，
-直接点名设备并提示检查分片配置。
-
-### 生产者侧（`tasks.py`）
-
-- 是 `core.Task` 的**单阶段任务**（类型 `access_flow_rebuild`）：每次配置保存建一条，
-  任务页能看到排队 / 运行 / 失败与原因；Task 成功只代表**已投递到 Stream**，入库仍由
-  consumer 完成，重试耗尽才把 Task 收尾为失败；
-- 只做展开与投递，**不写库**；路由到独立队列 `access_flow`；
-- **流式展开 + 分片**：`iter_device_flows` 逐策略产出，不整机合并进内存；`publish` 按
-  `ACCESS_FLOW_CHUNK_ROWS` / `ACCESS_FLOW_CHUNK_BYTES` 切片，每条消息的 `policies` 只带
-  本片用到的策略上下文（按策略去重），`flows` 是 `[[流键, [policy_pk...]], ...]`；
-  设备足够小只有一片时（`seq=0,last=1`）仍走整机 `sync_device` 差量；
-- 发布前登记最新批次 `access_flow:batch:<device_id>`；同设备持 `device_lock` 串行发布；
-- 任务级 `acks_late` + `reject_on_worker_lost`：worker 崩溃/被杀时任务重回队列；
-- **背压**：`backlog() > config.get_int("ACCESS_FLOW_MAX_QUEUE")`（运行级配置，默认 500）就
-  `self.retry(countdown=ACCESS_FLOW_RETRY_SECONDS)` 让路——
-  **绝不在任务里 sleep**，那会占死 worker 进程，执行队列的进程全被占住就整池瘫痪；
-- **同设备互斥**：`device_lock` 用 `blocking=False`，拿不到立刻重试（等待同样是占死进程）；
-- **投递总开关**：`ACCESS_FLOW_DISPATCH=false` 时触发侧不建任务，执行侧也直接 success +
-  `skipped` 不投递 Stream（`manage.py rebuild access-flows --sync` 仍绕过）；
-- **重试间隔**：`ACCESS_FLOW_RETRY_SECONDS`（运行级配置，默认 2 秒）控制背压 / 设备锁 /
-  瞬时异常后的 `self.retry` 间隔；`max_retries=150` 按此间隔累加；
-- **预期等待不刷屏**：Celery 的 `LOG_RETRY` 默认每次重试按 INFO 打一行；背压 / 设备锁重试
-  带 `BackpressureWaitError` / `DeviceBusyWaitError` 标记，`netops/celery.py` 的日志过滤器把它们压掉，
-  只在任务首次进入等待时留一行 `logger.info`，真实异常重试仍照常打印；
-- `max_retries=150` × 重试间隔（默认 2s ≈ 5 分钟）上限：队列持续堵塞时必须以可见的 FAILURE 收场，
-  不能无限重试把问题埋掉。
-
-### 关键参数与坑
-
-| 项 | 值 | 理由 |
-|----|-----|------|
-| `socket_timeout` | 10s | **必须 > 消费端 `XREADGROUP` 的 `block`（5s）**：两者相等时 stream 一空，服务端阻塞满 5s 才回包、客户端 5s 就断读，每轮必抛 TimeoutError（实测消费循环空转 32 次/6 分钟） |
-| `decode_responses` | `False` | 消息体按 bytes 处理；**凡读响应做比较/拼接/展示都要过 `as_str()`**——组名是 bytes 时与 str 常量比较恒为 False，`str(bytes)` 又会拼出 `"b'...'"` 伪 ID（喂给 XRANGE 报错） |
-| Stream `maxlen` | `ACCESS_FLOW_MAX_QUEUE * 4` | 背压是主动限流，maxlen 是爆内存的最后防线（值为运行级配置，消费/生产侧每次现读，短 TTL 缓存） |
-| 心跳 TTL | 300s | 每轮循环**开头**盖章（不能等 `XREADGROUP` 成功：读超时走 except 也该盖章，否则持续失败会让心跳停更、把活着的进程判死） |
-| 设备锁 | 600s | 超时后 Redis 自动释放，`release()` 失败只告警 |
-| consumer `--count` | 10 | 单轮内存上界：分片后一条消息 = 一片（默认 ≤5000 条），远低于整机快照；处理循环弹出即释放 |
-| `ACCESS_FLOW_CHUNK_ROWS` | 5000 | 单片流条目数上限（运行级配置）；超长设备拆成多条小消息，避免 200MB 单条消息 |
-| `ACCESS_FLOW_CHUNK_BYTES` | 4MB | 单片载荷近似字节软上限（运行级配置），与行数共同控片 |
-| `ACCESS_FLOW_MAX_DELIVERIES` | 20 | 毒消息判死阈值（运行级配置），必须大于监控告警线 10 |
-| worker `--max-tasks-per-child` | 50 | 子进程按任务数轮换；大设备展开留下的 RSS 不会归还，长期不轮换会持续上涨 |
-
-**积压口径是 `XINFO GROUPS` 的 `lag`，不是 XLEN**：XACK 不删条目，已消费的会一直躺到
-maxlen trim 才走——用 XLEN 会把「消化完了但条目还躺着」误判成积压，阈值调低后必然误触发。
-Redis 不可达时 `backlog()` 返回 0（不背压）：真正的失败会在随后的加锁/投递处暴露并转成重试。
-
-**兼容旧 wire 格式**：升级前的消息是九元组（没有 action 一位），消费侧按 `allow` 兜底；
-旧整机消息（无 `batch_id/policies`）仍按整机 `sync_device` 处理。**新 wire 仅新 consumer 认识**，
-滚动升级前必须停 worker、清空 `access_flow` 队列与 `access_flow_stream` 再一起上线（否则旧
-consumer 会把新 `flows` 里的 policy_pk 列表当上下文遍历崩掉）。
+- **不再有 Redis Stream / 独立 consumer / 单写者**：worker 自己直接写库，任务成功即写库
+  成功，失败由 Celery `acks_late` + 重试/下次配置变更收敛；
+- **同设备互斥**：`analysis.flow_runtime.device_lock`（Redis `access_flow:device:<id>`，
+  TTL 120s、后台线程每 30s `extend` 续期、`blocking=False`；锁构造必须 `thread_local=False`，
+  否则续期线程读不到 acquire 写的 token）保住同设备同策略串行——长任务
+  不会被 TTL 误过期，进程被杀后残留锁最多 120s（小于 150×2s 重试预算）；拿不到锁转
+  `DeviceBusyWaitError` + `self.retry`（间隔 `ACCESS_FLOW_RETRY_SECONDS` 默认 2s，150 次上限），
+  重试耗尽时把阶段明确置 `failed`（不再留在 running）；`netops.celery` 的过滤器在 Celery
+  日志配置/prefork 子进程初始化后重挂，正常等待的 retry 行不刷屏；
+- **分组并发**：`ACCESS_FLOW_SHARD_SIZE`（默认 5000 流键/组）按策略边界切组（一条策略的
+  命中不跨组，组内按 `key_hash` 排序写）；各组立即提交线程池并发（`ACCESS_FLOW_WRITE_THREADS`
+  默认 4，在途最多 2 倍），每线程独立 Django DB 连接、结束 `connection.close()`。组间共享点
+  只有 `AccessFlow` 的唯一 `key_hash`（`INSERT IGNORE` 安全）、`has_hit` 行锁与 InnoDB
+  唯一索引锁等待/死锁（需事务重试）；大策略组按估计流数排前调度（避免小组排队等大组），
+  删除耗与策略旧命中数成正比，总时长由最大组决定；
+- **执行期间配置又变**：每组写前校验 `target == ConfigSignature` 当前值，
+  不等则该策略整组跳过不写，新任务按最新签名重建；
+- **投递总开关**：`ACCESS_FLOW_DISPATCH=false` 时配置保存不建任务、已排队任务执行也直接
+  success + skipped（`--sync` 仍绕过）；手工 `rebuild access-flows --force` 把 `force=True`
+  写进任务参数，绕过开关并忽略签名未变跳过（全部策略进入重写，写库路径与增量相同）；
+- **预期等待不刷屏**：`DeviceBusyWaitError` / `BackpressureWaitError` 由 `netops/celery.py`
+  的 `ExpectedRetryLogFilter` 压掉 retry 日志；真实异常照常打印；
+- 逐策略流式展开、按策略边界分组、组内按 `key_hash` 排序写入，单组内存有界。
 
 ### 任务名、任务类型与依赖方向
 
@@ -209,20 +266,19 @@ consumer 会把新 `flows` 里的 policy_pk 列表当上下文遍历崩掉）。
   任务页因此可查；
 - 类型由 `analysis/apps.py` 的 `ready()` 注册（`creatable=False`，不给用户手工建）；
 - 装饰器 `name=` / `CELERY_TASK_ROUTES` 的 key 由
-  `tests/analysis/test_access_flow_task.py` 与 `ACCESS_FLOW_TASK` 对账。
+  `tests/analysis/test_access_flow_task.py` 与 `ACCESS_FLOW_TASK` 对账；
+- **升级注意**：旧 Redis Stream 里的残留消息与新代码无关；升级前停 worker、清空
+  `access_flow` 队列与 `access_flow_stream` 再滚动；先跑迁移 `configs.0013`、
+  `configs.0014`、`analysis.0017`（压缩后的最终态）。旧 `AccessFlowPolicy.signature`
+  空串与 `ConfigSignature` 缺失会让首轮任务把所有策略判为变化（等价全量重写命中，
+  流表不删）。
 
-**改名 / 改 payload 的部署注意**：Redis 里未消费的旧名消息会 `Unknown task`；旧参数
-（device_id）还可能被误当成 stage_id；wire 格式变更（分片批次/策略去重）同理。升级前停
-worker 与 consumer、清空 `access_flow` 队列与 `access_flow_stream` 再滚动（2026-09 由
-`ingest.rebuild_access_flows` 迁到 analysis 时也是这套动作）。
-
-### 队列与消费者部署
+### 队列与 worker 部署
 
 `worker` 以 `-Q celery,access_flow --concurrency=2 --max-tasks-per-child=50` 一并消费
-（子进程轮换回收 RSS，`CELERY_MAX_TASKS_PER_CHILD` 可覆盖）。曾为它单开过
-`worker-access` 服务做故障域隔离，**已合并**：两条链皆低频，共享 2 个槽最坏是秒级排队，
-而独占服务是 +677MB / +16 进程的常驻保费；队列本身保持独立，出现主链被饿死的实测证据时
-再把独占服务加回来。
+（子进程轮换回收 RSS，`CELERY_MAX_TASKS_PER_CHILD` 可覆盖）。`access_flow_consumer`
+进程与 `docker/entrypoint/consumer.sh` 已移除（compose 剩下 app / worker / worker-fast / beat
+四个应用进程）；`scripts/deploy-host.sh` 同步去掉 `consumer`。
 
 ## 四、互联网资产分析（`api/analysis.py`）与 SLB/GTM 链路（`api/lb_chain.py`）
 
@@ -339,20 +395,18 @@ GSLB 设备
 
 ## 五、队列积压巡检（`monitor/queue.py`）
 
-访问流是「celery 队列 → Redis Stream → 单写者 consumer」三段接力，任何一段卡死
-（worker 挂了 / consumer OOM 循环 / 毒消息反复重投）都表现为**静默积压**——
-2026-10 的实盘事故就是 Stream 里 47 条消息无人消化、consumer 反复 OOM 重启，外部没有任何信号。
-本模块把三段的关键指标一次采出来，供四个出口共用：
+访问流已改为 worker 直写（见第三节），链路积压看 Celery 队列排队数（`LLEN`）与执行中未确认
+数（`unacked` hash）；旧访问流 Stream / 消费者心跳字段仅为兼容 API 形状保留（Stream 已无
+生产者，空则全零），不再触发心跳/Stream 告警。采集供四个出口共用：
 
 - `manage.py queue`：人看表格 / `--json` 机器可读，超阈值退出码 1（可接 cron 告警）；
 - `/api/analysis/queue-status/`：前端 Home 页的积压监控卡片、「任务监控 → 运行监控」页签的
   队列积压组，每 30s 轮询；
-- `manage.py queue backlog`：积压**明细**（`collect_backlog`），回答「积压了哪些」；
-- `/api/analysis/queue-backlog/`：积压明细的 HTTP 出口（同上 `collect_backlog`），供运行监控
-  页签的队列积压表格取数；
+- `manage.py queue backlog`：积压**明细**（`collect_backlog`），回答「积压了哪些」（Celery
+  队列头部消息；Stream 两段为空）；
+- `/api/analysis/queue-backlog/`：积压明细的 HTTP 出口（同上 `collect_backlog`）；
 - admin「运行监控」页（`/admin/analysis/runtimemonitor/`）：queue / redis / celery 三个采集
-  模块一轮快照的服务端渲染，挂在 `RuntimeMonitor`（`CollectionRun` 的代理模型）changelist
-  位置借侧栏入口，meta refresh 30s 自动刷新，只读、无自有数据表。
+  模块一轮快照的服务端渲染，meta refresh 30s 自动刷新，只读、无自有数据表。
 
 采集全是 O(1) 的 Redis 命令（LLEN / HLEN / XLEN / XINFO GROUPS / XPENDING 明细限量 50 条 /
 GET），不碰 worker、不碰数据库，30s 轮询无压力。
@@ -361,18 +415,17 @@ GET），不碰 worker、不碰数据库，30s 轮询无压力。
 |------|------|
 | `queues` | 各 celery 队列的 LLEN——排队**未执行**的任务数 |
 | `unacked` | `unacked` hash 的 HLEN——已取走未确认的**执行中**任务数（worker 死掉会滞留，是先行指标） |
-| `stream.lag` | XINFO GROUPS 的 `lag`——从未投递给消费者的积压（真实待消费量） |
-| `stream.pending` | PEL 条数——已投递未确认（含正在处理 + 卡住的） |
-| `stream.top_pending` | 按重投次数排序的前 5 条——`deliveries` 高就是毒消息（反复失败不 ack、被 XAUTOCLAIM 反复捞回） |
-| `heartbeat_age` | `access_flow:heartbeat` 距今秒数——consumer 活性的唯一外部信号 |
+| `stream.lag` | 兼容字段（旧 Stream 无生产者，正常为 0） |
+| `stream.pending` | 兼容字段（正常为 0） |
+| `stream.top_pending` | 兼容字段（正常为空） |
+| `heartbeat_age` | 兼容字段（旧 consumer 已移除，正常为 null；不再告警） |
 
 阈值默认值见 `DEFAULT_THRESHOLDS`（单队列 1000 / unacked 100 / lag 200 / PEL 50 /
-重投 10 / 心跳 600s）。**Redis 不可达不抛异常**：返回 `redis_ok=False` + critical 告警——
+重投 10）。**Redis 不可达不抛异常**：返回 `redis_ok=False` + critical 告警——
 监控自身炸掉比被监控对象炸掉更没意义。
 
 `collect_backlog` 的三段：各队列 `LRANGE` 头部若干条（broker 消息是 JSON + base64 body，
-解不动按原文截断）、PEL 逐条点名、`last-delivered` 之后的未投递部分（**不含**已消费
-未 trim 的旧条目）。
+解不动按原文截断）、Stream PEL 逐条点名、未投递部分（后两段兼容保留）。
 
 ### 运行监控页（前端 `/monitor/tasks?tab=status`）
 
@@ -384,7 +437,7 @@ GET），不碰 worker、不碰数据库，30s 轮询无压力。
 |----|---------|--------|
 | Redis | `/api/analysis/redis-status/` | 服务自身健康：内存 / 命中率 / 连接 / 逐出与过期 |
 | Celery | `/api/analysis/celery-status/` | 每个 worker 一行（并发 / 执行中 / 待执行 / 累计处理），展开看它声明消费的队列（含实时排队深度与头部消息抽屉）和任务明细 |
-| 队列积压 | `queue-status` + `queue-backlog` | 各队列卡、链路卡（unacked / Stream lag / PEL / 消费者心跳）、Stream PEL 与未投递两张明细表 |
+| 队列积压 | `queue-status` + `queue-backlog` | 各队列卡、执行中未确认；队列头部消息抽屉 |
 
 Celery 组走 `inspect` 广播：`ping` 必须等满超时才能收齐应答（`monitor/celery.py` 的
 `INSPECT_TIMEOUT`，2s），后续 `stats/active/reserved/scheduled` 都带 `limit=worker 数`

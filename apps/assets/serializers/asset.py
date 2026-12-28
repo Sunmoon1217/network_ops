@@ -305,15 +305,22 @@ class LoadBalancerServiceSerializer(ParentClass):
 def _format_address_entry(entry) -> str:
     """地址簿条目的展示串：优先按类型拼出地址内容，再带上名字（若有且不同）。
 
-    - range → ``起始-结束``；subnet → ``地址/前缀``；host → 地址本身
+    - host → 域名本身；range → ``起始-结束``；subnet → ``地址/前缀``（单 IP 只显示地址）
     - addressbook 引用没有自己的地址字段，只有名字，直接显示名字
     """
-    if entry.address_type == "range" and entry.ip_start and entry.ip_end:
+    prefix = str(entry.ip_netmask or "").strip()
+    if entry.address_type == "host":
+        content = str(entry.host or "")
+    elif entry.address_type == "range" and entry.ip_start and entry.ip_end:
         content = f"{entry.ip_start}-{entry.ip_end}"
-    elif entry.ip_address and entry.ip_netmask is not None:
-        content = f"{entry.ip_address}/{entry.ip_netmask}"
-    elif entry.ip_address:
-        content = str(entry.ip_address)
+    elif entry.ip_start:
+        is_single = (not entry.ip_end or entry.ip_end == entry.ip_start) and prefix in ("", "32", "128")
+        if is_single:
+            content = str(entry.ip_start)
+        elif prefix:
+            content = f"{entry.ip_start}/{prefix}"
+        else:
+            content = f"{entry.ip_start}-{entry.ip_end}"
     else:
         content = ""
     name = (entry.name or "").strip()
@@ -325,11 +332,13 @@ def _format_address_entry(entry) -> str:
 def _format_service_entry(entry) -> str:
     """服务条目的展示串：``协议/端口``（带结束端口时是 ``协议/起-止``）。
 
-    协议/端口归一委托 ``netops.utils.ports.service_label``；额外保留
-    ``entry.name`` 兜底（展示侧比存储侧多一条：端口和协议都空时回退名字）。
+    占位服务（配置里只有服务名、没有定义段）直接显示服务名，不显示占位的 ``any``；
+    协议/端口归一委托 ``netops.utils.ports.service_label``，空时回退名字。
     """
     from netops.utils.ports import service_label
 
+    if getattr(entry, "placeholder", False) and entry.name:
+        return entry.name
     label = service_label(entry.protocol, entry.port, entry.port2)
     return label or entry.name
 

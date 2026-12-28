@@ -31,7 +31,8 @@
 | 命令 | 用途 |
 |------|------|
 | `manage.py reparse --device <H> / --all [--no-parse] [--workers N]` | 重跑已入库配置的解析与 Saver |
-| `manage.py rebuild access-flows --device <H> / --all [--sync]` | 重建访问流；默认投递 `access_flow` 队列，`--sync` 进程内执行 |
+| `manage.py rebuild access-flows --device <H> / --all [--force] [--sync]` | 重建访问流；默认投递 `access_flow` 队列，`--force` 忽略签名未变跳过（不写 `--sync` 时也绕过投递总开关；全部策略按组事务差异写库），`--sync` 进程内全量执行（使用配置的分组线程数） |
+| `manage.py prune access-flows [--days N] [--batch-size N] [--max-batches N]` | 空流回收：分批纯 SQL 删除 `has_hit=False`、无命中且过冷却期（默认 7 天）的 `AccessFlow`；与 beat 周期条目 `accessflow-prune` 同一函数 |
 | `manage.py rebuild internet-soft` | 重建软资产大表快照（`analysis.InternetSoftRow`） |
 | `manage.py dashboard collect [zabbix / autotask] [--sync] [--force]` | 大屏采集：默认投递，`--sync` 本进程采集（写库仍投给 worker） |
 | `manage.py dashboard links [--check] [--force]` | 刷新链路带宽 Redis 缓存；`--check` 只校验数据库链路配置 |
@@ -42,12 +43,11 @@
 |------|------|
 | `manage.py queue [status / backlog] [--json] [--limit N]` | 队列积压巡检：`status` 超阈值退出码 1（可接 cron），`backlog` 看明细 |
 | `manage.py probe_aliyun_api --list / --api slb.list / --group slb` | 阿里云 ASAPI 逐动作探活（只读排障） |
-| `manage.py access_flow_consumer` | 访问流唯一写者（长驻进程，容器 / 宿主各只跑一个） |
 
 ### 不在 `manage.py` 的运维入口
 
 - `python scripts/purge_configs.py --device <H> [--yes]`：清理配置解析产物（默认 dry-run；跨四域，刻意不放在 app 内）。
-- `./scripts/deploy-host.sh {build|migrate|start|stop|restart|status|deploy}`：宿主直跑五进程。
+- `./scripts/deploy-host.sh {build|migrate|start|stop|restart|status|deploy}`：宿主直跑四进程。
 
 ## 启动脚本调用点
 
@@ -55,7 +55,6 @@
 |------|----------|
 | `docker/entrypoint/app.sh` / `scripts/deploy-host.sh migrate` | `migrate_if_needed` → `seed config` → `ensure_superuser` |
 | `docker/entrypoint/beat.sh` / `scripts/deploy-host.sh` 的 `cmd_beat` | `seed config` → `seed periodic` → `dashboard links` → `dashboard collect` → 调度自检 |
-| `docker/entrypoint/consumer.sh` / `scripts/deploy-host.sh` 的 `cmd_consumer` | `access_flow_consumer` |
 
 ## 旧命令 → 新命令
 

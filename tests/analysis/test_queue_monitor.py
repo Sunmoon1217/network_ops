@@ -13,8 +13,7 @@ from django.core.management import call_command
 from rest_framework.authtoken.models import Token as DRFToken
 from rest_framework.test import APIClient
 
-from analysis.access_stream import GROUP, backlog
-from analysis.monitor.queue import DEFAULT_THRESHOLDS, collect, evaluate
+from analysis.monitor.queue import DEFAULT_THRESHOLDS, GROUP, collect, evaluate
 from core.models import User
 
 API_URL = "/api/analysis/queue-status/"
@@ -113,9 +112,8 @@ def test_collect_ignores_foreign_groups_and_missing_key():
     client = _healthy_client(groups=None, xlen=0, heartbeat=None)
     stats = collect(client=client)
     assert stats["redis_ok"] is True
-    # 心跳缺失是 critical（consumer 没在跑）
-    codes = {a["code"] for a in stats["alerts"]}
-    assert "heartbeat_missing" in codes
+    # 访问流已改为 worker 直写，不再要求旧消费者心跳
+    assert stats["alerts"] == []
 
 
 @pytest.mark.django_db
@@ -185,11 +183,6 @@ def test_evaluate_thresholds_fire_and_pass():
     codes = {a["code"] for a in stats["alerts"]}
     assert "stream_pending" in codes
 
-    # 心跳过期
-    stats = collect(client=_healthy_client(heartbeat=str(time.time() - 700).encode()))
-    codes = {a["code"] for a in stats["alerts"]}
-    assert "heartbeat_stale" in codes
-
     # 阈值可覆盖：默认会告警的值，抬高阈值后安静
     stats = collect(client=_healthy_client(queues={"celery": 1500}), thresholds={"max_queue": 2000})
     assert stats["alerts"] == []
@@ -201,42 +194,6 @@ def test_evaluate_uses_embedded_thresholds_from_collect():
     stats = collect(client=_healthy_client(queues={"celery": 1500}), thresholds={"max_queue": 1000})
     assert evaluate(stats) == stats["alerts"]
     assert DEFAULT_THRESHOLDS["max_queue"] == 1000  # 默认值锚点：改默认值要同步文档
-
-
-# 背压口径（backlog 用 lag，不是 XLEN）
-
-
-@pytest.mark.django_db
-def test_backlog_uses_group_lag_not_xlen(monkeypatch):
-    """XLEN 含已消费未 trim 的条目；背压必须看 lag——消化完的积压不算积压。"""
-    client = _healthy_client(xlen=1800, groups=[_group_info(lag=0)])
-    monkeypatch.setattr("analysis.access_stream.get_redis", lambda: client)
-    assert backlog() == 0
-
-    client = _healthy_client(xlen=1800, groups=[_group_info(lag=42)])
-    monkeypatch.setattr("analysis.access_stream.get_redis", lambda: client)
-    assert backlog() == 42
-
-
-@pytest.mark.django_db
-def test_backlog_fallbacks_and_degrades_gracefully(monkeypatch):
-    # lag 未知（trim 过）→ 退回 XLEN
-    client = _healthy_client(xlen=1800, groups=[{"name": GROUP, "lag": None, "pending": 0, "consumers": 1}])
-    monkeypatch.setattr("analysis.access_stream.get_redis", lambda: client)
-    assert backlog() == 1800
-
-    # 组不存在 → 0
-    client = _healthy_client(groups=None)
-    monkeypatch.setattr("analysis.access_stream.get_redis", lambda: client)
-    assert backlog() == 0
-
-    # Redis 不可达 → 0（不背压，失败留给投递处暴露）
-    class Broken(FakeRedis):
-        def xinfo_groups(self, stream):
-            raise ConnectionError("redis down")
-
-    monkeypatch.setattr("analysis.access_stream.get_redis", lambda: Broken())
-    assert backlog() == 0
 
 
 # 命令退出码

@@ -36,8 +36,9 @@ def test_nat_rule_saved_without_services():
     assert rule.order == 0
     assert rule.services.count() == 0
     assert rule.description == "nat (inside,outside)"
-    assert [str(address.ip_address) for address in rule.source_addresses.all()] == ["10.0.0.10"]
-    assert str(rule.translated_destination.ip_address) == "203.0.113.10"
+    assert [str(address.ip_start) for address in rule.source_addresses.all()] == ["10.0.0.10"]
+    assert str(rule.translated_destination.ip_start) == "203.0.113.10"
+    assert rule.translated_destination.ip_netmask == "32"
 
 
 @pytest.mark.django_db
@@ -96,9 +97,9 @@ def test_invalid_ip_does_not_create_address_book():
 def test_existing_address_book_is_reused():
     """同名地址簿已存在时复用，不覆盖它已有的地址"""
     device = Device.objects.create(hostname="_t_nat_reuse", device_type="firewall")
-    AddressBook.objects.create(device=device, name="NAT-web-src", address_type="host", ip_address="192.168.1.1")
+    AddressBook.objects.create(device=device, name="NAT-web-src", address_type="subnet", ip_start="192.168.1.1", ip_end="192.168.1.1", ip_netmask="32")
 
     NatRuleSaver().save(device, _parsed())
 
     rule = NatRule.objects.get(device=device)
-    assert [str(address.ip_address) for address in rule.source_addresses.all()] == ["192.168.1.1"]
+    assert [str(address.ip_start) for address in rule.source_addresses.all()] == ["192.168.1.1"]

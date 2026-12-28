@@ -32,8 +32,8 @@ def _address_signature(entry) -> tuple[str, ...]:
     return (
         entry.name or "",
         entry.address_type or "",
-        str(entry.ip_address or ""),
-        "" if entry.ip_netmask is None else str(entry.ip_netmask),
+        str(entry.host or ""),
+        str(entry.ip_netmask or ""),
         str(entry.ip_start or ""),
         str(entry.ip_end or ""),
     )

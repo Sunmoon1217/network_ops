@@ -1,12 +1,12 @@
-"""队列积压巡检：Celery 队列 + 访问流 Stream + 消费者心跳的只读监控。
+"""队列积压巡检：Celery 队列 + 旧访问流 Stream 兼容字段的只读监控。
 
-访问流链路任何一段卡死都表现为**静默积压**（2026-10 实盘事故：47 条积压 + consumer
-反复 OOM 重启，外部没有任何信号），本模块把三段的关键指标一次采出来，供
-``manage.py queue`` / ``manage.py queue backlog``、``/api/analysis/queue-status/``
-与 admin「运行监控」页四个出口共用；生产者背压用的是独立的 ``access_stream.backlog()``。
+访问流已改为 worker 内按策略直接写库（不再经 Redis Stream/consumer）；本模块仍供给
+``manage.py queue`` / ``manage.py queue backlog``、``/api/analysis/queue-status/`` 与
+admin「运行监控」页四个出口。Celery 队列积压（LLEN）与执行中未确认（unacked）是主指标；
+Stream / 心跳字段仅为兼容 API 形状保留（无生产者时全零、不告警）。
 
 采集全是 O(1) 的 Redis 命令，不碰 worker、不碰数据库。**指标口径与阈值见
-handbook/analysis.md**（lag 不是 XLEN、unacked 是执行中、top_pending 是毒消息信号）。
+handbook/analysis.md**。
 
 Redis 不可达时不抛异常：返回 ``redis_ok=False`` + critical 告警——监控自身炸掉比被监控
 对象炸掉更没意义。
@@ -21,9 +21,14 @@ from logging import getLogger
 
 from django.conf import settings
 
-from analysis.access_stream import GROUP, HEARTBEAT_KEY, STREAM, as_str, get_redis
+from analysis.flow_runtime import as_str, get_redis
 
 logger = getLogger(__name__)
+
+#: 旧访问流 Stream/心跳常量：链路已改为 worker 直写，监控保留读取口径（空则全零）
+STREAM = "access_flow_stream"
+GROUP = "access_flow_consumers"
+HEARTBEAT_KEY = "access_flow:heartbeat"
 
 #: 告警阈值默认值（命令行 ``queue`` 与 API 都以它为基准；只报警，不干预生产者）
 DEFAULT_THRESHOLDS: dict[str, int] = {
@@ -160,11 +165,6 @@ def evaluate(stats: dict, thresholds: dict | None = None) -> list[dict]:
                 f"访问流消息 {entry['id']} 已重投 {entry['deliveries']} 次（疑似毒消息，处理前先查 consumer 日志）",
             )
 
-    heartbeat = stats.get("heartbeat_age")
-    if heartbeat is None:
-        add("critical", "heartbeat_missing", "访问流消费者心跳缺失（进程未启动或已死超过 5 分钟）")
-    elif heartbeat > t["heartbeat_stale"]:
-        add("warning", "heartbeat_stale", f"访问流消费者心跳已 {int(heartbeat)}s 未更新（阈值 {t['heartbeat_stale']}s）")
     return alerts
 
 

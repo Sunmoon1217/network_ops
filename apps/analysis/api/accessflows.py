@@ -1,10 +1,11 @@
 """``/api/analysis/access-flows/``：访问流（策略展开结果）的只读查询。
 
-唯一写入口是 access_flow_consumer；改数据要重建源头的策略再 ``manage.py rebuild access-flows``。
+只返回至少有一条命中的流（命中即生效，重建在组事务里删旧写新）；
+写库由 worker 按策略直接完成，改数据要重建源头的策略再 ``manage.py rebuild access-flows``。
 过滤参数 ``?device=`` / ``?policy=`` / ``?action=`` / ``?search=`` 都命中索引。
 """
 
-from django.db.models import Exists, OuterRef, Prefetch
+from django.db.models import Prefetch
 from rest_framework import serializers, viewsets
 from rest_framework.exceptions import ValidationError
 
@@ -40,14 +41,17 @@ class AccessFlowSerializer(serializers.ModelSerializer):
             "updated_at",
         )
 
+    def _active_hits(self, obj: AccessFlow):
+        return list(obj.hits.all())
+
     def get_contexts(self, obj: AccessFlow) -> dict[str, dict]:
-        return {f"{hit.policy.device_id}:{hit.policy.policy_pk}": hit.policy.context for hit in obj.hits.all()}
+        return {f"{hit.policy.device_id}:{hit.policy.policy_pk}": hit.policy.context for hit in self._active_hits(obj)}
 
     def get_device_ids(self, obj: AccessFlow) -> list[int]:
-        return sorted({hit.policy.device_id for hit in obj.hits.all()})
+        return sorted({hit.policy.device_id for hit in self._active_hits(obj)})
 
     def get_policy_ids(self, obj: AccessFlow) -> list[int]:
-        return sorted({hit.policy.policy_pk for hit in obj.hits.all()})
+        return sorted({hit.policy.policy_pk for hit in self._active_hits(obj)})
 
 
 class AccessFlowViewSet(viewsets.ReadOnlyModelViewSet):
@@ -56,16 +60,18 @@ class AccessFlowViewSet(viewsets.ReadOnlyModelViewSet):
     ordering_fields = ("src_ip", "dst_ip", "protocol", "port", "service_name", "action", "updated_at")
 
     def get_queryset(self):
-        queryset = AccessFlow.objects.all()
+        # 流表只增不删：按维护好的 has_hit 标记走复合索引（has_hit, -created_at, -id）过滤空流
+        queryset = AccessFlow.objects.filter(has_hit=True)
         device = self._int_param("device")
         policy = self._int_param("policy")
         if device is not None or policy is not None:
-            hits = AccessFlowHit.objects.filter(flow_id=OuterRef("pk"))
+            # 设备/策略过滤由命中侧驱动，避免对全表做相关子查询
+            hits = AccessFlowHit.objects.all()
             if device is not None:
                 hits = hits.filter(policy__device_id=device)
             if policy is not None:
                 hits = hits.filter(policy__policy_pk=policy)
-            queryset = queryset.filter(Exists(hits))
+            queryset = queryset.filter(key_hash__in=hits.values("flow_key_id"))
         action = self.request.query_params.get("action")
         if action:
             if action not in ("allow", "deny"):
