@@ -306,7 +306,7 @@ def _hit_identity(context_key: str, context: dict) -> tuple[int, int]:
     policy_value = context.get("policy_pk")
     if device_value is None or policy_value is None:
         try:
-            device_raw, policy_raw = str(context_key).split(":", 1)
+            device_raw, policy_raw = context_key.split(":", 1)
             device_value = device_value if device_value is not None else int(device_raw)
             policy_value = policy_value if policy_value is not None else int(policy_raw)
         except (TypeError, ValueError):
@@ -407,7 +407,7 @@ def _upsert_hits(
 
 def _touch_flows(flow_ids: Iterable[int]) -> int:
     """刷新流行 updated_at（bulk_update 不走 pre_save），返回实际触及的 id 数。"""
-    ids = sorted({int(flow_id) for flow_id in flow_ids})
+    ids = sorted({flow_id for flow_id in flow_ids})
     if not ids:
         return 0
     now = timezone.now()
