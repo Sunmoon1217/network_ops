@@ -86,21 +86,23 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
   False），列表/计数按 `has_hit=True` 走 `(has_hit, -created_at, -id)` 复合索引，
   不再对百万流逐行相关子查询；`?device=` / `?policy=` 过滤由命中侧子查询驱动。
 
-### 按策略分组写库（`apply_policies`）
+### 按策略分组差异写库（`apply_policies`）
 
-待写策略按顺序累加展开流键，凑满 `ACCESS_FLOW_SHARD_SIZE` 个流键切一组；**组边界只在
-策略之间**（一条策略的命中不跨组，超大策略单独成组），组内按 `key_hash` 排序写入。每组
-一个事务，查询端要么看到该组策略的旧命中、要么看到新命中：
+待写策略按估计流数降序排列（大策略先开工），再按顺序累加展开流键，凑满
+`ACCESS_FLOW_SHARD_SIZE` 个流键切一组；**组边界只在策略之间**（一条策略的命中不跨组，
+超大策略单独成组），组内按 `key_hash` 排序写入。每组一个事务，查询端要么看到该组策略的
+旧命中、要么看到新命中：
 
-1. 批量取/建这批策略的 `AccessFlowPolicy` 行（新建时以 `signature=""` 占位，未切换前
-   查询看不到新命中）；
-2. 组事务：按 `policy_id` 取本组旧命中的流键集合（distinct）→ `DELETE` 本组旧命中 →
-   `AccessFlow` 按 `key_hash` `INSERT IGNORE` → `AccessFlowHit` 以 `(flow_key, policy_id)`
-   `INSERT IGNORE` → `bulk_update` 本组 `signature = target, context = 当前上下文`
-   （**这一拍切换**）；
-   - 事务提交后再刷 `has_hit`：「旧命中有、新命中无」的流（orphans）`_refresh_has_hit`
-     回落 False，本组流置 True。放事务外是为了不在事务内长期持有 `AccessFlow` 行 X 锁
-     （与并发组插命中时的外键 S 锁、流表插入互卡出死锁）；
+1. 批量取/建这批策略的 `AccessFlowPolicy` 行（新建时以 `signature=""` 占位）；
+2. 组事务：读本组旧命中 `(id, flow_key, policy)` → 展开得到新命中集合 → **内存 diff**：
+   只删「旧有新无」的多余命中（按主键 id 分批 `DELETE`）、只插「新有旧无」的命中
+   （`AccessFlow` 按 `key_hash` `INSERT IGNORE`，命中 `(flow_key, policy_id)`
+   `INSERT IGNORE`）→ `bulk_update` 本组 `signature = target, context = 当前上下文`
+   （**这一拍切换**）。旧命中与新展开一致（强制重建且内容未变）时**删除与插入都为零**；
+   新设备旧命中集合为空，退化为全量插入；
+   - 事务提交后只对变化的流刷 `has_hit`：新增命中的流置 True，「旧有新无」的流按
+     `NOT EXISTS` 回落 False（单条 UPDATE，无竞争窗口）；放事务外是为了不在事务内长期
+     持有 `AccessFlow` 行 X 锁（与并发组插命中时的外键 S 锁互卡出死锁）；
 3. 各组立即提交线程池并发（`ACCESS_FLOW_WRITE_THREADS` 个 worker、在途最多 2 倍；
    调用方已在事务内或线程数 ≤ 1 时顺序写），组间策略互斥；**线程独占连接开场设
    `READ COMMITTED` 与 MySQL 会话级 `foreign_key_checks=0`**（消 next-key 间隙锁、去每插一行
@@ -109,12 +111,13 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
    （`ConfigSignature`），过期的策略**整组跳过不写**，留给下次重建。
 
 失败/重试幂等：某组失败只影响该组，已提交的组签名已切换、下次 diff 自动跳过；未提交
-的组签名仍为旧值，重放会先删本组旧命中再写，不会残留。这是用「组内事务原子」代替
-「版本共存」的取舍：不再需要版本列与旧版本清理，代价是重建期间该组策略短暂不可见。
+的组签名仍为旧值，重放时重新读旧命中再 diff，差集不变。不保留历史版本、没有版本列，
+代价是重建期间该组策略短暂不可见。
 `apply_policy` 是单策略兼容入口（内部走分组、线程数 1）；`rebuild_device`（`--sync`）
 按当前内容签名一次 `apply_policies`（忽略 `ConfigSignature`），并删除已不存在的策略快照，
 返回 `(新建流数, 0)`。`--force` 只影响任务层的 diff（忽略签名未变、全部策略进入重写），
-写库层不再有单独的「清空重写」路径。
+写库层不再有单独的「清空重写」路径；无变化时差异写库只读不写，成本是读旧命中回表 +
+展开比较。
 
 `delete_policy_state(device_id, pks)` 删除一组策略的命中与 `AccessFlowPolicy` 快照
 （流不删）；`prune_empty_flows` 仅作为手工清理工具保留，重建链路不再调用。
@@ -209,7 +212,7 @@ celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，�
   设备锁内：
     读 ConfigSignature 当前签名 vs AccessFlowPolicy.signature 已应用签名
     → removed：删除策略命中 + 策略快照
-    → changed/added：按策略分组、组事务「删本组旧命中 → 写新命中 → 切 signature/context」
+    → changed/added：按策略分组、组事务「读旧命中 → 内存 diff → 只删多余/插新增 → 切 signature/context」
         各组立即提交线程池并发；过期签名策略整组跳过
   → 阶段 success（output: flows / hits / policies / removed）或 failed
 ```

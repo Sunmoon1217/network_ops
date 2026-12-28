@@ -981,3 +981,25 @@ def test_reapply_same_signature_rewrites_hits():
     other.refresh_from_db()
     assert flow.has_hit is True
     assert other.has_hit is False
+
+
+@pytest.mark.django_db
+def test_reapply_unchanged_writes_no_hits():
+    """展开结果与旧命中完全一致（强制重建未变）：不删不插，命中表零写入。"""
+    from analysis.policy_expand import apply_policies
+    from configs.signature import device_policies, policy_hash
+
+    device = _device("_t_af_diff_noop")
+    src, dst = _host(device, "10.0.0.1"), _host(device, "10.0.0.2")
+    policy = _policy(device, "1", src=(src,), dst=(dst,))
+    loaded = device_policies(device).get(pk=policy.pk)
+    sig = policy_hash(loaded)
+    first = apply_policies(device, [loaded], {policy.pk: sig}, check_current=False, threads=1)
+    assert first.hits == 1
+
+    second = apply_policies(device, [loaded], {policy.pk: sig}, check_current=False, threads=1)
+
+    assert second.hits == 0, "旧命中与新展开一致，不重复插"
+    assert second.deleted_hits == 0, "没有多余命中可删"
+    assert second.switched == 1
+    assert AccessFlowHit.objects.filter(policy__device_id=device.pk).count() == 1
