@@ -175,22 +175,18 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
   索引（等内网验证后再决定删不删）。
 - `AccessFlowHit.flow_key`：`ForeignKey(AccessFlow, to_field="key_hash", db_column="flow_key")`；
   写命中关系直接用预先算出的 hash，**不回查流 id**，关系直接 `bulk_create(ignore_conflicts=True)`。
-- 迁移 `analysis.0018`：回填 `key_hash` 与 `hit.flow_key`，并**依赖
-  `configs.0007_mysql_full_collation`**（全库 collation 必须先在全新库/测试库里转成
+- 迁移 `analysis.0017_accessflow_final`（分支压缩后的最终态）：从 `0016` 一步到最终结构——
+  `AccessFlow.key_hash`（回填+唯一）、`has_hit`（按现有命中回填）+ `(has_hit, -created_at, -id)`
+  索引、`dst_ip` 改 `CharField(255)`、`AccessFlowPolicy.signature`、命中表 `(flow_key, policy)`
+  唯一（先去重）与 `(policy, flow_key)` 覆盖索引（`idx_af_hit_policy_flow`，读旧命中不回表），
+  并**依赖 `configs.0007_mysql_full_collation`**（全库 collation 必须先在全新库/测试库里转成
   `utf8mb4_0900_as_cs`，否则 varchar 外键与 `CONVERT TO CHARACTER SET` 会撞 `errno 3780`）。
+  原分支上的 0018–0023（含 0019 加 `policy_hash` / 0022 删的回退动作）已合并进这一个迁移；
+  已按旧 0017–0023 执行过的测试库对账：`migrate analysis 0016 --fake` 再 `migrate analysis --fake`
+  （表结构已是最终态，不改表）。
 - 规范化规则冻结：`flow_key_hash` 算法一旦上线不能改（改规则等于全量重算 `key_hash`）。
-- 迁移 `analysis.0019`：`AccessFlowPolicy.signature`、`AccessFlowHit.policy_hash` 加列，
-  唯一约束改为 `(flow_key, policy, policy_hash)`（已被 `0022` 撤销，见下）。
-- 迁移 `analysis.0020`：`AccessFlow.has_hit` + 复合索引 `(has_hit, -created_at, -id)`，
-  并按现有命中回填 `has_hit=TRUE`（大表需维护窗口）。
-- 迁移 `analysis.0022`：去掉 `AccessFlowHit.policy_hash`，唯一约束改回 `(flow_key, policy)`、
-  删 `idx_af_hit_policy_hash`（`policy` 外键默认单列索引保留）；执行前先把同
-  `(flow_key, policy)` 的多条旧版本命中去重（保留 id 最大的一条）。**分支合并 develop 前要把
-  0019 与 0022 这组「加了又删」压缩掉**（见 AGENTS.md「合并前压缩分支迁移」），生产不应为
-  命中表建一次宽索引再拆掉。
-- 迁移 `analysis.0023`：`policy` 单列索引换成复合索引 `(policy, flow_key)`（`idx_af_hit_policy_flow`）
-  ——读旧命中走覆盖索引不回表（二级索引叶子带主键 id）；命中表性能取舍：写入/删除每行多维护
-  ~32 字节，但差异写量极小，换来读旧快数倍。
+- 迁移 `core.0019_rename_access_flow_shard_setting`（分支压缩）：原 0019（默认值 1000→5000）
+  与 0020（改名 `ACCESS_FLOW_WRITE_BATCH` → `ACCESS_FLOW_SHARD_SIZE`）合并为一个数据迁移。
 - 改了 `policy_hash` 输入（例如去掉 `policy_pk`）属于算法变更：旧 `ConfigSignature` /
   `AccessFlowPolicy.signature` 里的 hash 会与新算的对不上；部署后需重新触发一次配置保存/
   reparse 刷新 `ConfigSignature`（随后首轮任务会把所有策略判为变化重建），否则两边旧 hash
@@ -272,9 +268,10 @@ celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，�
 - 装饰器 `name=` / `CELERY_TASK_ROUTES` 的 key 由
   `tests/analysis/test_access_flow_task.py` 与 `ACCESS_FLOW_TASK` 对账；
 - **升级注意**：旧 Redis Stream 里的残留消息与新代码无关；升级前停 worker、清空
-  `access_flow` 队列与 `access_flow_stream` 再滚动；先跑迁移 `configs.0013` /
-  `analysis.0019`–`0022`。旧 `AccessFlowPolicy.signature` 空串与 `ConfigSignature` 缺失会让
-  首轮任务把所有策略判为变化（等价全量重写命中，流表不删）。
+  `access_flow` 队列与 `access_flow_stream` 再滚动；先跑迁移 `configs.0013`、
+  `configs.0014`、`analysis.0017`（压缩后的最终态）。旧 `AccessFlowPolicy.signature`
+  空串与 `ConfigSignature` 缺失会让首轮任务把所有策略判为变化（等价全量重写命中，
+  流表不删）。
 
 ### 队列与 worker 部署
 
