@@ -216,9 +216,9 @@ class AccessFlowHit(models.Model):
 
     ``flow_key`` 指向 ``AccessFlow.key_hash``（不是自增 id）：流身份由规范键预先算出，
     命中关系可以直接批量写入、不需要回查流 id。命中即生效：重建在一组策略的同一事务里
-    「删本组旧命中 → 写新命中 → 切换 ``AccessFlowPolicy.signature``」，不保留历史版本；
-    唯一约束 ``(flow_key, policy)`` 的前缀已覆盖 flow_key 查询，``policy`` 外键默认单列
-    索引负责按策略删除。
+    读旧命中 → 内存 diff → 只写差异再切 ``AccessFlowPolicy.signature``；唯一约束
+    ``(flow_key, policy)`` 的前缀已覆盖 flow_key 查询，复合索引 ``(policy, flow_key)``
+    给「按策略读旧命中」做覆盖索引（二级索引叶子带主键 id，无需回表）。
     API 的 ``contexts`` / ``device_ids`` / ``policy_ids`` 由本表 join 策略上下文组装。
     """
 
@@ -231,7 +231,7 @@ class AccessFlowHit(models.Model):
         db_index=False,
         verbose_name="访问流键",
     )
-    policy = models.ForeignKey(AccessFlowPolicy, on_delete=models.CASCADE, related_name="flow_hits", verbose_name="策略上下文")
+    policy = models.ForeignKey(AccessFlowPolicy, on_delete=models.CASCADE, related_name="flow_hits", db_index=False, verbose_name="策略上下文")
 
     class Meta:
         verbose_name = "访问流命中关系"
@@ -242,6 +242,9 @@ class AccessFlowHit(models.Model):
                 name="uni_accessflow_hit",
             ),
         )
+        indexes = (models.Index(fields=["policy", "flow_key"], name="idx_af_hit_policy_flow"),)
+        #: (policy, flow_key) 覆盖读旧命中（id 由二级索引叶子自带），无回表
+        indexes = (models.Index(fields=["policy", "flow_key"], name="idx_af_hit_policy_flow"),)
 
     def __str__(self):
         return f"{self.flow_key_id}: {self.policy}"

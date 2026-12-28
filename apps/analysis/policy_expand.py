@@ -364,6 +364,8 @@ def _write_group(
     policy_rows = [rows_by_pk[pk] for pk in valid_pks]
     policy_ids = [row.pk for row in policy_rows]
     id_to_pk = {row.pk: row.policy_pk for row in policy_rows}
+    old_signatures = {row.pk: row.signature for row in policy_rows}
+    old_contexts = {row.pk: row.context for row in policy_rows}
     read_ms = delete_ms = ensure_ms = insert_ms = 0.0
     old_map: dict[tuple[int, str], int] = {}
     with transaction.atomic():
@@ -373,14 +375,18 @@ def _write_group(
         ):
             old_map[(id_to_pk.get(policy_id, policy_id), flow_key_id)] = hit_id
         read_ms = (time.perf_counter() - read_started) * 1000
-        ensure_started = time.perf_counter()
-        key_map, created = _ensure_flow_keys(group.keys())
-        ensure_ms = (time.perf_counter() - ensure_started) * 1000
+        key_map = {key: flow_key_hash(key) for key in group}
         new_pairs = {(policy_pk, key_map[key]) for key, pks in group.items() for policy_pk in pks}
         to_delete_ids = [hit_id for pair, hit_id in old_map.items() if pair not in new_pairs]
         insert_items = sorted(
             ((key_map[key], policy_pk) for key, pks in group.items() for policy_pk in pks if (policy_pk, key_map[key]) not in old_map),
         )
+        ensure_started = time.perf_counter()
+        insert_keys = {key for key, pks in group.items() if any((policy_pk, key_map[key]) not in old_map for policy_pk in pks)}
+        created = 0
+        if insert_keys:
+            _insert_key_map, created = _ensure_flow_keys(insert_keys)
+        ensure_ms = (time.perf_counter() - ensure_started) * 1000
         delete_started = time.perf_counter()
         for start in range(0, len(to_delete_ids), _DELETE_BATCH):
             AccessFlowHit.objects.filter(id__in=to_delete_ids[start : start + _DELETE_BATCH]).delete()
@@ -393,7 +399,9 @@ def _write_group(
         for row in policy_rows:
             row.signature = targets[row.policy_pk]
             row.context = contexts[row.policy_pk]
-        AccessFlowPolicy.objects.bulk_update(policy_rows, ["signature", "context"], batch_size=_POLICY_UPDATE_BATCH)
+        changed_rows = [row for row in policy_rows if row.signature != old_signatures[row.pk] or row.context != old_contexts[row.pk]]
+        if changed_rows:
+            AccessFlowPolicy.objects.bulk_update(changed_rows, ["signature", "context"], batch_size=_POLICY_UPDATE_BATCH)
     # has_hit 只在变化的流上刷新，且放事务外：事务内不持有 AccessFlow 行 X 锁
     if insert_items:
         _mark_has_hit_true({flow_key_id for flow_key_id, _policy_pk in insert_items})

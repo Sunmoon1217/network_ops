@@ -96,9 +96,10 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 1. 批量取/建这批策略的 `AccessFlowPolicy` 行（新建时以 `signature=""` 占位）；
 2. 组事务：读本组旧命中 `(id, flow_key, policy)` → 展开得到新命中集合 → **内存 diff**：
    只删「旧有新无」的多余命中（按主键 id 分批 `DELETE`）、只插「新有旧无」的命中
-   （`AccessFlow` 按 `key_hash` `INSERT IGNORE`，命中 `(flow_key, policy_id)`
-   `INSERT IGNORE`）→ `bulk_update` 本组 `signature = target, context = 当前上下文`
-   （**这一拍切换**）。旧命中与新展开一致（强制重建且内容未变）时**删除与插入都为零**；
+   （`AccessFlow` 只对新增命中的流键 `_ensure_flow_keys`；命中 `(flow_key, policy_id)`
+   `INSERT IGNORE`）→ 签名/上下文有变化的行 `bulk_update` 本组
+   `signature = target, context = 当前上下文`（**这一拍切换**）。旧命中与新展开一致
+   （强制重建且内容未变）时**删除、插入、查流、签名写全部为零**；
    新设备旧命中集合为空，退化为全量插入；
    - 事务提交后只对变化的流刷 `has_hit`：新增命中的流置 True，「旧有新无」的流按
      `NOT EXISTS` 回落 False（单条 UPDATE，无竞争窗口）；放事务外是为了不在事务内长期
@@ -172,6 +173,9 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
   `(flow_key, policy)` 的多条旧版本命中去重（保留 id 最大的一条）。**分支合并 develop 前要把
   0019 与 0022 这组「加了又删」压缩掉**（见 AGENTS.md「合并前压缩分支迁移」），生产不应为
   命中表建一次宽索引再拆掉。
+- 迁移 `analysis.0023`：`policy` 单列索引换成复合索引 `(policy, flow_key)`（`idx_af_hit_policy_flow`）
+  ——读旧命中走覆盖索引不回表（二级索引叶子带主键 id）；命中表性能取舍：写入/删除每行多维护
+  ~32 字节，但差异写量极小，换来读旧快数倍。
 - 改了 `policy_hash` 输入（例如去掉 `policy_pk`）属于算法变更：旧 `ConfigSignature` /
   `AccessFlowPolicy.signature` 里的 hash 会与新算的对不上；部署后需重新触发一次配置保存/
   reparse 刷新 `ConfigSignature`（随后首轮任务会把所有策略判为变化重建），否则两边旧 hash
