@@ -95,7 +95,7 @@ def test_problems_uses_legacy_parameters_on_zabbix_5():
     assert [call.kwargs["severity"] for call in calls] == [2, 3, 4, 5]
     for call in calls:
         assert call.kwargs["suppressed"] == 0
-        assert call.kwargs["acknowledged"] is False
+        assert call.kwargs["acknowledged"] == 0 and not isinstance(call.kwargs["acknowledged"], bool)
         assert "severities" not in call.kwargs
         assert call.kwargs["groupids"] == ["1"]
 
@@ -109,6 +109,7 @@ def test_problems_legacy_5x_without_severity_filter_queries_all_levels():
 
     severities = [call.kwargs["severity"] for call in zapi.problem_get.call_args_list]
     assert severities == [0, 1, 2, 3, 4, 5]
+    assert all(call.kwargs["acknowledged"] == 0 and call.kwargs["suppressed"] == 0 for call in zapi.problem_get.call_args_list)
 
 
 def test_problems_legacy_5x_fails_when_any_severity_query_fails():

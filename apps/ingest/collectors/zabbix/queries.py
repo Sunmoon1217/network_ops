@@ -176,13 +176,13 @@ def _api_major_version(zapi) -> int | None:
 
 
 async def _legacy_problem_rows(zapi, params: dict[str, Any], *, min_severity: int | None, limit: int | None) -> list[ZAPIProblem]:
-    """Zabbix 5.x 的 ``problem.get``：``severity`` 是单值枚举（0-5）、``suppressed`` 是枚举（0/1）。
+    """Zabbix 5.x 的 ``problem.get``：``severity`` 是单值枚举（0-5）、``acknowledged`` / ``suppressed`` 是枚举（0/1）。
 
     5.x 不支持 ``severities`` 数组，按严重级别并发查询后合并（不去重会造成重复事件）。
     任一级别查询失败直接上抛，避免部分级别缺失让告警数少报。
     """
     severities = list(range(0 if min_severity is None else min_severity, 6))
-    query: dict[str, Any] = {"acknowledged": False, "suppressed": 0}
+    query: dict[str, Any] = {"acknowledged": 0, "suppressed": 0}
     if limit is not None:
         query["limit"] = limit
     results = await gather(*(zapi.problem_get(**query, severity=severity, **params) for severity in severities), return_exceptions=True)
@@ -216,7 +216,7 @@ async def problems(
     取不到触发器的问题仍保留，字段为 None。
 
     Zabbix 5.x 兼容：5.x 的 ``problem.get`` 用单值 ``severity``（enum 0-5）与整数
-    ``suppressed``（enum 0/1），走 :func:`_legacy_problem_rows` 按级别合并。
+    ``acknowledged`` / ``suppressed``（enum 0/1），走 :func:`_legacy_problem_rows` 按级别合并。
     """
     params: dict[str, Any] = dict(await _resolve_scope(group=group, groupids=groupids, host=host, hostids=hostids))
     if not params:
