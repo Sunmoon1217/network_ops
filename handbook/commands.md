@@ -31,7 +31,7 @@
 | 命令 | 用途 |
 |------|------|
 | `manage.py reparse --device <H> / --all [--no-parse] [--workers N]` | 重跑已入库配置的解析与 Saver |
-| `manage.py rebuild access-flows --device <H> / --all [--force] [--sync]` | 重建访问流；默认投递 `access_flow` 队列，`--force` 忽略签名未变跳过（不写 `--sync` 时也绕过投递总开关；全部策略按组事务差异写库），`--sync` 进程内全量执行（使用配置的分组线程数） |
+| `manage.py rebuild access-flows --device <H> / --all [--force] [--sync]` | 重建访问流（只针对防火墙：`--all` 只遍历防火墙，`--device` 指定非防火墙时跳过）；默认投递 `access_flow` 队列，`--force` 忽略签名未变跳过（不写 `--sync` 时也绕过投递总开关；全部策略按组事务差异写库），`--sync` 进程内全量执行（使用配置的分组线程数） |
 | `manage.py prune access-flows [--days N] [--batch-size N] [--max-batches N]` | 空流回收：分批纯 SQL 删除 `has_hit=False`、无命中且过冷却期（默认 7 天）的 `AccessFlow`；与 beat 周期条目 `accessflow-prune` 同一函数 |
 | `manage.py rebuild internet-soft` | 重建软资产大表快照（`analysis.InternetSoftRow`） |
 | `manage.py dashboard collect [zabbix / autotask] [--sync] [--force]` | 大屏采集：默认投递，`--sync` 本进程采集（写库仍投给 worker） |
