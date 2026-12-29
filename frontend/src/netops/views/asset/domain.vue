@@ -24,6 +24,8 @@ const { data, loading, search, page, pageSize, total, fetchData, refetch, pagePa
 const onlyInconsistent = ref(false)
 /** 内外网维度切换：all 不过滤（接口不传 scope），同一 FQDN 在内外网各成一行 */
 const scopeFilter = ref<'all' | 'internal' | 'external'>('all')
+/** 环境筛选：all 不过滤（接口不传 environment），生产 / 测试按归并时判定的环境过滤 */
+const environmentFilter = ref<'all' | 'prod' | 'test'>('all')
 
 const fetchAll = () =>
   fetchData(() =>
@@ -31,12 +33,14 @@ const fetchAll = () =>
       pageParams({
         inconsistent: onlyInconsistent.value ? 'true' : undefined,
         scope: scopeFilter.value === 'all' ? undefined : scopeFilter.value,
+        environment: environmentFilter.value === 'all' ? undefined : environmentFilter.value,
       }),
     ),
   )
 
 watch(onlyInconsistent, resetAndFetch)
 watch(scopeFilter, resetAndFetch)
+watch(environmentFilter, resetAndFetch)
 
 /** 证据链按需加载：展开某一行时才反查该域名的配置行（避免整页 N+1） */
 const evidenceMap = ref<Record<number, DomainEvidence>>({})
@@ -72,6 +76,11 @@ onMounted(fetchAll)
         <el-radio-button value="internal">内网</el-radio-button>
         <el-radio-button value="external">外网</el-radio-button>
       </el-radio-group>
+      <el-select v-model="environmentFilter" style="width: 120px">
+        <el-option label="环境：全部" value="all" />
+        <el-option label="生产环境" value="prod" />
+        <el-option label="测试环境" value="test" />
+      </el-select>
       <el-switch v-model="onlyInconsistent" active-text="仅看配置不一致" />
       <el-input v-model="search" placeholder="搜索域名 / CI 标识" clearable style="width: 220px" />
     </template>
@@ -180,6 +189,13 @@ onMounted(fetchAll)
         <DataColumn prop="scope" label="内外网" width="90">
           <template #default="{ row }">
             <el-tag :type="row.scope === 'external' ? 'warning' : 'info'" size="small">{{ scopeLabel(row.scope) }}</el-tag>
+          </template>
+        </DataColumn>
+        <DataColumn prop="environment" label="环境" width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.environment === 'test' ? 'warning' : 'success'" size="small">
+              {{ row.environment === 'test' ? '测试' : '生产' }}
+            </el-tag>
           </template>
         </DataColumn>
         <DataColumn prop="rtype" label="记录类型" width="110">

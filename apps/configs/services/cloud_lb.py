@@ -71,8 +71,8 @@ def _as_datetime(value):
 # 实例行（账号级列表）
 
 
-def apply_aliyun_instances(items: list[dict], *, account: str, prune: bool = False) -> CloudLbStats:
-    """实例行 upsert（account 记采集来源）；``prune`` 删掉**该账号**下本次未出现的实例（子表级联）。
+def apply_aliyun_instances(items: list[dict], *, account: str, resource_set: str = "", environment: str = "prod", prune: bool = False) -> CloudLbStats:
+    """实例行 upsert（account / 资源集 / 环境记采集来源）；``prune`` 删掉**该账号**下本次未出现的实例（子表级联）。
 
     prune 双重保险：空批不删（采集失败 ≠ 云上没有实例）；只删本轮出现过的**地域**——
     列表 API 按 RegionId 拉取，同一账号其它地域的资源不在本批里，按「没出现」删会误删。
@@ -85,6 +85,8 @@ def apply_aliyun_instances(items: list[dict], *, account: str, prune: bool = Fal
             if not load_balancer_id:
                 continue
             defaults: dict[str, Any] = {name: str(item.get(name) or "") for name in _INSTANCE_FIELDS}
+            defaults["resource_set"] = resource_set
+            defaults["environment"] = environment
             # 数值字段单独处理：空值要保持 None，不能落成空串
             defaults["bandwidth"] = _as_int(item.get("bandwidth"))
             createtime = _as_datetime(item.get("createtime"))

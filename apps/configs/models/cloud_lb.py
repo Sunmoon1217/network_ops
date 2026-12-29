@@ -9,6 +9,11 @@ from typing import TYPE_CHECKING
 
 from django.db import models
 
+#: 实例环境（与 assets.models.soft_assets.ENV_* 同值；字符串重复一处避免 models 包跨域 import）
+ENV_PROD = "prod"
+ENV_TEST = "test"
+ENVIRONMENT_CHOICES = ((ENV_PROD, "生产"), (ENV_TEST, "测试"))
+
 
 class AliyunLoadBalancer(models.Model):
     """阿里云 SLB 实例：监听与服务器组的归属（云侧的「设备」）。
@@ -18,6 +23,8 @@ class AliyunLoadBalancer(models.Model):
     """
 
     account = models.CharField(max_length=128, default="", verbose_name="采集账号")
+    resource_set = models.CharField(max_length=64, blank=True, default="", verbose_name="资源集")
+    environment = models.CharField(max_length=10, choices=ENVIRONMENT_CHOICES, default=ENV_PROD, verbose_name="环境")
     load_balancer_id = models.CharField(max_length=64, verbose_name="实例 ID")
     load_balancer_name = models.CharField(max_length=128, blank=True, default="", verbose_name="名称")
     load_balancer_status = models.CharField(max_length=32, blank=True, default="", verbose_name="实例状态")

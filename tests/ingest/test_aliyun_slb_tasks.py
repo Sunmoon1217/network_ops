@@ -35,8 +35,8 @@ def _cloud_with_accounts():
     from core.models import IntegrationConfig, IntegrationCredential
 
     row = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou")
-    IntegrationCredential.objects.create(config=row, name="主账号", access_key_id="ak1", access_key_secret="sk1", is_default=True)
-    IntegrationCredential.objects.create(config=row, name="子公司", access_key_id="ak2", access_key_secret="sk2")
+    IntegrationCredential.objects.create(config=row, name="主账号", resource_set="生产", access_key_id="ak1", access_key_secret="sk1", is_default=True)
+    IntegrationCredential.objects.create(config=row, name="子公司", resource_set="测试资源集", access_key_id="ak2", access_key_secret="sk2")
 
 
 def _patch_collectors(monkeypatch, *, instances=None, listeners=None, groups=None, group_backends=None, instance_backends=None, detail=None, certificates=None, acls=None):
@@ -366,3 +366,17 @@ def test_full_chain_dry_run_rolls_back(monkeypatch):
     assert result["dry_run"] is True and result["instances"] == 1
     assert not AliyunLoadBalancer.objects.exists()
     assert not AliyunProfile.objects.exists()
+
+
+def test_instances_carry_account_resource_set_and_environment(monkeypatch):
+    """实例落库带上账号资源集与按资源集判定的环境。"""
+    _cloud_with_accounts()
+    _patch_collectors(monkeypatch)
+
+    slb_sync.sync_instances("prod/主账号")
+    slb_sync.sync_instances("prod/子公司")
+
+    prod = AliyunLoadBalancer.objects.get(account="prod/主账号")
+    test = AliyunLoadBalancer.objects.get(account="prod/子公司")
+    assert (prod.resource_set, prod.environment) == ("生产", "prod")
+    assert (test.resource_set, test.environment) == ("测试资源集", "test")

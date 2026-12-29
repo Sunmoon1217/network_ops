@@ -3,6 +3,9 @@
 /** 域名资产内外网取值 */
 export type DomainScope = 'internal' | 'external'
 
+/** 软资产环境取值：归并时按云账号资源集 / 设备安全区判定 */
+export type AssetEnvironment = 'prod' | 'test'
+
 /** 域名资产：一条 = fqdn + 记录类型 + 内外网（同一 FQDN 可拆多行）。 */
 export interface DomainAsset {
   id: number
@@ -11,6 +14,7 @@ export interface DomainAsset {
   fqdn: string
   rtype: string
   scope: DomainScope
+  environment: AssetEnvironment
   ttl: number | null
   lb_mode: string
   pools: string[]
@@ -32,6 +36,7 @@ export interface LoadBalancerServiceAsset {
   vip: string
   port: string
   protocol: string
+  environment: AssetEnvironment
   pools: string[]
   members: string[]
   profiles: string[]

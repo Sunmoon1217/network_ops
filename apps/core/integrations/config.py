@@ -118,6 +118,7 @@ def load_aliyun_accounts() -> list[dict[str, Any]]:
                     "key": f"{row.instance}/{cred.name}",
                     "cloud": row.instance,
                     "account": cred.name,
+                    "resource_set": cred.resource_set,
                     "access_key_id": cred.access_key_id,
                     "access_key_secret": cred.access_key_secret,
                     "region": row.region,

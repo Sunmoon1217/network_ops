@@ -2,7 +2,7 @@
 
 import pytest
 
-from assets.models import Device, DomainAsset, LoadBalancerService
+from assets.models import Device, DomainAsset, LoadBalancerService, SecurityZone
 from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPoolMember, LtmVirtualServer
 from configs.services.softasset.sync import sync_soft_assets
 
@@ -91,3 +91,20 @@ def test_soft_asset_endpoints_are_read_only(operator_client):
     assert operator_client.post(SERVICE_URL, {"asset_key": "1.1.1.1#80"}, format="json").status_code == 405
     service_id = LoadBalancerService.objects.get().pk
     assert operator_client.delete(f"{SERVICE_URL}{service_id}/").status_code == 405
+
+
+@pytest.mark.django_db
+def test_soft_asset_environment_filter(api_client):
+    """环境随列表返回，并支持 ?environment=prod|test 过滤。"""
+    test_zone = SecurityZone.objects.create(name="测试区")
+    prod_device = Device.objects.create(hostname="slb-prod", device_type="slb")
+    test_device = Device.objects.create(hostname="slb-test", device_type="slb", security_zone=test_zone)
+    LtmVirtualServer.objects.create(device=prod_device, name="vs_p", vs_address="10.1.1.10", vs_port="443", protocol="tcp", status="enabled", pool="pool_web")
+    LtmVirtualServer.objects.create(device=test_device, name="vs_t", vs_address="10.2.2.20", vs_port="443", protocol="tcp", status="enabled", pool="pool_web")
+    sync_soft_assets("lb")
+
+    prod = api_client.get(SERVICE_URL, {"environment": "prod"}).data
+    test = api_client.get(SERVICE_URL, {"environment": "test"}).data
+    assert prod["count"] == 1 and prod["results"][0]["environment"] == "prod"
+    assert test["count"] == 1 and test["results"][0]["environment"] == "test"
+    assert api_client.get(SERVICE_URL).data["count"] == 2

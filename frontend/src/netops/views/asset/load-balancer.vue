@@ -22,6 +22,8 @@ const { data, loading, search, page, pageSize, total, fetchData, refetch, pagePa
   useCrudApi()
 const onlyInconsistent = ref(false)
 const filterStatus = ref('')
+/** 环境筛选：all 不过滤（接口不传 environment），生产 / 测试按归并时判定的环境过滤 */
+const environmentFilter = ref<'all' | 'prod' | 'test'>('all')
 
 const statusOptions = [
   { label: '启用', value: 'enabled' },
@@ -34,11 +36,12 @@ const fetchAll = () =>
       pageParams({
         inconsistent: onlyInconsistent.value ? 'true' : undefined,
         status: filterStatus.value || undefined,
+        environment: environmentFilter.value === 'all' ? undefined : environmentFilter.value,
       }),
     ),
   )
 
-watch([onlyInconsistent, filterStatus], resetAndFetch)
+watch([onlyInconsistent, filterStatus, environmentFilter], resetAndFetch)
 
 /** 证据链按需加载：展开某一行时才反查该 VIP#port 的配置行（避免整页 N+1） */
 const evidenceMap = ref<Record<number, LbServiceEvidence>>({})
@@ -68,6 +71,11 @@ onMounted(fetchAll)
     <template #actions>
       <el-select v-model="filterStatus" placeholder="状态" clearable style="width: 110px">
         <el-option v-for="status in statusOptions" :key="status.value" :label="status.label" :value="status.value" />
+      </el-select>
+      <el-select v-model="environmentFilter" style="width: 120px">
+        <el-option label="环境：全部" value="all" />
+        <el-option label="生产环境" value="prod" />
+        <el-option label="测试环境" value="test" />
       </el-select>
       <el-switch v-model="onlyInconsistent" active-text="仅看配置不一致" />
       <el-input v-model="search" placeholder="搜索 VIP / 端口 / CI 标识" clearable style="width: 230px" />
@@ -205,6 +213,13 @@ onMounted(fetchAll)
         <DataColumn prop="asset_key" label="VIP#端口" min-width="200" show-overflow-tooltip />
         <DataColumn prop="protocol" label="协议" width="90">
           <template #default="{ row }">{{ row.protocol || '—' }}</template>
+        </DataColumn>
+        <DataColumn prop="environment" label="环境" width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.environment === 'test' ? 'warning' : 'success'" size="small">
+              {{ row.environment === 'test' ? '测试' : '生产' }}
+            </el-tag>
+          </template>
         </DataColumn>
         <DataColumn prop="status" label="状态" width="90">
           <template #default="{ row }">

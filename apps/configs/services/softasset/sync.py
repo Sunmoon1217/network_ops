@@ -11,7 +11,7 @@ from django.db import connection, transaction
 from assets.services.db_locks import mysql_named_lock
 from assets.services.softasset import SyncStats, apply_soft_assets
 from configs.services.softasset import build as builder
-from configs.services.softasset.scope import external_gtm_device_ids
+from configs.services.softasset.scope import device_environments, external_gtm_device_ids
 
 __all__ = ["SyncStats", "sync_domain_assets", "sync_load_balancer_services", "sync_soft_assets"]
 
@@ -29,13 +29,13 @@ def _build_and_apply(result: builder.BuildResult) -> SyncStats:
 @transaction.atomic
 def sync_domain_assets() -> SyncStats:
     """``GtmWideip`` → 域名资产：按 ``(fqdn, rtype, 内外网)`` 跨设备归并。"""
-    return _build_and_apply(builder.build_domain_drafts(external_gtm_device_ids()))
+    return _build_and_apply(builder.build_domain_drafts(external_gtm_device_ids(), device_environments()))
 
 
 @transaction.atomic
 def sync_load_balancer_services() -> SyncStats:
     """本地配置行 + 云 SLB 监听 → 负载均衡服务资产：按 ``VIP#port`` 跨设备 / 跨平台归并。"""
-    return _build_and_apply(builder.build_lb_drafts())
+    return _build_and_apply(builder.build_lb_drafts(device_environments()))
 
 
 def sync_soft_assets(asset_type: str = "all") -> SyncStats:

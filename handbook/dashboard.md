@@ -205,10 +205,11 @@ payload 里多余的键一律忽略：滚动升级期队列中的在途消息仍
 
 - **显式 `AllowAny`**（全局默认 `IsOperatorOrReadOnly` 被覆盖——无人值守页面）。
 - `panel` / `group` / `name` 全部可选，AND 过滤 `DashboardMetric`。
-- **lb 分支**（`panel=lb`）：**不查库**，现算资产——云平台 SLB 实例 / 监听数取
-  `configs` 的阿里云 SLB 配置行，云下负载均衡服务数取 `assets.LoadBalancerService`
-  中 `devices` 非空的行；返回一行 `panel=group=name=lb`、`list_value[0]` 为
-  `{cloud_instances, cloud_listeners, onprem_services}`。`group` / `name` 仍按 `lb` 过滤。
+- **lb 分支**（`panel=lb`）：**不查库**，现算**生产环境**资产（`environment=prod`）——
+  云平台 SLB 实例 / 监听数取 `configs` 的阿里云 SLB 配置行（按实例环境过滤），云下负载均衡
+  服务数取 `assets.LoadBalancerService` 中 `devices` 非空且生产环境的行（环境来自归并时
+  设备安全区判定，见 `handbook/assets.md`「软资产归并」）；返回一行 `panel=group=name=lb`、
+  `list_value[0]` 为 `{cloud_instances, cloud_listeners, onprem_services}`。`group` / `name` 仍按 `lb` 过滤。
 - **linechart 分支**判定：`(not panel or panel == "link") and (group == "linechart" or
   name.startswith("bandwidth-"))` → **不查库**，读 Redis 缓存拼回旧 EAV 行
   （`id`=数组下标、`panel=link`、`group=linechart`、`name=bandwidth-HH:MM`、
@@ -265,7 +266,7 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 | `Bandwidth.vue` | `getLinkSeries()` | 链路折线 + 分类型健康度总览（核心，见下） |
 | `DeviceStatus.vue` | `panel=devicestatus` | 5 组设备 gauge + TOP5 弹层 |
 | `Inspection.vue` | `panel=inspection`，分请求 `group=dashboard_overview` / `device` / `dwdm` / `ext_line` 四路 | 每日巡检：总览 + 三 topic 小卡（概览与摘要优先读 summary 行）+ 全局峰值 TOP5 |
-| `LoadBalanceOverview.vue` | `panel=lb` | 云平台 SLB 实例 / 监听 + 云下负载均衡服务数（读接口现算资产） |
+| `LoadBalanceOverview.vue` | `panel=lb` | 生产环境：云平台 SLB 实例 / 监听 + 云下负载均衡服务数（读接口现算资产） |
 | `Ticket.vue` | `panel=itsmtask, group=case` | 工单 KPI + 明细（raw 中文状态直接当 CSS 类） |
 | `Cabinet.vue` | `cabinets` 接口 | 机柜 U 位可视化（默认 42U 空架兜底） |
 | `TopList.vue` | 纯 props | CPU / 内存 TOP5 |
@@ -314,7 +315,7 @@ django_celery_beat 的 DB 表——**只在缺失时创建**，之后以 DB 为�
 ## 七、容易误判的点
 
 - **linechart / lb 不查库**：链路时序只走 Redis 缓存；负载均衡概览（`panel=lb`）每次请求
-  现算 `configs` / `assets` 资产表，`DashboardMetric` 里没有 lb 行（别去写库找）。
+  现算 `configs` / `assets` 资产表（只统计生产环境，测试环境来源不计入），`DashboardMetric` 里没有 lb 行（别去写库找）。
 - **MetricSample 已删（2026-12）**：删掉了零读路径的时序供数表（迁移 `operator/0011`
   直接 `DROP TABLE`，唯一键含 `sampled_at` 导致每轮只增不减），别再往库里找时序。
 - **缓存 miss ≠ 无数据**：读接口降级空壳带 `refreshed_at=null`，前端据此区分「还没采到过」

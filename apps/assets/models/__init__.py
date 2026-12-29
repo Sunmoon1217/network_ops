@@ -59,6 +59,10 @@ from .relations import (
     CIRelationType,
 )
 from .soft_assets import (
+    ENV_PROD,
+    ENV_TEST,
+    ENVIRONMENT_CHOICES,
+    ENVIRONMENT_DEFAULT,
     DomainAsset,
     LoadBalancerService,
 )
@@ -113,6 +117,10 @@ __all__ = [
     "CIObjectLink",
     "CIObjectType",
     "CI_OBJECT_CHOICES",
+    "ENV_PROD",
+    "ENV_TEST",
+    "ENVIRONMENT_CHOICES",
+    "ENVIRONMENT_DEFAULT",
     "DomainAsset",
     "LoadBalancerService",
 ]

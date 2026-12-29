@@ -335,6 +335,8 @@ class DomainAssetViewSet(viewsets.ReadOnlyModelViewSet):
             qs = qs.filter(inconsistent=params["inconsistent"] == "true")
         if params.get("scope") in ("internal", "external"):
             qs = qs.filter(scope=params["scope"])
+        if params.get("environment") in ("prod", "test"):
+            qs = qs.filter(environment=params["environment"])
         if params.get("device"):
             qs = qs.filter(devices__contains=[params["device"]])
         if params.get("vip"):
@@ -356,6 +358,8 @@ class LoadBalancerServiceViewSet(viewsets.ReadOnlyModelViewSet):
         params = self.request.query_params
         if params.get("inconsistent") in ("true", "false"):
             qs = qs.filter(inconsistent=params["inconsistent"] == "true")
+        if params.get("environment") in ("prod", "test"):
+            qs = qs.filter(environment=params["environment"])
         if params.get("device"):
             qs = qs.filter(devices__contains=[params["device"]])
         if params.get("status"):

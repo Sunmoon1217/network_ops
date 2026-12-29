@@ -32,6 +32,17 @@ def _profile_count(result: dict) -> dict:
     return {"objects": next((result[key] for key in PROFILE_KINDS if key in result), 0)}
 
 
+def _account_resource_set(account: str) -> str:
+    """账号配置里的资源集名；账号配置缺失 / 解析失败回落空串（按生产环境），不中断同步。"""
+    from core.integrations.config import resolve_aliyun_account
+
+    try:
+        return str(resolve_aliyun_account(account).get("resource_set") or "")
+    except Exception:
+        logger.warning("阿里云账号 %s 配置解析失败，实例按默认生产环境落库", account, exc_info=True)
+        return ""
+
+
 def resolve_accounts(account: str | None) -> list[dict]:
     """要采集的账号集合：``account`` 给复合键（云/账号）或云名则解析单个，缺省取全部可用账号。"""
     from core.integrations.config import load_aliyun_accounts, resolve_aliyun_account
@@ -51,8 +62,17 @@ def sync_instances(account: str, prune: bool = False) -> dict:
     Returns:
         ``instances`` 数量、``load_balancer_ids``（续投逐实例任务用）与增删改统计。
     """
+    from assets.services.environment import environment_for_resource_set
+
     items = slb.collect_instances(account)
-    stats = cloud_lb.apply_aliyun_instances(items, account=account, prune=prune)
+    resource_set = _account_resource_set(account)
+    stats = cloud_lb.apply_aliyun_instances(
+        items,
+        account=account,
+        resource_set=resource_set,
+        environment=environment_for_resource_set(resource_set),
+        prune=prune,
+    )
     return {"instances": len(items), "load_balancer_ids": [item["load_balancer_id"] for item in items], **stats.as_dict()}
 
 

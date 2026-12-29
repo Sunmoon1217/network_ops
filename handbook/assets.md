@@ -251,8 +251,8 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 
 | 模型 | `ci_type` | 归并键 | 专属字段（归并产出） |
 |---|---|---|---|
-| `DomainAsset` | `DOMAIN` | `(fqdn, rtype, scope)` 三字段联合唯一；CI 名与归并键同形 `fqdn#rtype#scope` | 记录类型、内外网、TTL、负载算法、池、回退 IP、关联 VIP、部署设备列表、配置一致性 |
-| `LoadBalancerService` | `LOAD_BALANCER_SERVICE` | `VIP#port`（IPv6 用 `#`，与前端 `types/lb.ts` 同约定） | VIP、端口、协议、关联池、成员数、Profile / iRule、部署设备列表、状态、配置一致性 |
+| `DomainAsset` | `DOMAIN` | `(fqdn, rtype, scope)` 三字段联合唯一；CI 名与归并键同形 `fqdn#rtype#scope` | 记录类型、内外网、环境、TTL、负载算法、池、回退 IP、关联 VIP、部署设备列表、配置一致性 |
+| `LoadBalancerService` | `LOAD_BALANCER_SERVICE` | `VIP#port`（IPv6 用 `#`，与前端 `types/lb.ts` 同约定） | VIP、端口、协议、环境、关联池、成员数、Profile / iRule、部署设备列表、状态、配置一致性 |
 
 主表只放公共属性（`ci_id` / `ci_type` / `name` / `description` / `tags` / `monitor_status`），
 专属字段一律留扩展表；两者一对一（`_CIExtension`，见上文「统一配置项体系（T1）」）。
@@ -269,6 +269,12 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
    **域名的内外网判定**：WideIP 来源设备在「外网GTM」设备分组（组名在后台「系统配置」
    `NETOPS_EXTERNAL_GTM_GROUP` 可配，默认「外网GTM」）内即外网（`external`），其余内网（`internal`）；同一 fqdn+rtype 在
    内外网设备上各有一份配置时拆成两行。分组未建时全部按内网。
+   **环境判定**（`environment`：`prod` 生产 / `test` 测试）：不设设备环境字段——本地来源
+   （LTM / GTM 的设备配置文本）看来源设备的**安全区**，安全区名为运行级配置
+   `NETOPS_TEST_SECURITY_ZONE`（默认「测试区」）即测试，其余（含未设安全区）都是生产；
+   云 SLB 来源看实例的 `environment`，由采集账号的资源集（`IntegrationCredential.resource_set`，
+   名称含「测试」或为 `test` 判测试，其余生产）在实例落库时写入（见 `handbook/integrations.md`）。
+   同一资产的多处来源环境不一致时标 `environment` 冲突字段，环境取生产（只有全部来源都是测试才判测试）。
 3. 增量 upsert 到 `ConfigurationItem` + 对应扩展表；配置行不动不删。重复执行幂等：
    取值没变就不写，`ci_id` 始终不变。
 4. 列表读主表 + `select_related` 扩展表，`StandardPagination` SQL 分页 → **换页零全量重算**；
@@ -292,9 +298,10 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 **字段映射要点**：
 
 - 域名：`rtype` 是本组 WideIP 的记录类型（同 fqdn 不同 rtype 拆行）；`scope` 按来源设备
-  分组判定（见上）；`ttl` / `fallback_ips` 取自关联 `GtmPool`；
+  分组判定（见上）；`environment` 按来源设备安全区判定（见上）；`ttl` / `fallback_ips` 取自关联 `GtmPool`；
   `vips` 沿 `pool.members` → `GtmVServer` 折算成 `地址#端口`。
-- 服务：`pools` 是各设备 `vs.pool` 与云监听关联服务器组名的并集；`members` 是各来源
+- 服务：`environment` 本地来源按设备安全区、云监听按实例 `environment` 判定（见上）；
+  `pools` 是各设备 `vs.pool` 与云监听关联服务器组名的并集；`members` 是各来源
   （本地关联池 `LtmPoolMember` / 云监听服务器组 `AliyunLbBackendServer`）成员地址的并集，
   元素为 `地址#端口`（与域名 `vips` 同口径），主备 / 云与本地同服务的重复成员按地址去重；
   `profiles` / `rules` 取并集。
@@ -308,9 +315,9 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 ### API 与契约测试
 
 - `/api/assets/domain-assets/`：只读列表 / 详情。支持 `?search=`（`fqdn` / `ci_id` / `name`）、
-  `?inconsistent=true|false`、`?scope=internal|external`、`?device=<hostname>`、`?vip=<地址#端口>`、分页与排序。
+  `?inconsistent=true|false`、`?scope=internal|external`、`?environment=prod|test`、`?device=<hostname>`、`?vip=<地址#端口>`、分页与排序。
 - `/api/assets/load-balancer-services/`：只读列表 / 详情。支持 `?search=`（`asset_key` / `vip` / `port`）、
-  `?inconsistent=`、`?device=`、`?status=`、`?port=`、分页与排序。
+  `?inconsistent=`、`?environment=prod|test`、`?device=`、`?status=`、`?port=`、分页与排序。
 - **只读**：`ReadOnlyModelViewSet`，写入只由 `sync_soft_assets` 负责（操作员 POST/PATCH/DELETE 均 405）。
 - JSON 字段不能进 `search_fields`（PG 的 jsonb 不支持 `icontains`），设备 / VIP 用
   `devices__contains` / `vips__contains` 精确过滤。
@@ -375,7 +382,7 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 
 | 表 | 对应本地模型 | 关键字段 |
 |---|---|---|
-| `AliyunLoadBalancer` | `Device`（云侧的「设备」，但**没有** `Device` 行） | 实例 ID（唯一键 = account + ID）、服务地址、VPC / 交换机、地域、状态 |
+| `AliyunLoadBalancer` | `Device`（云侧的「设备」，但**没有** `Device` 行） | 实例 ID（唯一键 = account + ID）、采集账号 + 资源集（`resource_set`）、环境（`environment`：由资源集判定）、服务地址、VPC / 交换机、地域、状态 |
 | `AliyunLbListener` | `LtmVirtualServer` | 前端端口 + 协议（唯一）、状态、后端端口、关联服务器组（含冗余 `server_group_name`） |
 | `AliyunProtocol` | `LtmProfile` | 1:1 监听：调度、健康检查、会话保持 / Cookie、各类超时、Gzip / XForwardedFor / HTTP2、TLS 策略 / 证书 / ACL 绑定 |
 | `AliyunProfile` | `LtmProfile`（对象本身） | 账号级修饰对象，`profile_type`：`acl` / `server_certificate` + `payload` JSON |
@@ -409,7 +416,9 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
   `--prune` 按**账号范围**删（不会跨账号误删），默认关闭。
 - **软资产汇流**：监听按所属实例的服务地址折算成 `VIP#port`，与本地 F5 / A10 的
   `LtmVirtualServer` 在同一套归并里合并；`LoadBalancerService.cloud_instances` 记云实例 ID，
-  `devices` 只记本地设备主机名（两个字段分开，避免把云实例当设备展示）。
+  `devices` 只记本地设备主机名（两个字段分开，避免把云实例当设备展示）。归并环境取实例的
+  `environment`（实例落库时由采集账号的资源集判定写入：名称含「测试」或为 `test` 判测试，
+  其余生产；带 `resource_set` 一起落库便于核对，存量未重新同步的行默认生产）。
 - **只读接口**：`/api/configs/aliyun-load-balancers/`、`aliyun-lb-listeners/`、
   `aliyun-protocols/`、`aliyun-profiles/`、`aliyun-lb-server-groups/`、
   `aliyun-lb-backend-servers/`、`aliyun-lb-default-backends/`（写入只由同步链负责）。

@@ -139,3 +139,23 @@ def test_link_linechart_without_link_config_returns_empty(monkeypatch):
     body = response.json()
     assert body["result"] == []
     assert body["meta"] == {"targets": [], "window_hours": None, "refreshed_at": None, "health": None}
+
+
+@pytest.mark.django_db
+def test_lb_panel_counts_production_environment_only():
+    """负载均衡面板只统计生产环境：测试环境与默认以外的环境不计入。"""
+    from configs.models import AliyunLbListener, AliyunLoadBalancer
+
+    prod_lb = AliyunLoadBalancer.objects.create(account="prod/生产账号", load_balancer_id="lb-prod", environment="prod")
+    AliyunLbListener.objects.create(load_balancer=prod_lb, port="443", protocol="HTTPS")
+    test_lb = AliyunLoadBalancer.objects.create(account="test/测试账号", load_balancer_id="lb-test", environment="test")
+    AliyunLbListener.objects.create(load_balancer=test_lb, port="443", protocol="HTTPS")
+
+    prod_ci = ConfigurationItem.objects.create(ci_type=CIType.LOAD_BALANCER_SERVICE, name="10.1.1.10#443")
+    LoadBalancerService.objects.create(ci=prod_ci, asset_key="10.1.1.10#443", vip="10.1.1.10", port="443", devices=["ltm-a"], environment="prod")
+    test_ci = ConfigurationItem.objects.create(ci_type=CIType.LOAD_BALANCER_SERVICE, name="10.1.1.11#443")
+    LoadBalancerService.objects.create(ci=test_ci, asset_key="10.1.1.11#443", vip="10.1.1.11", port="443", devices=["ltm-test"], environment="test")
+
+    body = APIClient().get("/api/dashboard/?panel=lb").json()
+
+    assert body["result"][0]["list_value"][0] == {"cloud_instances": 1, "cloud_listeners": 1, "onprem_services": 1}

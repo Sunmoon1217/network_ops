@@ -33,9 +33,9 @@ def zabbix_row(db):
 @pytest.fixture
 def aliyun_rows(db):
     prod = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou", endpoints={"Asapi": "asapi.example.com"})
-    add_credential(prod, name="prod 账号", access_key_id="ak-prod", access_key_secret="sk-prod")
+    add_credential(prod, name="prod 账号", resource_set="生产", access_key_id="ak-prod", access_key_secret="sk-prod")
     test = IntegrationConfig.objects.create(system="aliyun", instance="test", region="cn-hangzhou")
-    add_credential(test, name="test 账号", access_key_id="ak-test", access_key_secret="sk-test")
+    add_credential(test, name="test 账号", resource_set="测试资源集", access_key_id="ak-test", access_key_secret="sk-test")
     return test
 
 
@@ -218,3 +218,16 @@ def test_aload_alarm_push_config_reads_committed_row():
     cfg = asyncio.run(aload_alarm_push_config())
     assert cfg["enabled"] is True
     assert cfg["token"] == "tok-1"
+
+
+def test_aliyun_accounts_expose_resource_set(db):
+    """云账号凭证的资源集随账号清单下发（供采集落库与归并判定环境）。"""
+    from core.integrations.config import load_aliyun_accounts, resolve_aliyun_account
+
+    row = IntegrationConfig.objects.create(system="aliyun", instance="prod", region="cn-hangzhou")
+    add_credential(row, name="生产账号", resource_set="生产", access_key_id="ak-p", access_key_secret="sk-p")
+    IntegrationCredential.objects.create(config=row, name="测试账号", resource_set="测试资源集", access_key_id="ak-t", access_key_secret="sk-t")
+
+    accounts = {account["key"]: account["resource_set"] for account in load_aliyun_accounts()}
+    assert accounts == {"prod/生产账号": "生产", "prod/测试账号": "测试资源集"}
+    assert resolve_aliyun_account("prod/测试账号")["resource_set"] == "测试资源集"

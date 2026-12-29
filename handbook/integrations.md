@@ -252,8 +252,12 @@ def ready(self):
   按「没出现」删会误删；prune 范围 = 本账号 × 本轮出现过的地域。
 - **软资产刷新**：挂在实例 / 监听清单落库后（`request_soft_asset_sync`，事务提交后全量归并）。
 - **账号口径**：一朵云 = 一个实例行，云内每条启用 AK/SK 凭证是一个资源集账号（`account = 云/账号`
-  复合键）；入口按 `load_aliyun_accounts()` 缺省**全部账号**循环拆发，单账号用
-  `resolve_aliyun_account(key)`。实例与修饰对象按 `(account, 资源 ID)` 唯一。
+  复合键）；凭证的 `resource_set`（资源集）标明该账号所属资源集，`load_aliyun_accounts()` /
+  `resolve_aliyun_account(key)` 把 `resource_set` 一并带出。入口按 `load_aliyun_accounts()`
+  缺省**全部账号**循环拆发。实例与修饰对象按 `(account, 资源 ID)` 唯一。
+- **实例环境**：实例落库时把账号的 `resource_set` 与据此判定的 `environment`
+  （名称含「测试」或为 `test` 判测试，其余生产）写进 `AliyunLoadBalancer`，供软资产归并
+  与大屏生产环境统计使用；账号配置解析失败回落空资源集 / 生产环境，不中断同步。
 
 
 ## 与「被管设备连接」的边界

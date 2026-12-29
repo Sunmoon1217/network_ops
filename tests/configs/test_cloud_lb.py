@@ -210,6 +210,7 @@ def test_cloud_listener_merges_into_load_balancer_asset():
     assert draft.values["members"] == ["10.0.0.1#8080", "10.0.0.2#8080"]
     assert draft.values["cloud_instances"] == ["lb-xxxx"]
     assert draft.values["devices"] == []
+    assert draft.values["environment"] == "prod"
 
 
 @pytest.mark.django_db
@@ -311,3 +312,21 @@ def test_health_rules_before_backends_are_dropped_and_retried():
     assert stats == {"health_matched": 0, "rules": 1}
     assert AliyunLbBackendServer.objects.count() == 0
     assert AliyunLbRule.objects.get().rule_id == "rule-1"
+
+
+@pytest.mark.django_db
+def test_instance_carries_resource_set_and_environment():
+    apply_aliyun_instances([INSTANCE], account=ACCOUNT, resource_set="测试资源集", environment="test")
+
+    lb = AliyunLoadBalancer.objects.get()
+    assert (lb.resource_set, lb.environment) == ("测试资源集", "test")
+
+
+@pytest.mark.django_db
+def test_cloud_listener_environment_comes_from_instance():
+    _seed()
+    AliyunLoadBalancer.objects.update(environment="test")
+
+    draft = build_lb_drafts().drafts[0]
+
+    assert draft.values["environment"] == "test"

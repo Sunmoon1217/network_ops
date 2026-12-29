@@ -7,7 +7,7 @@
 
 import pytest
 
-from assets.models import CIType, ConfigurationItem, Device, DeviceGroup, DeviceGroupMember, DomainAsset, LoadBalancerService
+from assets.models import CIType, ConfigurationItem, Device, DeviceGroup, DeviceGroupMember, DomainAsset, LoadBalancerService, SecurityZone
 from assets.services.softasset import apply_soft_assets
 from configs.models import ConfigBase, GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPoolMember, LtmVirtualServer
 from configs.services.softasset.build import build_domain_drafts, build_lb_drafts, domain_asset_key, lb_asset_key, normalize_fqdn
@@ -189,6 +189,7 @@ def test_virtual_server_maps_to_load_balancer_asset():
     assert asset.profiles == ["http"]
     assert asset.rules == ["irule_1"]
     assert asset.devices == ["slb-a"]
+    assert asset.environment == "prod"
     assert asset.ci.ci_type == "load_balancer_service"
 
 
@@ -266,3 +267,50 @@ def test_lb_drafts_carry_no_ci_type():
     assert result.drafts[0].kind == "lb_service"
     assert result.drafts[0].key == "10.1.1.10#443"
     assert ConfigurationItem.objects.count() == ci_count_before
+
+
+@pytest.mark.django_db
+def test_ltm_service_environment_from_security_zone():
+    """设备环境由安全区判定：测试区为 test，其余为 prod。"""
+    test_zone = SecurityZone.objects.create(name="测试区")
+    prod_zone = SecurityZone.objects.create(name="核心区")
+    test_device = Device.objects.create(hostname="slb-test", device_type="slb", security_zone=test_zone)
+    prod_device = Device.objects.create(hostname="slb-prod", device_type="slb", security_zone=prod_zone)
+    _ltm_service(test_device, "10.9.9.9", "443")
+    _ltm_service(prod_device, "10.9.9.10", "443")
+
+    sync_load_balancer_services()
+
+    assert {asset.asset_key: asset.environment for asset in LoadBalancerService.objects.all()} == {
+        "10.9.9.9#443": "test",
+        "10.9.9.10#443": "prod",
+    }
+
+
+@pytest.mark.django_db
+def test_domain_environment_from_security_zone():
+    """域名资产环境同样按 WideIP 来源设备的安全区判定。"""
+    test_zone = SecurityZone.objects.create(name="测试区")
+    test_device = Device.objects.create(hostname="gtm-test", device_type="gslb", security_zone=test_zone)
+    _gtm_wideip(test_device, "test.example.com")
+
+    sync_domain_assets()
+
+    assert DomainAsset.objects.get().environment == "test"
+
+
+@pytest.mark.django_db
+def test_mixed_environments_merge_to_production_and_mark_conflict():
+    """同一 VIP#port 同时来自测试区与生产设备：归成一条，环境取生产并标注冲突。"""
+    test_zone = SecurityZone.objects.create(name="测试区")
+    test_device = Device.objects.create(hostname="slb-test", device_type="slb", security_zone=test_zone)
+    prod_device = Device.objects.create(hostname="slb-prod", device_type="slb")
+    _ltm_service(prod_device, "10.1.1.10", "443")
+    _ltm_service(test_device, "10.1.1.10", "443")
+
+    sync_load_balancer_services()
+
+    asset = LoadBalancerService.objects.get()
+    assert asset.environment == "prod"
+    assert asset.inconsistent is True
+    assert "environment" in asset.conflict_fields

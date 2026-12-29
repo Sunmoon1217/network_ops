@@ -324,7 +324,7 @@ class IntegrationCredentialInline(admin.TabularInline):
     # extra=0：Django 5 起 ModelForm 会把字段默认值当 initial，extra 空白行会被误判为
     # 「已修改」而触发 name/auth_type 的必填校验；加凭证走 admin 的「增加一行」按钮
     extra = 0
-    fields = ("name", "auth_type", "token", "username", "password", "access_key_id", "access_key_secret", "is_default", "enabled")
+    fields = ("name", "resource_set", "auth_type", "token", "username", "password", "access_key_id", "access_key_secret", "is_default", "enabled")
     verbose_name = "凭证"
     verbose_name_plural = "凭证（自动任务取「默认且启用」的那条）"
 
