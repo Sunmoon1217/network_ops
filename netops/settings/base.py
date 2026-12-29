@@ -7,7 +7,7 @@ secret 文件解析——启动阶段不能查库；运行级配置存数据库�
 
 from pathlib import Path
 
-from .env import BASE_DIR, ENVS_DIR, STARTUP_VALUES, _env_bool, _env_list, _env_or_file  # noqa: F401
+from .env import BASE_DIR, ENVS_DIR, STARTUP_VALUES, _env_bool, _env_list, _env_or_file
 
 # 启动级配置快照（唯一来源：netops.settings.env / netops.config_schema）
 DJANGO_ENV = STARTUP_VALUES["DJANGO_ENV"]

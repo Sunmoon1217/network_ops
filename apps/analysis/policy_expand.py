@@ -199,7 +199,7 @@ def _with_db_retry(func, attempts: int = 3):
     for attempt in range(attempts):
         try:
             return func()
-        except Exception as exc:  # noqa: BLE001 - 只重试明确可重试的 DB 异常
+        except Exception as exc:  # 只重试明确可重试的 DB 异常
             if attempt == attempts - 1 or not _is_retryable_db_error(exc):
                 raise
             logger.warning("数据库可重试错误（第 %d/%d 次）: %s", attempt + 1, attempts, exc)

@@ -47,11 +47,11 @@ async def _probe(provider: Any) -> tuple[str, str]:
     """取一次实例即判定连通，拿到后立刻释放（避免长期占用 worker 的 session）。"""
     try:
         await provider.acquire()
-    except Exception as exc:  # noqa: BLE001 —— 任何异常都记 down，且不能中断其它 provider
+    except Exception as exc:  # 任何异常都记 down，且不能中断其它 provider
         return STATUS_DOWN, f"{type(exc).__name__}: {exc}"
     try:
         await provider.release()
-    except Exception as exc:  # noqa: BLE001 —— 释放失败不影响「连得上」这个判定
+    except Exception as exc:  # 释放失败不影响「连得上」这个判定
         logger.warning("释放集成实例失败（探活后）: %s", exc)
     return STATUS_OK, ""
 

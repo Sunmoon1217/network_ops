@@ -15,7 +15,7 @@ class ConfigsConfig(AppConfig):
 
     def ready(self):
         # 导入 Saver 包触发类定义，__init_subclass__ 借此完成注册
-        import configs.savers  # noqa: F401
+        import configs.savers
         from configs.repo_hashes import remap_device_config_hashes
 
         # core 不认识 DeviceConfig，重放旧历史后的 hash 回写由本域注册钩子

@@ -18,7 +18,7 @@ import asyncio
 import pytest
 from mcp import Client
 
-import llmtools  # noqa: F401 — 包初始化即接线：工具挂到 llmtools.mcpserver 上
+import llmtools  # 包初始化即接线：工具挂到 llmtools.mcpserver 上
 from assets.models import AssetAccess, Device, DeviceGroup, DeviceGroupMember, DeviceModel, IPAddress, Vendor
 from assets.services.access import ensure_ci_for_device
 from configs.models import ArpMac, Interface, Vlan

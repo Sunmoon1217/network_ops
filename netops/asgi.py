@@ -32,7 +32,7 @@ async def _release_integrations():
 
 
 if settings.MCP_ENABLED:
-    from llmtools import build_transport_security, mcpserver  # noqa: E402 — import 即接线（实体 + 工具）
+    from llmtools import build_transport_security, mcpserver  # import 即接线（实体 + 工具）
 
     # Streamable HTTP 子应用：内部自带 /mcp 路由。transport_security 必须显式传
     # （默认只信任 localhost，用 IP/域名访问会 421）；外层是匿名限流护栏。

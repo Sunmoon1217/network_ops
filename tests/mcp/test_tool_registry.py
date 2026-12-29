@@ -11,7 +11,7 @@
 
 import asyncio
 
-import llmtools  # noqa: F401 — 包初始化即接线（注册实体 + 工具）
+import llmtools  # 包初始化即接线（注册实体 + 工具）
 from llmtools import mcpserver
 from llmtools.tools import TOOLS
 

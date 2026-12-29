@@ -12,7 +12,7 @@ from django.core.exceptions import ImproperlyConfigured
 from .base import *
 
 # import * 不带下划线名字，但 tests/deploy 直接用这两个助手，必须显式补导出。
-from .base import _env_list, _env_or_file  # noqa: F401
+from .base import _env_list, _env_or_file
 
 _ENV = os.environ.get("DJANGO_ENV", "dev")
 if _ENV == "dev":

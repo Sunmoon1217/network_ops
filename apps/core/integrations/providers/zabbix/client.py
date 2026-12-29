@@ -139,7 +139,7 @@ async def _close_session(session: ClientSession) -> None:
     try:
         if not session.closed:
             await session.close()
-    except Exception:  # noqa: BLE001 —— 绑定的事件循环可能已关闭，交给 GC
+    except Exception:  # 绑定的事件循环可能已关闭，交给 GC
         pass
 
 
@@ -153,10 +153,10 @@ async def _dispose(zapi: TypedZabbixAPI) -> None:
     """
     try:
         await zapi.logout()
-    except Exception:  # noqa: BLE001 —— 网络已断/会话已失效/循环已关时登出必然失败，忽略
+    except Exception:  # 网络已断/会话已失效/循环已关时登出必然失败，忽略
         pass
     try:
         if not zapi.client_session.closed:
             await zapi.client_session.close()
-    except Exception:  # noqa: BLE001 —— 同上：绑定的 loop 已关闭时无法安全关闭
+    except Exception:  # 同上：绑定的 loop 已关闭时无法安全关闭
         logger.debug("关闭 Zabbix session 失败（绑定的事件循环可能已关闭），交给 GC")

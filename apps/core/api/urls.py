@@ -1,6 +1,5 @@
 from django.urls import include, path
 from rest_framework.routers import SimpleRouter
-from rest_framework.urls import app_name
 
 from . import auth, grafana, preferences, sls, views
 
@@ -15,7 +14,7 @@ router.register(r"sls-projects", sls.SlsProjectViewSet, basename="sls-project")
 router.register(r"sls-logstores", sls.SlsLogstoreViewSet, basename="sls-logstore")
 router.register(r"sls-query-templates", sls.SlsQueryTemplateViewSet, basename="sls-query-template")
 
-app_name = "core-api"  # noqa: F811
+app_name = "core-api"
 urlpatterns = [
     # auth / me 是横切入口，留在 /api/ 根下；域资源一律进 /api/core/
     path("auth/register/", auth.register, name="register"),

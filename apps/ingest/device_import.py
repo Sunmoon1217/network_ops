@@ -6,6 +6,7 @@
 
 import re
 from pathlib import Path
+from typing import Any, Callable, TypedDict
 
 from assets.models import AssetAccess, Cabinet, CIObjectLink, CIType, ConfigurationItem, DataCenter, Device, DeviceGroup, DeviceGroupMember, DeviceModel, Room, SecurityZone, Vendor
 from assets.services.access import ensure_ci_for_device
@@ -190,7 +191,7 @@ def _import_devices(ws):
         vendors.update({vendor.name: vendor for vendor in Vendor.objects.filter(name__in=missing_vendors)})
 
     model_names = sorted({key[0] for key in {(item["model_name"], item["vendor_name"]) for item in items if item["model_name"] and item["vendor_name"]}})
-    model_map = {(m.name, m.vendor_id): m for m in DeviceModel.objects.filter(name__in=model_names)} if model_names else {}  # pyrefly: ignore
+    model_map = {(m.name, m.vendor_id): m for m in DeviceModel.objects.filter(name__in=model_names)} if model_names else {}
     missing_model_keys = {
         (item["model_name"], vendors[item["vendor_name"]].pk)
         for item in items
@@ -198,15 +199,15 @@ def _import_devices(ws):
     }
     if missing_model_keys:
         DeviceModel.objects.bulk_create([DeviceModel(name=name, vendor_id=vendor_id) for name, vendor_id in missing_model_keys], batch_size=500)
-        model_map.update({(m.name, m.vendor_id): m for m in DeviceModel.objects.filter(name__in=model_names)})  # pyrefly: ignore
+        model_map.update({(m.name, m.vendor_id): m for m in DeviceModel.objects.filter(name__in=model_names)})
 
     # 数据中心 / 机房 / 机柜 / 安全区：只读映射，缺失按旧版口径记行错误（设备行继续）
     dc_names = sorted({item["dc_name"] for item in items if item["dc_name"]})
     dcs = {dc.name: dc for dc in DataCenter.objects.filter(name__in=dc_names)}
     room_names = sorted({item["room_name"] for item in items if item["room_name"]})
-    rooms = {(room.datacenter_id, room.name): room for room in Room.objects.filter(name__in=room_names)}  # pyrefly: ignore
+    rooms = {(room.datacenter_id, room.name): room for room in Room.objects.filter(name__in=room_names)}
     cab_names = sorted({item["cab_name"] for item in items if item["cab_name"]})
-    cabinets = {(cabinet.room_id, cabinet.name): cabinet for cabinet in Cabinet.objects.filter(name__in=cab_names)}  # pyrefly: ignore
+    cabinets = {(cabinet.room_id, cabinet.name): cabinet for cabinet in Cabinet.objects.filter(name__in=cab_names)}
     zone_names = sorted({item["zone_name"] for item in items if item["zone_name"]})
     zones = {zone.name: zone for zone in SecurityZone.objects.filter(name__in=zone_names)}
 
@@ -304,7 +305,7 @@ def _import_devices(ws):
 
     if access_wanted:
         existing_access = {
-            (row.ci_id, row.purpose): row  # pyrefly: ignore
+            (row.ci_id, row.purpose): row
             for row in AssetAccess.objects.filter(
                 ci_id__in=sorted({ci_id for ci_id, _ in access_wanted}), access_type="ssh", purpose__in=sorted({purpose for _, purpose in access_wanted})
             )
@@ -523,7 +524,14 @@ def _import_configs(ws):
 # 导入支持的 Sheet：**清单 / 顺序 / 列头 / 导入函数的唯一来源**。
 # `import_excel` 按它逐个分发，模板下载接口按它生成表头——两边读同一份表，加删 Sheet 只改这里。
 # 列头必须与各 `_import_*` 里按下标取的列严格对齐（改列头 = 改导入函数，反之亦然）。
-IMPORT_SHEETS = {
+class _ImportSheetSpec(TypedDict):
+    """IMPORT_SHEETS 一项：表头列 + 处理函数。"""
+
+    headers: list[str]
+    importer: Callable[[Any], dict]
+
+
+IMPORT_SHEETS: dict[str, _ImportSheetSpec] = {
     "数据中心": {
         "headers": ["名称", "地址", "联系人", "电话", "备注"],
         "importer": _import_datacenters,

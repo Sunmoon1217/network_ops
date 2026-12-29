@@ -281,8 +281,8 @@ def test_task_list_time_range_filter(client):
     Task.objects.filter(pk=old.pk).update(created_at=now - timedelta(days=10))
     Task.objects.create(task_type="dashboard_collect", target_label="new", status="success")
 
-    iso = lambda d: d.isoformat()  # noqa: E731
-    labels = lambda resp: {r["status"] for r in resp.json()["results"]}  # noqa: E731
+    iso = lambda d: d.isoformat()
+    labels = lambda resp: {r["status"] for r in resp.json()["results"]}
 
     resp = client.get(TASKS_URL, {"created_after": iso(now - timedelta(days=5))})
     assert labels(resp) == {"success"}

@@ -569,7 +569,7 @@ def _xlsx_response(headers: list[str], widths: tuple, rows: list[list], title: s
     for row in rows:
         sheet.append(row)
     # 列宽跟着表头走：写死列字母在加列时会静默少设宽度（与互联网资产分析同约定）
-    assert len(widths) == len(headers)  # noqa: S101 —— 测试里另有断言守，这里尽早炸
+    assert len(widths) == len(headers)  # 测试里另有断言守，这里尽早炸
     for index, width in enumerate(widths, start=1):
         cast(Worksheet, sheet).column_dimensions[get_column_letter(index)].width = width
 
