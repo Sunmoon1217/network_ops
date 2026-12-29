@@ -643,6 +643,22 @@ def test_command_unknown_device_raises():
         _run_command("--device", "no-such-host")
 
 
+@pytest.mark.django_db
+def test_command_only_dispatches_firewall(monkeypatch):
+    """访问流只来自防火墙策略：--device 传非防火墙跳过，--all 只投递防火墙。"""
+    firewall = _device("_t_af_cmd_fw")
+    switch = Device.objects.create(hostname="_t_af_cmd_sw", device_type="switch")
+    calls: list[int] = []
+    monkeypatch.setattr("configs.trigger.request_rebuild", lambda device_id, hostname, force=False: calls.append(device_id))
+
+    output = _run_command("--device", switch.hostname)
+    assert calls == []
+    assert "非防火墙" in output
+
+    _run_command("--all")
+    assert calls == [firewall.pk], "--all 只处理防火墙设备"
+
+
 # 服务拆行的端到端（真实模板 → 真实 Saver 顺序 → AccessFlow 两组合）
 
 

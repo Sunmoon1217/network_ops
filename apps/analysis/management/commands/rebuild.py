@@ -1,7 +1,7 @@
 """重建派生快照：``access-flows``（访问流）与 ``internet-soft``（软资产大表）。
 
     manage.py rebuild access-flows --device fw-bj-01      # 投递到 access_flow 队列（默认）
-    manage.py rebuild access-flows --all                  # 全部设备逐台投递
+    manage.py rebuild access-flows --all                  # 全部防火墙设备逐台投递
     manage.py rebuild access-flows --device fw-bj-01 --force  # 强制重建（忽略签名未变跳过）
     manage.py rebuild access-flows --device fw-bj-01 --sync   # 不经 celery，进程内按策略重建
     manage.py rebuild internet-soft                       # 全量重建软资产大表快照
@@ -25,7 +25,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("target", choices=("access-flows", "internet-soft"), help="重建对象：access-flows 或 internet-soft")
         parser.add_argument("--device", action="append", metavar="HOSTNAME", help="access-flows 设备主机名，可重复；同一台重复传入会去重")
-        parser.add_argument("--all", action="store_true", help="access-flows 处理所有设备")
+        parser.add_argument("--all", action="store_true", help="access-flows 处理所有防火墙设备")
         parser.add_argument("--sync", action="store_true", help="access-flows 进程内直接重建（不经过 celery，broker 挂了也能用；本身就是全量重建）")
         parser.add_argument("--force", action="store_true", help="access-flows 强制重建（忽略已应用签名未变化跳过；--sync 本身即全量重建）")
 
@@ -44,6 +44,8 @@ class Command(BaseCommand):
 
     def _access_flows(self, options) -> None:
         devices = self._resolve(options)
+        if not devices:
+            return
         if options["sync"]:
             total_created = total_updated = 0
             for device in devices:
@@ -65,7 +67,7 @@ class Command(BaseCommand):
 
     def _resolve(self, options) -> list[Device]:
         if options["all"]:
-            devices = list(Device.objects.order_by("pk"))
+            devices = list(Device.objects.filter(device_type="firewall").order_by("pk"))
         else:
             names: list[str] = options["device"]
             found = {device.hostname: device for device in Device.objects.filter(hostname__in=names)}
@@ -74,6 +76,10 @@ class Command(BaseCommand):
                 raise CommandError("设备不存在: " + ", ".join(missing))
             # 按 pk 去重（同一个 hostname 重复传入只投一次）
             devices = sorted(found.values(), key=lambda device: device.pk)
+            skipped = [device.hostname for device in devices if device.device_type != "firewall"]
+            if skipped:
+                self.stdout.write("跳过非防火墙设备（访问流只来自防火墙策略）: " + ", ".join(skipped))
+            devices = [device for device in devices if device.device_type == "firewall"]
         if not devices:
             self.stdout.write("没有匹配的设备")
         return devices

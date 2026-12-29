@@ -40,14 +40,15 @@ def test_request_rebuild_creates_task(settings, monkeypatch, django_capture_on_c
 
     calls = _patch_create(monkeypatch)
     monkeypatch.setattr("core.config.get_bool", lambda key: True)
+    device = _device("_t_as_target")
 
     with django_capture_on_commit_callbacks(execute=True):
-        request_rebuild(7, "fw-7")
+        request_rebuild(device.pk, device.hostname)
 
     assert calls == [
         (
             settings.ACCESS_FLOW_TASK_TYPE,
-            {"target_type": "device", "target_id": 7, "target_label": "fw-7"},
+            {"target_type": "device", "target_id": device.pk, "target_label": device.hostname},
         )
     ]
 
@@ -59,14 +60,15 @@ def test_request_rebuild_force_bypasses_switch_and_sets_param(settings, monkeypa
 
     calls = _patch_create(monkeypatch)
     monkeypatch.setattr("core.config.get_bool", lambda key: False)
+    device = _device("_t_as_force")
 
     with django_capture_on_commit_callbacks(execute=True):
-        request_rebuild(7, "fw-7", force=True)
+        request_rebuild(device.pk, device.hostname, force=True)
 
     assert calls == [
         (
             settings.ACCESS_FLOW_TASK_TYPE,
-            {"target_type": "device", "target_id": 7, "target_label": "fw-7", "params": {"force": True}},
+            {"target_type": "device", "target_id": device.pk, "target_label": device.hostname, "params": {"force": True}},
         )
     ]
 
@@ -100,16 +102,33 @@ def test_request_rebuild_respects_settings_switch(settings, monkeypatch, django_
     from configs.trigger import request_rebuild
 
     calls = _patch_create(monkeypatch)
+    device = _device("_t_as_switch")
 
     monkeypatch.setattr("core.config.get_bool", lambda key: False)
     with django_capture_on_commit_callbacks(execute=True):
-        request_rebuild(7, "fw-7")
+        request_rebuild(device.pk, device.hostname)
     assert calls == [], "开关关掉时是静默空操作"
 
     monkeypatch.setattr("core.config.get_bool", lambda key: True)
     with django_capture_on_commit_callbacks(execute=True):
-        request_rebuild(7, "fw-7")
+        request_rebuild(device.pk, device.hostname)
     assert len(calls) == 1
+
+
+@pytest.mark.django_db
+def test_request_rebuild_skips_non_firewall(settings, monkeypatch, django_capture_on_commit_callbacks):
+    """访问流只来自防火墙策略：非防火墙设备即使 force 也不投递。"""
+    from configs.trigger import request_rebuild
+
+    calls = _patch_create(monkeypatch)
+    monkeypatch.setattr("core.config.get_bool", lambda key: True)
+    device = Device.objects.create(hostname="_t_as_nonfw", device_type="switch")
+
+    with django_capture_on_commit_callbacks(execute=True):
+        request_rebuild(device.pk, device.hostname)
+        request_rebuild(device.pk, device.hostname, force=True)
+
+    assert calls == []
 
 
 # PolicySaver 触发

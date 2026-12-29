@@ -250,6 +250,9 @@ celery worker（analysis.run_access_flow_rebuild_stage，队列 access_flow，�
   删除耗与策略旧命中数成正比，总时长由最大组决定；
 - **执行期间配置又变**：每组写前校验 `target == ConfigSignature` 当前值，
   不等则该策略整组跳过不写，新任务按最新签名重建；
+- **只投递防火墙**：访问流只来自防火墙策略，`configs.trigger.request_rebuild` 对非防火墙
+  设备静默跳过（`--force` 也不投递）；`rebuild access-flows --all` 只遍历防火墙设备，
+  `--device` 指定非防火墙时输出跳过提示；
 - **投递总开关**：`ACCESS_FLOW_DISPATCH=false` 时配置保存不建任务、已排队任务执行也直接
   success + skipped（`--sync` 仍绕过）；手工 `rebuild access-flows --force` 把 `force=True`
   写进任务参数，绕过开关并忽略签名未变跳过（全部策略进入重写，写库路径与增量相同）；

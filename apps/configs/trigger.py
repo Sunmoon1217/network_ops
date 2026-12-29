@@ -19,8 +19,14 @@ def request_rebuild(device_id: int, hostname: str = "", *, force: bool = False) 
     """事务提交后建一条「访问流重建」任务（任务页可见；开关关闭时静默跳过）。
 
     ``force=True`` 时忽略投递总开关并把 ``force`` 写进任务参数，任务侧不因签名未变跳过。
+    访问流只来自防火墙策略，非防火墙设备不投递（``force`` 也不投递）。
     """
     if not force and not config.get_bool("ACCESS_FLOW_DISPATCH"):
+        return
+
+    from assets.models import Device
+
+    if not Device.objects.filter(pk=device_id, device_type="firewall").exists():
         return
 
     def _submit() -> None:
