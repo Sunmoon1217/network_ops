@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import { ElLoading } from 'element-plus'
 import App from './netops/App.vue'
 import DashboardApp from './dashboard/App.vue'
 import router from './netops/router'
@@ -16,10 +17,12 @@ const dashboard = createApp(DashboardApp)
 if (document.querySelector('#app')) {
   netops.use(createPinia())
   netops.use(router)
+  netops.use(ElLoading)
   netops.mount('#app')
 }
 
 if (document.querySelector('#dashboard')) {
   dashboard.use(createPinia())
+  dashboard.use(ElLoading)
   dashboard.mount('#dashboard')
 }
