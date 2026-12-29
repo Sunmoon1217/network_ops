@@ -3,9 +3,10 @@
 import hashlib
 import ipaddress
 import json
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
 from django.db import models
+from django.db.models import QuerySet
 
 
 def flow_key_hash(key: Iterable[Any]) -> str:
@@ -88,8 +89,8 @@ class AccessFlow(models.Model):
     src_ip = models.GenericIPAddressField(protocol="both", verbose_name="源地址")
     src_prefix = models.PositiveSmallIntegerField(verbose_name="源前缀长度")
     # range_end 存 CharField 而不是 GenericIPAddressField：后者 blank=True 时 Django
-    # 强制走 NULL 存储（系统检查 E150），而 NULL 不参与唯一约束，「非范围」的语义
-    # 一旦是 NULL，重复行就从这里漏进来了。文本值同样经 ipaddress 归一化，格式可控。
+    # 强制走 NULL 存储（系统检查 E150），而 NULL 与 "" 会哈希成两个不同的流键。
+    # 文本值同样经 ipaddress 归一化，格式可控。
     src_range_end = models.CharField(max_length=45, blank=True, default="", verbose_name="源结束地址")
     # 目的可以是 IP（单 IP / 子网 / 范围）或域名（归一域名 / *.通配符），故用文本列
     dst_ip = models.CharField(max_length=255, verbose_name="目的地址")
@@ -107,6 +108,9 @@ class AccessFlow(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     # 关系重建不再刷新（原排序依据改用 created_at；字段保留为行保存时间）
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    if TYPE_CHECKING:
+        hits: QuerySet["AccessFlowHit"]
 
     class Meta:
         verbose_name = "访问流"
@@ -216,6 +220,10 @@ class AccessFlowHit(models.Model):
         verbose_name="访问流键",
     )
     policy = models.ForeignKey(AccessFlowPolicy, on_delete=models.CASCADE, related_name="flow_hits", db_index=False, verbose_name="策略上下文")
+
+    if TYPE_CHECKING:
+        flow_key_id: str
+        policy_id: int
 
     class Meta:
         verbose_name = "访问流命中关系"

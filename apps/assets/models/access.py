@@ -5,6 +5,8 @@
 凭据只在 ``assets.services.access`` 里读取，HTTP 响应不得直接序列化本表。
 """
 
+from typing import TYPE_CHECKING
+
 from django.db import models
 
 from .ci import CIType, ConfigurationItem
@@ -98,6 +100,9 @@ class AssetAccess(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 
+    if TYPE_CHECKING:
+        ci_id: int
+
     class Meta:
         verbose_name = "资产接入信息"
         verbose_name_plural = verbose_name
@@ -132,6 +137,9 @@ class AccessCommand(models.Model):
     enabled = models.BooleanField(default=True, verbose_name="启用")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    if TYPE_CHECKING:
+        access_id: int
 
     class Meta:
         verbose_name = "常用命令"

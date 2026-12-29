@@ -108,7 +108,8 @@ typeCheckingMode = "standard"
 include = ["apps"]
 extraPaths = ["apps"]
 exclude = ["**/.*"]
-# reportIncompatibleVariableOverride = "none"
+# DRF 的 Meta 嵌套类与 ViewSet 子类覆盖 queryset / serializer_class 是桩层面的误报，与 ty 同步关掉
+reportIncompatibleVariableOverride = "none"
 
 [tool.pyrefly]
 site-packages-path = ["typings"]

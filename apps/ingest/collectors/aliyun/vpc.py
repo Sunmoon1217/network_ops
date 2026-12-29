@@ -72,11 +72,13 @@ def collect_route_tables(account: str | None = None) -> list[dict]:
     cfg = load_aliyun_config()
     if not cfg["enabled"]:
         raise IntegrationConnectionError("阿里云未配置：请在后台「外部连接配置」中填写 region 与至少一套 AK/SK")
-    account = account or next((name for name, cred in cfg["accounts"].items() if cred["access_key_id"] and cred["access_key_secret"]), "")
+    if not account:
+        account = next((name for name, cred in cfg["accounts"].items() if cred["access_key_id"] and cred["access_key_secret"]), "")
+    target = str(account)
 
-    with collect_stage("阿里云 VPC 路由表采集", account=account) as stage:
+    with collect_stage("阿里云 VPC 路由表采集", account=target) as stage:
         tables = []
-        for entry in _pages(account):
+        for entry in _pages(target):
             route_table_id = str(entry.get("RouteTableId") or "")
             if not route_table_id:
                 continue

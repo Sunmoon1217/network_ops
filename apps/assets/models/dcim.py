@@ -5,6 +5,7 @@
 """
 
 import re
+from typing import TYPE_CHECKING
 
 from django.db import models
 
@@ -51,6 +52,9 @@ class Room(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 
+    if TYPE_CHECKING:
+        datacenter_id: int
+
     class Meta:
         verbose_name = "机房"
         verbose_name_plural = verbose_name
@@ -78,6 +82,9 @@ class Cabinet(models.Model):
     remark = models.TextField(blank=True, default="", verbose_name="备注")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    if TYPE_CHECKING:
+        room_id: int
 
     class Meta:
         verbose_name = "机柜"

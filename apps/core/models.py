@@ -188,6 +188,7 @@ class Stage(models.Model):
     max_retries = models.PositiveIntegerField(default=3, verbose_name="最大重试次数")
 
     if TYPE_CHECKING:
+        task_id: int
 
         def get_status_display(self) -> str: ...
 
@@ -306,6 +307,10 @@ class IntegrationConfig(models.Model):
     enabled = models.BooleanField(default=True, verbose_name="启用")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 
+    if TYPE_CHECKING:
+
+        def get_system_display(self) -> str: ...
+
     class Meta:
         verbose_name = "外部连接配置"
         verbose_name_plural = verbose_name
@@ -376,6 +381,10 @@ class IntegrationHealth(models.Model):
     checked_at = models.DateTimeField(verbose_name="最近检查时间")
     error = models.TextField(blank=True, default="", verbose_name="错误信息")
 
+    if TYPE_CHECKING:
+
+        def get_status_display(self) -> str: ...
+
     class Meta:
         verbose_name = "外部连接健康状态"
         verbose_name_plural = verbose_name
@@ -409,6 +418,10 @@ class PeriodicTaskCatalog(models.Model):
     kind = models.CharField(max_length=16, choices=KIND_CHOICES, default="beat", verbose_name="类型")
     description = models.CharField(max_length=255, blank=True, default="", verbose_name="说明")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    if TYPE_CHECKING:
+
+        def get_group_display(self) -> str: ...
 
     class Meta:
         verbose_name = "周期任务目录"

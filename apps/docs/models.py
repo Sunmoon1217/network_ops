@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 from django.conf import settings
 from django.db import models
 
@@ -52,6 +54,9 @@ class SpreadsheetRevision(models.Model):
     summary = models.JSONField("变更计数", default=dict)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+", verbose_name="操作人")
     created_at = models.DateTimeField("保存时间", auto_now_add=True)
+
+    if TYPE_CHECKING:
+        spreadsheet_id: int
 
     class Meta:
         ordering = ["-revision"]
@@ -157,6 +162,9 @@ class DocumentRevision(models.Model):
     edited = models.BooleanField("人工修改", default=False)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+", verbose_name="操作人")
     created_at = models.DateTimeField("保存时间", auto_now_add=True)
+
+    if TYPE_CHECKING:
+        document_id: int
 
     class Meta:
         ordering = ["-revision"]

@@ -6,6 +6,8 @@
 不挂 assets / configs 外键。
 """
 
+from typing import TYPE_CHECKING
+
 from django.db import models
 
 
@@ -28,6 +30,10 @@ class Alarm(models.Model):
     occurred_at = models.DateTimeField(null=True, blank=True, verbose_name="发生时间")
     payload = models.JSONField(default=dict, verbose_name="原始报文")
     received_at = models.DateTimeField(auto_now_add=True, verbose_name="接收时间")
+
+    if TYPE_CHECKING:
+
+        def get_source_display(self) -> str: ...
 
     class Meta:
         verbose_name = "告警记录"
