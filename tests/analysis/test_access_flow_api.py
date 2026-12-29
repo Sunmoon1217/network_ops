@@ -137,6 +137,28 @@ def test_search_matches_ip_and_port(client):
 
 
 @pytest.mark.django_db
+def test_src_dst_service_filters(client):
+    """源地址 / 目的地址 / 服务端口分开过滤（参数名 src / dst / service，与策略列表一致）。"""
+    device = _device("_t_afapi_fields")
+    _seed(device, 1, src_ip="10.0.0.1", port="80")
+    _seed(device, 2, src_ip="192.168.1.5", port="443")
+    first = AccessFlow.objects.get(src_ip="10.0.0.1")
+    second = AccessFlow.objects.get(src_ip="192.168.1.5")
+
+    def ids(**params):
+        return {row["id"] for row in client.get(URL, params).json()["results"]}
+
+    assert ids(src="10.0.0.1") == {first.pk}
+    assert ids(src="10.0.0.1/32") == {first.pk}
+    assert ids(dst="10.0.0.2") == {first.pk, second.pk}
+    assert ids(dst="no-such-host") == set()
+    assert ids(service="80") == {first.pk}
+    assert ids(service="tcp/80") == {first.pk}
+    assert ids(service="443") == {second.pk}
+    assert ids(src="192.168.1.5", service="tcp/443") == {second.pk}
+
+
+@pytest.mark.django_db
 def test_domain_destination_flow_is_listed_and_searchable(client):
     """目的域名流：dst_ip 存归一域名、后缀 0，搜索命中域名。"""
     device = _device("_t_afapi_domain")

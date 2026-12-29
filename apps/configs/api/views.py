@@ -404,7 +404,59 @@ class PolicyViewSet(viewsets.ReadOnlyModelViewSet):
         device_id = self.request.query_params.get("device")
         if device_id:
             qs = qs.filter(device_id=device_id)
+        # 源地址 / 目的地址 / 服务端口分开过滤（与访问流同一组参数名，子串匹配）
+        src = (self.request.query_params.get("src") or "").strip()
+        dst = (self.request.query_params.get("dst") or "").strip()
+        service = (self.request.query_params.get("service") or "").strip()
+        if src:
+            qs = qs.filter(self._address_q("source_addresses", src))
+        if dst:
+            qs = qs.filter(self._address_q("destination_addresses", dst))
+        if service:
+            qs = qs.filter(self._service_q(service))
+        if src or dst or service:
+            # M2M 逐条命中会产生重复策略行
+            qs = qs.distinct()
         return qs
+
+    @staticmethod
+    def _address_q(field: str, term: str):
+        """地址簿按名称 / 域名 / 起止 IP 子串匹配；`ip/前缀` 与 `name(内容)` 展示串拆开同时匹配。"""
+        from django.db.models import Q
+
+        candidates = [term]
+        if "(" in term and term.endswith(")"):
+            inner = term[term.index("(") + 1 : -1].strip()
+            if inner:
+                candidates.append(inner)
+        q = Q()
+        for item in candidates:
+            q |= (
+                Q(**{f"{field}__name__icontains": item})
+                | Q(**{f"{field}__host__icontains": item})
+                | Q(**{f"{field}__ip_start__icontains": item})
+                | Q(**{f"{field}__ip_end__icontains": item})
+            )
+            if "/" in item:
+                ip, _, prefix = item.partition("/")
+                if ip and prefix.isdigit():
+                    q |= Q(**{f"{field}__ip_start__icontains": ip, f"{field}__ip_netmask": prefix})
+        return q
+
+    @staticmethod
+    def _service_q(term: str):
+        """服务按名称 / 协议 / 起止端口子串匹配；`协议/端口` 展示串拆开同时匹配。"""
+        from django.db.models import Q
+
+        q = Q(services__name__icontains=term) | Q(services__protocol__icontains=term) | Q(services__port__icontains=term) | Q(services__port2__icontains=term)
+        if "/" in term:
+            proto, _, port = term.partition("/")
+            if proto and port:
+                q |= Q(services__protocol__icontains=proto, services__port__icontains=port)
+                start, sep, end = port.partition("-")
+                if sep and start and end:
+                    q |= Q(services__protocol__icontains=proto, services__port__icontains=start, services__port2__icontains=end)
+        return q
 
 
 class NatRuleViewSet(viewsets.ReadOnlyModelViewSet):

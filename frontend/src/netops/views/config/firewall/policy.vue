@@ -22,6 +22,11 @@ const {
   pageParams,
 } = useCrudApi<PolicyItem>()
 const filterDevice = ref<number | ''>('')
+const filterSrc = ref('')
+const filterDst = ref('')
+const filterService = ref('')
+/** 访问流专属的动作筛选（统一过滤器插槽里仅访问流页签显示） */
+const filterAction = ref<'' | 'allow' | 'deny'>('')
 
 /**
  * 页内标签页：策略列表（管理视角，一条策略一行）/ 访问流（审计视角，展开后的
@@ -34,7 +39,16 @@ const flowPolicy = ref<AccessFlowPolicyFilter | null>(null)
 
 /** 访问策略按单台设备查看：设备未选时不请求，避免先拉一次全量 */
 const fetchAll = () =>
-  fetchData(() => api.get('/api/configs/policies/', { params: pageParams({ device: filterDevice.value }) }))
+  fetchData(() =>
+    api.get('/api/configs/policies/', {
+      params: pageParams({
+        device: filterDevice.value,
+        src: filterSrc.value || undefined,
+        dst: filterDst.value || undefined,
+        service: filterService.value || undefined,
+      }),
+    })
+  )
 
 /** 策略行 → 访问流标签页，并按该策略过滤命中的访问流 */
 const openFlows = (id: number, name: string, policyId: string) => {
@@ -46,7 +60,7 @@ const actionLabel = (action: string) => (action === 'allow' ? '允许' : '拒绝
 /** 后端已格式化成字符串数组，这里只负责拼接展示（地址簿引用形如 `office(10.0.0.0/24)`） */
 const joinList = (items: string[] | undefined) => (items && items.length ? items.join('、') : 'any')
 
-watch(filterDevice, () => {
+watch([filterDevice, filterSrc, filterDst, filterService], () => {
   page.value = 1
   if (filterDevice.value) {
     fetchAll()
@@ -62,18 +76,29 @@ onMounted(() => {
 
 <template>
   <PageLayout title="访问策略">
-    <template #actions>
-      <FilterBar
-        v-if="activeTab === 'policy'"
-        v-model:device="filterDevice"
-        v-model:search="search"
-        device-type="firewall"
-        auto-select
-        search-placeholder="搜索策略名称/ID"
-      />
-    </template>
-
     <div class="content">
+      <!-- 统一过滤器：策略列表与访问流共用；设备 / 源地址 / 目的地址 / 服务端口 分开过滤 -->
+      <div class="filter-bar">
+        <FilterBar
+          v-model:device="filterDevice"
+          v-model:search="search"
+          device-type="firewall"
+          auto-select
+          search-placeholder="搜索名称/ID/IP/端口"
+          search-width="180px"
+        >
+          <el-input v-model="filterSrc" placeholder="源地址" clearable style="width: 140px" />
+          <el-input v-model="filterDst" placeholder="目的地址" clearable style="width: 140px" />
+          <el-input v-model="filterService" placeholder="服务/端口" clearable style="width: 140px" />
+          <el-select v-if="activeTab === 'flows'" v-model="filterAction" clearable placeholder="动作" style="width: 104px">
+            <el-option label="允许" value="allow" />
+            <el-option label="拒绝" value="deny" />
+          </el-select>
+          <el-tag v-if="activeTab === 'flows' && flowPolicy" type="warning" closable @close="flowPolicy = null">
+            策略: {{ flowPolicy.label }}
+          </el-tag>
+        </FilterBar>
+      </div>
       <div class="tabs-bar">
         <el-tabs v-model="activeTab">
           <el-tab-pane label="策略列表" name="policy" />
@@ -125,7 +150,12 @@ onMounted(() => {
       <AccessFlowPanel
         v-else
         :policy-filter="flowPolicy"
-        @clear-policy-filter="flowPolicy = null"
+        :device="filterDevice"
+        :src="filterSrc"
+        :dst="filterDst"
+        :service="filterService"
+        :search="search"
+        :action="filterAction"
       />
     </div>
   </PageLayout>
@@ -140,6 +170,14 @@ onMounted(() => {
   background: var(--el-bg-color);
   border-radius: 8px;
   overflow: hidden;
+}
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  flex-shrink: 0;
 }
 .tabs-bar {
   flex-shrink: 0;

@@ -116,6 +116,8 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 
 `basename` 与拆分前一致（`reverse("vlan-list")` 仍是 `vlan-list`），改的只有 URL 前缀。
 
+防火墙策略与访问流共用同一组过滤参数：`?device=`、`?src=`、`?dst=`、`?service=`（分开过滤源地址 / 目的地址 / 服务端口，子串匹配，支持 `ip/前缀` 与 `name(内容)` 展示串；多个条件是 AND）。策略列表在 `/api/configs/policies/`，访问流在 `/api/analysis/access-flows/`（另加 `?policy=` / `?action=`）。
+
 ## ingest（`ingest/api/urls.py`，前缀 `/api/ingest/`）
 
 | 路径 | 说明 |
@@ -144,7 +146,7 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 | `/api/analysis/trace/dns-query/` | DNS 查询 |
 | `/api/analysis/internet-analysis-soft/` | 域名资产关联关系查询（全字段大表）：读 `analysis.InternetSoftRow` 快照分页（beat 周期 / `manage.py rebuild internet-soft` 重建），行是全量口径（列口径见 handbook/analysis.md） |
 | `/api/analysis/internet-analysis-soft/export/` | 导出全字段大表 xlsx（列序与前端展示列一致），过滤参数同列表接口 |
-| `/api/analysis/access-flows/` | 访问流（策略展开结果）**只读**列表，`?device=` / `?policy=` 走 GIN 包含过滤 |
+| `/api/analysis/access-flows/` | 访问流（策略展开结果）**只读**列表，`?device=` / `?policy=` 走 GIN 包含过滤；`?src=` / `?dst=` / `?service=` 与策略列表同口径 |
 | `/api/analysis/queue-status/` | 队列积压巡检（只读）：celery 队列 / Stream lag / PEL / 消费者心跳 + 告警列表，Home 页卡片 30s 轮询 |
 | `/api/analysis/queue-backlog/` | 队列积压**明细**（只读，`collect_backlog` 口径）：各队列头部消息 / Stream PEL 逐条（设备、空闲、重投次数）/ 未投递积压，每队列最多 20 条，「任务监控 → 运行监控」队列积压组 30s 轮询 |
 | `/api/analysis/redis-status/` | Redis 服务状态（只读，INFO 口径）：内存/连接/命中率/键空间/运行时长，「任务监控 → 运行监控」页签轮询 |

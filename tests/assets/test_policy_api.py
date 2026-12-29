@@ -90,6 +90,56 @@ def test_list_does_not_query_per_row(django_assert_num_queries, api_client):
 
 
 @pytest.mark.django_db
+def test_list_filters_by_src_dst_service(api_client):
+    """源地址 / 目的地址 / 服务端口分开过滤（参数名 src / dst / service，与访问流接口一致）。"""
+    device = _device("api-pol-filter")
+    src = AddressBook.objects.create(device=device, name="office", address_type="subnet", ip_start="10.0.0.0", ip_end="10.0.0.255", ip_netmask="24")
+    dst = AddressBook.objects.create(device=device, name="srv", address_type="subnet", ip_start="10.0.0.8", ip_end="10.0.0.8", ip_netmask="32")
+    svc = Service.objects.create(device=device, name="HTTP", protocol="tcp", port="80")
+    other = AddressBook.objects.create(device=device, name="guest", address_type="subnet", ip_start="192.168.1.0", ip_end="192.168.1.255", ip_netmask="24")
+    other_svc = Service.objects.create(device=device, name="SSH", protocol="tcp", port="22")
+    hit = Policy.objects.create(device=device, policy_id="1", order=1, name="allow-web", action="allow")
+    hit.source_addresses.set([src])
+    hit.destination_addresses.set([dst])
+    hit.services.set([svc])
+    miss = Policy.objects.create(device=device, policy_id="2", order=2, name="guest", action="allow")
+    miss.source_addresses.set([other])
+    miss.destination_addresses.set([other])
+    miss.services.set([other_svc])
+
+    def ids(**params):
+        return {row["id"] for row in api_client.get(URL, params).json()["results"]}
+
+    assert ids(src="office") == {hit.pk}
+    assert ids(src="10.0.0.0/24") == {hit.pk}
+    # 表格展示串 name(内容) 直接粘贴过滤也能命中
+    assert ids(src="office(10.0.0.0/24)") == {hit.pk}
+    assert ids(dst="srv") == {hit.pk}
+    assert ids(dst="10.0.0.8") == {hit.pk}
+    assert ids(service="HTTP") == {hit.pk}
+    assert ids(service="80") == {hit.pk}
+    assert ids(service="tcp/80") == {hit.pk}
+    # 多个过滤条件是 AND 关系
+    assert ids(src="office", dst="srv", service="tcp/80") == {hit.pk}
+    assert ids(src="10.9.9.9") == set()
+
+
+@pytest.mark.django_db
+def test_list_filter_returns_policy_once_when_multiple_addresses_match(api_client):
+    """一个策略挂多个都命中关键词的地址时去重（M2M join 不产生重复行）。"""
+    device = _device("api-pol-distinct")
+    a1 = AddressBook.objects.create(device=device, name="office-a", address_type="subnet", ip_start="10.0.0.1", ip_end="10.0.0.1", ip_netmask="32")
+    a2 = AddressBook.objects.create(device=device, name="office-b", address_type="subnet", ip_start="10.0.0.2", ip_end="10.0.0.2", ip_netmask="32")
+    policy = Policy.objects.create(device=device, policy_id="1", order=1, name="p", action="allow")
+    policy.source_addresses.set([a1, a2])
+
+    body = api_client.get(URL, {"src": "office"}).json()
+
+    assert body["count"] == 1
+    assert [row["id"] for row in body["results"]] == [policy.pk]
+
+
+@pytest.mark.django_db
 def test_range_and_subnet_entries_are_formatted_by_type(api_client):
     """range 起止、subnet 前缀、addressbook 引用各自的展示格式"""
     device = _device("api-pol-fmt")

@@ -3,7 +3,6 @@ import DataTable from '@/components/DataTable.vue'
 import DataColumn from '@/components/DataColumn.vue'
 import { TABLE_KEYS } from '@/constants/tableKeys'
 import DataPagination from '@/components/DataPagination.vue'
-import FilterBar from '@/components/FilterBar.vue'
 import { useCrudApi } from '@/composables/useCrudApi'
 import api from '@/api/index'
 import type { AccessFlowItem, AccessFlowPolicyFilter, FlowAuditFlags, FlowContext } from '@/types'
@@ -17,21 +16,27 @@ import type { AccessFlowItem, AccessFlowPolicyFilter, FlowAuditFlags, FlowContex
  * - （action 进唯一键后 allow/deny 已分行，「动作冲突」只可能是历史数据——
  *   auditFlags 保留该分支作兼容，新数据恒为 false）
  *
- * 过滤：设备（`?device=`，命中关系按设备索引过滤）、策略（`?policy=`，从策略列表「展开」带入）、
- * 动作（`?action=allow|deny`，行级），搜索走键字段子串（IP / 端口 / 协议）。
+ * 过滤：与策略列表共用页面顶部的统一过滤器（设备 / 源地址 / 目的地址 / 服务端口 / 搜索），
+ * 另加访问流专属的策略（`?policy=`，从策略列表「展开」带入）与动作（`?action=allow|deny`）。
  */
 const props = defineProps<{
   /** 从策略列表带过来的策略过滤条件；null 表示不按策略过滤 */
   policyFilter?: AccessFlowPolicyFilter | null
-}>()
-const emit = defineEmits<{
-  (e: 'clear-policy-filter'): void
+  /** 统一过滤器：设备（'' 表示未选） */
+  device?: number | ''
+  /** 统一过滤器：源地址 / 目的地址 / 服务端口输入框（空串表示不过滤） */
+  src?: string
+  dst?: string
+  service?: string
+  /** 统一过滤器：搜索关键词 */
+  search?: string
+  /** 访问流专属：行级动作筛选（'' 表示全部） */
+  action?: '' | 'allow' | 'deny'
 }>()
 
 const {
   data: flows,
   loading,
-  search,
   page,
   pageSize,
   total,
@@ -41,27 +46,37 @@ const {
   resetAndFetch,
 } = useCrudApi<AccessFlowItem>()
 
-const filterDevice = ref<number | ''>('')
-/** 行级动作筛选（action 进唯一键后面板可按允许/拒绝分流） */
-const filterAction = ref<'' | 'allow' | 'deny'>('')
-
 const fetchAll = () =>
   fetchData(() =>
     api.get('/api/analysis/access-flows/', {
       params: pageParams({
-        device: filterDevice.value || undefined,
+        device: props.device || undefined,
         policy: props.policyFilter?.id,
-        action: filterAction.value || undefined,
+        action: props.action || undefined,
+        src: props.src || undefined,
+        dst: props.dst || undefined,
+        service: props.service || undefined,
+        search: props.search || undefined,
       }),
     }),
   )
 
-watch(filterDevice, resetAndFetch)
-watch(filterAction, resetAndFetch)
+// 过滤条件变化回到第一页（统一过滤器在父页，变化通过 props 下传）；搜索输入防抖 300ms
 watch(
-  () => props.policyFilter,
+  () => [props.device, props.src, props.dst, props.service, props.action, props.policyFilter?.id],
   () => resetAndFetch(),
 )
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+watch(
+  () => props.search,
+  () => {
+    if (searchTimer) clearTimeout(searchTimer)
+    searchTimer = setTimeout(() => resetAndFetch(), 300)
+  },
+)
+onUnmounted(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+})
 onMounted(fetchAll)
 
 // —— 展示辅助：只接收行的属性（不接收 row 本身，Element Plus 插槽的 row 是 DefaultRow）——
@@ -110,33 +125,6 @@ const auditFlags = (contexts: Record<string, FlowContext> | undefined): FlowAudi
 
 <template>
   <div class="flow-panel">
-    <div class="panel-filter">
-      <FilterBar
-        v-model:device="filterDevice"
-        v-model:search="search"
-        device-type="firewall"
-        search-placeholder="搜索 IP/端口/协议"
-      >
-        <el-select
-          v-model="filterAction"
-          clearable
-          placeholder="动作"
-          style="width: 104px"
-        >
-          <el-option label="允许" value="allow" />
-          <el-option label="拒绝" value="deny" />
-        </el-select>
-        <el-tag
-          v-if="policyFilter"
-          type="warning"
-          closable
-          @close="emit('clear-policy-filter')"
-        >
-          策略: {{ policyFilter.label }}
-        </el-tag>
-      </FilterBar>
-    </div>
-
     <div class="table-wrapper">
       <DataTable :table-key="TABLE_KEYS.accessFlows" :data="flows" :loading="loading">
         <DataColumn label="源地址" min-width="150" show-overflow-tooltip>
@@ -196,11 +184,6 @@ const auditFlags = (contexts: Record<string, FlowContext> | undefined): FlowAudi
   min-height: 0;
   display: flex;
   flex-direction: column;
-}
-.panel-filter {
-  display: flex;
-  padding: 8px 16px;
-  flex-shrink: 0;
 }
 .table-wrapper {
   flex: 1;
