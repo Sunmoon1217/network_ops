@@ -5,6 +5,8 @@
 清理走 ``prune`` 同步。字段映射与同步链路见 handbook/assets.md「云平台 SLB」。
 """
 
+from typing import TYPE_CHECKING
+
 from django.db import models
 
 
@@ -70,6 +72,10 @@ class AliyunProfile(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    if TYPE_CHECKING:
+
+        def get_profile_type_display(self) -> str: ...
+
     class Meta:
         verbose_name = "阿里云 SLB 修饰对象"
         verbose_name_plural = verbose_name
@@ -99,6 +105,9 @@ class AliyunLbListener(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    if TYPE_CHECKING:
+        load_balancer_id: int
 
     class Meta:
         verbose_name = "阿里云 SLB 监听"

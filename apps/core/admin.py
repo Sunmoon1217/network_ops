@@ -71,9 +71,10 @@ class VocabularyListFilter(admin.SimpleListFilter):
 
     def queryset(self, request, queryset):
         value = self.value()
+        name = self.parameter_name
         # 只认注册表里的词；未登记的值（历史脏数据）不当作可选项，但也别让过滤静默失效
-        if value and value in dict(self.vocabulary()):
-            return queryset.filter(**{self.parameter_name: value})
+        if value and name and value in dict(self.vocabulary()):
+            return queryset.filter(**{name: value})
         return queryset
 
 

@@ -48,7 +48,9 @@ environments = [
 ]
 exclude-dependencies = ["aliyun-python-sdk-core-v3"]
 
-# [tool.pyrefly.errors]
+[tool.pyrefly.errors]
+# 防御性 int()/str() 归一保留（外部输入可能是字符串），不当作冗余转换提示
+unnecessary-type-conversion = "ignore"
 # bad-override = "ignore"
 
 [tool.django-stubs]
@@ -108,7 +110,8 @@ typeCheckingMode = "standard"
 include = ["apps"]
 extraPaths = ["apps"]
 exclude = ["**/.*"]
-# reportIncompatibleVariableOverride = "none"
+# DRF 的 Meta 嵌套类与 ViewSet 子类覆盖 queryset / serializer_class 是桩层面的误报，与 ty 同步关掉
+reportIncompatibleVariableOverride = "none"
 
 [tool.pyrefly]
 site-packages-path = ["typings"]

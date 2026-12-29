@@ -30,3 +30,4 @@ class Provider(Protocol):
         core 只把它原样序列化给未来的只读接口，不解释字段含义——否则 core 又要认识
         「url」「token」这些业务词汇。
         """
+        ...

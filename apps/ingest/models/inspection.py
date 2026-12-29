@@ -10,6 +10,7 @@
 """
 
 from datetime import time
+from typing import TYPE_CHECKING
 
 from django.db import models
 
@@ -82,6 +83,9 @@ class InspectionSample(models.Model):
     clock = models.BigIntegerField(verbose_name="采样时刻(unix秒)")
     value = models.FloatField(verbose_name="样本值")
 
+    if TYPE_CHECKING:
+        target_id: int
+
     class Meta:
         verbose_name = "巡检历史明细"
         verbose_name_plural = verbose_name
@@ -108,6 +112,9 @@ class InspectionMetricDaily(models.Model):
     max = models.FloatField(null=True, verbose_name="峰值")
     min = models.FloatField(null=True, verbose_name="最低")
     samples = models.PositiveIntegerField(default=0, verbose_name="样本数")
+
+    if TYPE_CHECKING:
+        target_id: int
 
     class Meta:
         verbose_name = "巡检日统计"

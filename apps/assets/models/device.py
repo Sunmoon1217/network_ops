@@ -30,6 +30,9 @@ class DeviceModel(models.Model):
     name = models.CharField(max_length=100, unique=True, verbose_name="设备型号")
     vendor = models.ForeignKey(Vendor, on_delete=models.CASCADE, related_name="device_models", verbose_name="所属厂商")
 
+    if TYPE_CHECKING:
+        vendor_id: int
+
     class Meta:
         verbose_name = "设备型号"
         verbose_name_plural = verbose_name
