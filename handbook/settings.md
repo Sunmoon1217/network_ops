@@ -167,10 +167,11 @@ MySQL 驱动是 **mysqlclient**（C 扩展）。它在 PyPI 没有 cp312 manylin
 | `INTEGRATION_PROBE_TASK_TYPE` | `integration_probe` | 探活**失败记录**的 core 类型键（成功心跳不建 Task；provider down 只进 `IntegrationHealth`，`creatable=False`） |
 | `INTEGRATION_PROBE_SECONDS` | `300` | beat 探活周期（秒）；结果 upsert 到 `core.IntegrationHealth`，`GET /api/core/integrations/` 只读 |
 
-### 软资产内外网判定
+### 软资产归并判定
 
-域名资产内外网判定用的设备分组名已迁**运行级配置**（`NETOPS_EXTERNAL_GTM_GROUP`，默认
-「外网GTM」，见下文「系统配置」）；同名分组在 admin / 资产页维护，判定口径见
+域名资产内外网判定用的设备分组名（`NETOPS_EXTERNAL_GTM_GROUP`，默认「外网GTM」）与
+设备环境判定用的测试区名（`NETOPS_TEST_SECURITY_ZONE`，默认「测试区」）都是**运行级配置**
+（见下文「系统配置」）；同名分组在 admin / 资产页维护，判定口径见
 [`assets.md`](assets.md)「软资产归并」。
 
 ### MCP 工具出口（`/mcp`）
@@ -215,6 +216,7 @@ runtime 行**首次播种**——未建行时 env 显式值覆盖默认值（来
 | `DASHBOARD_PAYLOAD_TTL` | `600` | C 方案暂存 key 的 TTL（秒） |
 | `MCP_RATE_LIMIT_PER_MINUTE` | `60` | MCP 匿名出口每 IP 每分钟限流（0 = 不限流，Redis 不可用放行） |
 | `NETOPS_EXTERNAL_GTM_GROUP` | `外网GTM` | 域名资产内外网判定用的设备分组名（下一轮软资产重建 / 解析生效） |
+| `NETOPS_TEST_SECURITY_ZONE` | `测试区` | 设备环境判定用的安全区名：该安全区归测试环境，其余（含未设安全区）归生产（下一轮软资产重建 / 解析生效） |
 
 只放「改完要最短时间生效」的运行级旋钮；任务名、路由、缓存 key 仍是契约常量，巡检
 保留天数同类挂在域内 `InspectionConfig`，周期调度以 `django_celery_beat` 表为权威。

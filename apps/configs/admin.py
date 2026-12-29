@@ -620,8 +620,8 @@ class ArpMacAdmin(admin.ModelAdmin):
 # 云平台 SLB 配置行：大 JSON（health_check）不进列表
 @admin.register(AliyunLoadBalancer)
 class AliyunLoadBalancerAdmin(admin.ModelAdmin):
-    list_display = ("load_balancer_id", "load_balancer_name", "load_balancer_status", "address", "address_type", "vpc_id", "region_id", "account")
-    list_filter = ("load_balancer_status", "address_type", "network_type", "region_id", "account")
+    list_display = ("load_balancer_id", "load_balancer_name", "load_balancer_status", "address", "address_type", "vpc_id", "region_id", "account", "resource_set", "environment")
+    list_filter = ("load_balancer_status", "address_type", "network_type", "region_id", "account", "environment")
     search_fields = ("load_balancer_id", "load_balancer_name", "address", "vpc_id", "account")
 
 

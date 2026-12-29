@@ -151,6 +151,14 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         "域名资产内外网判定用的设备分组名：组内设备的 WideIP 归外网，其余归内网（下一轮软资产重建 / 解析生效）",
         "soft_asset",
     ),
+    SettingSpec(
+        "NETOPS_TEST_SECURITY_ZONE",
+        "runtime",
+        "str",
+        "测试区",
+        "设备环境判定用的安全区名称：安全区为该值的设备归测试环境，其余（含未设安全区）归生产环境（下一轮软资产重建 / 解析生效）",
+        "soft_asset",
+    ),
 )
 
 SETTINGS: dict[str, SettingSpec] = {spec.key: spec for spec in SETTING_SPECS}

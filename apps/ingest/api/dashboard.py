@@ -2,8 +2,8 @@
 
 大屏是无人值守入口，不依赖登录态（显式 ``AllowAny``）。响应包装 ``{status, message,
 result}`` 是前端既有契约，是全项目唯一例外。``group=linechart`` / ``name=bandwidth-*``
-读本域刷进 Redis 的链路缓存（不落库）；``panel=lb`` 现算资产表（云平台 SLB 配置行 +
-负载均衡服务软资产），见 ``_lb_metric_row``。供数模型与写库任务也在本域
+读本域刷进 Redis 的链路缓存（不落库）；``panel=lb`` 现算生产环境的云平台 SLB 配置行 +
+负载均衡服务软资产，见 ``_lb_metric_row``。供数模型与写库任务也在本域
 （``models/dashboard.py`` / ``tasks.write_dashboard``），完整链路见 handbook/dashboard.md。
 """
 
@@ -11,7 +11,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from assets.models import Cabinet, Device, LoadBalancerService
+from assets.models import ENV_PROD, Cabinet, Device, LoadBalancerService
 from assets.services.access import with_management_address
 from configs.models import AliyunLbListener, AliyunLoadBalancer
 from ingest.collectors.link_cache import empty_link_payload, read_link_cache
@@ -45,13 +45,14 @@ def _metric_row(metric):
 
 
 def _lb_metric_row():
-    """负载均衡概览行：云平台 SLB 实例 / 监听数 + 云下负载均衡服务数（读资产表，不落库）。
+    """负载均衡概览行（生产环境）：云平台 SLB 实例 / 监听数 + 云下负载均衡服务数（读资产表，不落库）。
 
-    云平台来自 ``configs`` 的阿里云 SLB 配置行（实例 / 监听各一行）；云下取
+    只统计环境为生产（``ENV_PROD``）的行：云平台实例按采集账号资源集判定的环境过滤，云下服务
+    按归并时设备安全区判定的环境过滤。云平台来自 ``configs`` 的阿里云 SLB 配置行；云下取
     ``LoadBalancerService`` 里带本地部署设备（``devices`` 非空）的服务行——与资产页
     「负载均衡资产」同一口径，云上实例不重复计入。
     """
-    onprem_services = sum(1 for devices in LoadBalancerService.objects.values_list("devices", flat=True) if devices)
+    onprem_services = sum(1 for devices in LoadBalancerService.objects.filter(environment=ENV_PROD).values_list("devices", flat=True) if devices)
     return {
         "id": 0,
         "panel": LB_PANEL,
@@ -60,8 +61,8 @@ def _lb_metric_row():
         "value": None,
         "list_value": [
             {
-                "cloud_instances": AliyunLoadBalancer.objects.count(),
-                "cloud_listeners": AliyunLbListener.objects.count(),
+                "cloud_instances": AliyunLoadBalancer.objects.filter(environment=ENV_PROD).count(),
+                "cloud_listeners": AliyunLbListener.objects.filter(load_balancer__environment=ENV_PROD).count(),
                 "onprem_services": onprem_services,
             }
         ],

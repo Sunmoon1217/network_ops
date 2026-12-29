@@ -18,14 +18,14 @@ const num = (value: unknown): number | null => {
 }
 
 const cards = computed(() => [
-  { key: 'cloud-instances', label: '云平台 SLB 实例', value: cloudInstances.value, detail: '阿里云 SLB 实例' },
-  { key: 'cloud-listeners', label: '云平台 SLB 监听', value: cloudListeners.value, detail: 'TCP / HTTP / HTTPS 监听' },
-  { key: 'onprem', label: '云下负载均衡', value: onpremServices.value, detail: '本地负载均衡服务（VIP:端口）' },
+  { key: 'cloud-instances', label: '云平台 SLB 实例', value: cloudInstances.value, detail: '阿里云 SLB 实例（生产环境）' },
+  { key: 'cloud-listeners', label: '云平台 SLB 监听', value: cloudListeners.value, detail: 'TCP / HTTP / HTTPS 监听（生产环境）' },
+  { key: 'onprem', label: '云下负载均衡', value: onpremServices.value, detail: '本地负载均衡服务（VIP:端口，生产环境）' },
 ])
 
 const fetchData = async () => {
   try {
-    // 读接口现算资产：lb/lb/lb 的 list_value[0] = {cloud_instances, cloud_listeners, onprem_services}
+    // 读接口现算生产环境资产：lb/lb/lb 的 list_value[0] = {cloud_instances, cloud_listeners, onprem_services}
     const rows = await getDashboard({ panel: 'lb', group: 'lb' })
     const data = rows.find((row) => row.name === 'lb')?.list_value?.[0]
     cloudInstances.value = num(data?.cloud_instances)

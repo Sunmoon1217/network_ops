@@ -19,6 +19,10 @@ TARGET_SEPARATOR = "#"
 DOMAIN_SCOPE_INTERNAL = "internal"
 DOMAIN_SCOPE_EXTERNAL = "external"
 
+# 资产环境取值（与 assets.models.soft_assets.ENV_* 同值；build 不 import assets）
+ENV_PROD = "prod"
+ENV_TEST = "test"
+
 
 @dataclass(frozen=True)
 class SoftAssetDraft:
@@ -120,6 +124,7 @@ class _DomainGroup:
     fallback_ips: list[str] = field(default_factory=list)
     vips: list[str] = field(default_factory=list)
     devices: list[str] = field(default_factory=list)
+    environments: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -137,6 +142,8 @@ class _ServiceGroup:
     cloud_instances: list[str] = field(default_factory=list)
     #: 各来源的成员地址（``地址#端口``）；主备 / 云与本地重复的成员落库前去重
     members: list[str] = field(default_factory=list)
+    #: 各来源的环境（设备安全区 / 云账号资源集判定）
+    environments: list[str] = field(default_factory=list)
 
 
 def vserver_index(device_ids: set[int]) -> dict[tuple[int, str, str], GtmVServer]:
@@ -148,8 +155,9 @@ def vserver_index(device_ids: set[int]) -> dict[tuple[int, str, str], GtmVServer
     return index
 
 
-def _build_domain_groups(result: BuildResult, external_device_ids: set[int]) -> dict[tuple[str, str, str], _DomainGroup]:
-    """WideIP 按 ``(fqdn, rtype, scope)`` 跨设备聚合；外网设备集合由调用方注入。"""
+def _build_domain_groups(result: BuildResult, external_device_ids: set[int], device_environments: dict[int, str] | None = None) -> dict[tuple[str, str, str], _DomainGroup]:
+    """WideIP 按 ``(fqdn, rtype, scope)`` 跨设备聚合；外网设备集合与设备环境由调用方注入。"""
+    environments = device_environments or {}
     wideips = list(GtmWideip.objects.select_related("device").order_by("device__hostname", "name", "rtype", "pk"))
     device_ids = {wideip.device_id for wideip in wideips}
     pool_names = {name for wideip in wideips for name in wideip.pool_names}
@@ -166,6 +174,7 @@ def _build_domain_groups(result: BuildResult, external_device_ids: set[int]) -> 
             continue
         scope = domain_scope_for_device(wideip.device_id, external_device_ids)
         group = groups.setdefault((fqdn, wideip.rtype, scope), _DomainGroup(fqdn=fqdn, rtype=wideip.rtype, scope=scope))
+        group.environments.append(environments.get(wideip.device_id, ENV_PROD))
         group.lb_modes.append(wideip.lb_mode)
         if wideip.device.hostname not in group.devices:
             group.devices.append(wideip.device.hostname)
@@ -186,12 +195,19 @@ def _build_domain_groups(result: BuildResult, external_device_ids: set[int]) -> 
     return groups
 
 
+def _environment_of(environments: list[str]) -> str:
+    """合并环境：只有全部来源都是测试才是测试，其余（含无来源）按生产。"""
+    return ENV_TEST if environments and all(env == ENV_TEST for env in environments) else ENV_PROD
+
+
 def _domain_draft(group: _DomainGroup) -> SoftAssetDraft:
     conflict_fields = []
     if _differs(group.lb_modes):
         conflict_fields.append("lb_mode")
     if _differs(group.ttls):
         conflict_fields.append("ttl")
+    if _differs(group.environments):
+        conflict_fields.append("environment")
 
     return SoftAssetDraft(
         kind="domain",
@@ -204,20 +220,22 @@ def _domain_draft(group: _DomainGroup) -> SoftAssetDraft:
             "fallback_ips": _union([group.fallback_ips]),
             "vips": _union([group.vips]),
             "devices": group.devices,
+            "environment": _environment_of(group.environments),
             "inconsistent": bool(conflict_fields),
             "conflict_fields": conflict_fields,
         },
     )
 
 
-def build_domain_drafts(external_device_ids: set[int] | None = None) -> BuildResult:
+def build_domain_drafts(external_device_ids: set[int] | None = None, device_environments: dict[int, str] | None = None) -> BuildResult:
     """``GtmWideip`` → 域名资产候选值：按 ``(fqdn, rtype, 内外网)`` 跨设备归并。
 
     ``external_device_ids`` 是外网 GTM 设备集合（``scope.external_gtm_device_ids`` 的
-    结果，调用方注入以免本模块 import assets）；缺省按全部内网。
+    结果）；``device_environments`` 是设备 id → 环境映射（``scope.device_environments``），
+    两者都由调用方注入以免本模块 import assets；缺省按全部内网 / 全部生产。
     """
     result = BuildResult()
-    groups = _build_domain_groups(result, external_device_ids or set())
+    groups = _build_domain_groups(result, external_device_ids or set(), device_environments)
     result.drafts = [_domain_draft(group) for group in groups.values()]
     return result
 
@@ -233,8 +251,9 @@ def _member_entries(device_ids: set[int]) -> dict[tuple[int, str], list[str]]:
     return members
 
 
-def _add_local_services(groups: dict[str, _ServiceGroup], result: BuildResult) -> None:
+def _add_local_services(groups: dict[str, _ServiceGroup], result: BuildResult, device_environments: dict[int, str] | None = None) -> None:
     """本地设备（F5 / A10 等）的 ``LtmVirtualServer`` → 服务分组。"""
+    environments = device_environments or {}
     vservers = list(LtmVirtualServer.objects.select_related("device").order_by("device__hostname", "name", "pk"))
     device_ids = {vserver.device_id for vserver in vservers}
     members_by_pool = _member_entries(device_ids)
@@ -250,6 +269,7 @@ def _add_local_services(groups: dict[str, _ServiceGroup], result: BuildResult) -
         port = (vserver.vs_port or "").strip()
         key = lb_asset_key(vip, port)
         group = groups.setdefault(key, _ServiceGroup(asset_key=key, vip=vip, port=port))
+        group.environments.append(environments.get(vserver.device_id, ENV_PROD))
         group.protocols.append(vserver.protocol or "")
         group.statuses.append(vserver.status or "")
         group.profiles.extend(vserver.profiles or [])
@@ -293,6 +313,7 @@ def _add_cloud_services(groups: dict[str, _ServiceGroup], result: BuildResult) -
         port = (listener.port or "").strip()
         key = lb_asset_key(vip, port)
         group = groups.setdefault(key, _ServiceGroup(asset_key=key, vip=vip, port=port))
+        group.environments.append(listener.load_balancer.environment or ENV_PROD)
         group.protocols.append(listener.protocol or "")
         group.statuses.append(listener.status or "")
         if listener.server_group_id:
@@ -308,6 +329,8 @@ def _service_draft(group: _ServiceGroup) -> SoftAssetDraft:
         conflict_fields.append("protocol")
     if _differs([status for status in group.statuses if status]):
         conflict_fields.append("status")
+    if _differs(group.environments):
+        conflict_fields.append("environment")
 
     return SoftAssetDraft(
         kind="lb_service",
@@ -316,6 +339,7 @@ def _service_draft(group: _ServiceGroup) -> SoftAssetDraft:
             "vip": group.vip,
             "port": group.port,
             "protocol": group.protocols[0] if group.protocols else "",
+            "environment": _environment_of(group.environments),
             "pools": _union([group.pools]),
             "members": _union([group.members]),
             "profiles": _union([group.profiles]),
@@ -329,11 +353,11 @@ def _service_draft(group: _ServiceGroup) -> SoftAssetDraft:
     )
 
 
-def build_lb_drafts() -> BuildResult:
+def build_lb_drafts(device_environments: dict[int, str] | None = None) -> BuildResult:
     """本地配置行 + 云 SLB 监听 → 负载均衡服务候选值：按 ``VIP#port`` 归并。"""
     result = BuildResult()
     groups: dict[str, _ServiceGroup] = {}
-    _add_local_services(groups, result)
+    _add_local_services(groups, result, device_environments)
     _add_cloud_services(groups, result)
     result.drafts = [_service_draft(group) for group in groups.values()]
     return result

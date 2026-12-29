@@ -336,6 +336,13 @@ class IntegrationCredential(models.Model):
 
     config = models.ForeignKey(IntegrationConfig, on_delete=models.CASCADE, related_name="credentials", verbose_name="所属实例")
     name = models.CharField(max_length=64, verbose_name="名称/用途", help_text="如「只读采集」「管理写入」，便于区分权限")
+    resource_set = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        verbose_name="资源集",
+        help_text="阿里云账号所属资源集（如「生产」「测试」）；名称含「测试」或为 test 判测试环境，其余判生产环境",
+    )
     auth_type = models.CharField(max_length=16, choices=AUTH_CHOICES, default="none", verbose_name="认证方式")
     token = models.CharField(max_length=255, blank=True, default="", verbose_name="API Token")
     username = models.CharField(max_length=128, blank=True, default="", verbose_name="用户名")

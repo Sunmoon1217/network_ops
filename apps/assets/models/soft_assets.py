@@ -8,6 +8,12 @@ from django.db import models
 
 from .ci import CIType, _CIExtension
 
+#: 资产环境（归并时按来源判定：云账号资源集 / 设备安全区）
+ENV_PROD = "prod"
+ENV_TEST = "test"
+ENVIRONMENT_CHOICES = ((ENV_PROD, "生产"), (ENV_TEST, "测试"))
+ENVIRONMENT_DEFAULT = ENV_PROD
+
 
 class DomainAsset(_CIExtension):
     """域名资产：归并粒度是 ``fqdn + rtype + scope``（FQDN 小写、去尾点）。
@@ -26,6 +32,7 @@ class DomainAsset(_CIExtension):
     fqdn = models.CharField(max_length=255, verbose_name="域名")
     rtype = models.CharField(max_length=64, blank=True, default="", verbose_name="记录类型")
     scope = models.CharField(max_length=10, choices=SCOPE_CHOICES, default=SCOPE_INTERNAL, verbose_name="内外网")
+    environment = models.CharField(max_length=10, choices=ENVIRONMENT_CHOICES, default=ENVIRONMENT_DEFAULT, verbose_name="环境")
     ttl = models.IntegerField(null=True, blank=True, verbose_name="TTL")
     lb_mode = models.CharField(max_length=100, blank=True, default="", verbose_name="负载算法")
     pools = models.JSONField(default=list, blank=True, verbose_name="关联池")
@@ -60,6 +67,7 @@ class LoadBalancerService(_CIExtension):
     vip = models.CharField(max_length=255, verbose_name="VIP")
     port = models.CharField(max_length=15, blank=True, default="", verbose_name="端口")
     protocol = models.CharField(max_length=15, blank=True, default="", verbose_name="协议")
+    environment = models.CharField(max_length=10, choices=ENVIRONMENT_CHOICES, default=ENVIRONMENT_DEFAULT, verbose_name="环境")
     pools = models.JSONField(default=list, blank=True, verbose_name="关联池")
     members = models.JSONField(default=list, blank=True, verbose_name="成员列表")
     profiles = models.JSONField(default=list, blank=True, verbose_name="Profile 列表")
