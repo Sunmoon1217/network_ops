@@ -36,7 +36,22 @@ const summaryCards = ref<SummaryCard[]>([
   { label: '今日巡检设备', value: EMPTY, detail: '巡检采集结果', status: 'ok' },
   { label: '自动化工单', value: EMPTY, detail: '成功率未采集', status: 'ok' },
 ])
-const updatedAt = ref('--:--:--')
+// 显式按本地时区（东八区）输出，避免运行环境时区为 UTC 时显示偏差
+const formatDateTime = (date: Date) => {
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date)
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? ''
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')}`
+}
+const updatedAt = ref(formatDateTime(new Date()))
 const loadError = ref('')
 
 const updateDashboardScale = () => {
@@ -113,7 +128,7 @@ const fetchSummary = async () => {
       detail: success === null ? '成功率未采集' : `成功率 ${success}%`,
     })
 
-    updatedAt.value = new Date().toLocaleTimeString()
+    updatedAt.value = formatDateTime(new Date())
     loadError.value = ''
   } catch (error) {
     console.error('[dashboard] 概览获取失败:', error)
@@ -148,7 +163,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="header-side right">
             <span v-if="loadError" class="header-meta error">{{ loadError }}</span>
-            <span class="header-meta">刷新于 {{ updatedAt }} · 每 5 分钟</span>
+            <span class="header-meta">{{ updatedAt }}</span>
           </div>
         </header>
 
