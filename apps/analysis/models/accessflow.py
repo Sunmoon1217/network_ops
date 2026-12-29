@@ -27,14 +27,14 @@ class AccessFlow(models.Model):
     属派生缓存；
     模型、展开、重建链路一并归入分析域，表经 ``analysis.0002_accessflow`` RENAME 迁入。
 
-    键的形状（**十一个字段全非空**，历史 11 列唯一约束保留，新身份用 key_hash 唯一）：
+    键的形状（**十一个字段全非空**；唯一性只由 ``key_hash`` 承担，它由这十一列确定性生成）：
 
     - 地址每侧三段：``ip``（主机地址或网络地址；目的侧也可以是域名，``dst_ip`` 存
       归一域名、前缀 0）+ ``prefix``
       （前缀长度：子网=实际值、单 IP=v4 的 32 / v6 的 128、范围/域名/任意=0）+
       ``range_end``（范围结束地址的归一化文本，非范围形态为空串）——四种形态
       （单 IP / 子网 / 范围 / 任意）加目的域名都装得下，且**不靠 NULL 表达任何语义**
-      （NULL 不参与唯一约束，重复行会从那里漏进来；空串与 0 是值，约束始终生效）。
+      （空串与 0 是值；同一形态只允许一种表示，NULL 与 "" 会被哈希成两个不同的键）。
       任意（any）固定归一到 ``0.0.0.0/0``（ip=0.0.0.0, prefix=0），与显式的
       ``0.0.0.0/0`` 子网同键——语义本就相同，聚到一行是期望行为。
     - 服务三段：``protocol``（choices，与 ``Service.protocol`` 同一套，空值归 any）+
@@ -81,7 +81,9 @@ class AccessFlow(models.Model):
         ("deny", "拒绝"),
     )
 
-    #: 规范十一元组的确定性哈希：流的稳定身份，命中关系直接按它关联（写关系无需回查自增 id）
+    #: 规范十一元组的确定性哈希：流的稳定身份（表上唯一的约束），命中关系直接按它关联
+    #: （写关系无需回查自增 id）。不再对 11 列另建唯一约束：hash 由 11 列确定性生成，
+    #: 两者逻辑重复，而 11 列索引很宽、每条 INSERT（含被忽略的）都要多检查一棵索引树。
     key_hash = models.CharField(max_length=32, unique=True, editable=False, verbose_name="流键哈希")
     src_ip = models.GenericIPAddressField(protocol="both", verbose_name="源地址")
     src_prefix = models.PositiveSmallIntegerField(verbose_name="源前缀长度")
@@ -97,7 +99,7 @@ class AccessFlow(models.Model):
     port = models.CharField(max_length=15, blank=True, default="", verbose_name="起始端口")
     port2 = models.CharField(max_length=15, blank=True, default="", verbose_name="结束端口")
     # 占位流的解析依据是服务名（内置服务 / 服务组等无定义段的引用）；空串=非占位，
-    # 进唯一约束（空串是值，与 range_end 同哲学——NULL 不参与约束会漏重复行）
+    # 进键（空串是值，与 range_end 同哲学）
     service_name = models.CharField(max_length=255, blank=True, default="", verbose_name="占位服务名")
     action = models.CharField(max_length=10, choices=ACTION_CHOICES, verbose_name="动作")
     #: 是否有命中关系（旧版本清理后可能回落 False）；流表只增不删，列表/计数按它走索引过滤
@@ -109,24 +111,6 @@ class AccessFlow(models.Model):
     class Meta:
         verbose_name = "访问流"
         verbose_name_plural = verbose_name
-        constraints = (
-            models.UniqueConstraint(
-                fields=[
-                    "src_ip",
-                    "src_prefix",
-                    "src_range_end",
-                    "dst_ip",
-                    "dst_prefix",
-                    "dst_range_end",
-                    "protocol",
-                    "port",
-                    "port2",
-                    "service_name",
-                    "action",
-                ],
-                name="uni_accessflow_action_key",
-            ),
-        )
         indexes = (models.Index(fields=["has_hit", "-created_at", "-id"], name="idx_af_has_hit_order"),)
         ordering = ("-created_at", "-pk")
 

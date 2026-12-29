@@ -16,10 +16,11 @@ import pytest
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
 
-from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy
+from analysis.models import AccessFlow, AccessFlowHit, AccessFlowPolicy, flow_key_hash
 from analysis.policy_expand import (
     ANY,
     ANY_ADDR,
+    _ensure_flow_keys,
     collect_device_flows,
     expand_policy,
     rebuild_device,
@@ -394,6 +395,7 @@ def test_upsert_is_idempotent():
 
 @pytest.mark.django_db
 def test_unique_constraint_rejects_duplicate_key():
+    """同键重复创建被拒绝：11 列唯一约束已删，唯一性由 save() 补齐的 key_hash 唯一索引拦截"""
     AccessFlow.objects.create(
         src_ip="10.0.0.1",
         src_prefix=32,
@@ -413,6 +415,21 @@ def test_unique_constraint_rejects_duplicate_key():
             port="80",
             action="allow",
         )
+
+
+@pytest.mark.django_db
+def test_ensure_flow_keys_ignores_existing_rows():
+    """批量 INSERT IGNORE 的去重只靠 key_hash 唯一索引（11 列唯一约束已删）：同键写两遍只有一行
+
+    新建计数只在 MySQL 下统计，这里只断言第二遍为零与最终行数。
+    """
+    key = ("10.0.0.1", 32, "", "10.0.0.2", 32, "", "tcp", "80", "", "", "allow")
+
+    _ensure_flow_keys([key, key])
+    _, second_created = _ensure_flow_keys([key])
+
+    assert second_created == 0
+    assert AccessFlow.objects.filter(key_hash=flow_key_hash(key)).count() == 1
 
 
 @pytest.mark.django_db
