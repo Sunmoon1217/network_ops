@@ -157,7 +157,7 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 - 空地址组（PolicySaver 的占位记录、或还没填内容）按 **any** 处理——宁可保守标成
   「任意」也不静默丢掉整条策略；
 - `action` 在键里再兜一次底（`allow/deny` 小写）：模型 choices 管不到没走序列化器的手工数据；
-- `port` 空即空串（非 NULL，参与唯一约束），纯数字去前导零（`080 == 80`），
+- `port` 空即空串（非 NULL，进流键；NULL 与 `""` 会哈希成两个键），纯数字去前导零（`080 == 80`），
   `port2 == port` 时归一成空串（`80-80` 就是单端口）；
 - `protocol == "icmp"` 的服务行出口处强制无端口（`("icmp", "", "")`）：ICMP 没有端口语义，
   存量行可能带着模板误抓的 type 值（`icmp type 8` → port=8），不清会让这条流与其它设备
@@ -170,9 +170,10 @@ intyw-slb:default      default → intyw-cs:VRF-INTYW   (无 /23 特定路由，
 ### 哈希身份（`key_hash` / `flow_key`，2026-12，3a）
 
 - `AccessFlow.key_hash`：规范十一元组的 `blake2b-128`（hex 32 位，JSON 序列化后哈希）唯一列，
-  是流的**稳定身份**；自增 `id` 与 11 列唯一约束保留（API/展示/兜底不变）；
-  11 列唯一约束与 `key_hash` 唯一逻辑上重复（hash 由 11 列确定性生成），属于可清理的冗余
-  索引（等内网验证后再决定删不删）。
+  是流的**稳定身份**，也是流表上唯一的约束；自增 `id` 保留（API/展示/排序不变）。11 列只作
+  展示、搜索与排序的属性列，不再另建唯一约束（hash 由 11 列确定性生成，两者逻辑重复；
+  11 列索引很宽，每条 `INSERT IGNORE` 含被忽略的都要多检查一棵索引树）——
+  `analysis.0018` 删除，大表在线 `DROP INDEX` 需等元数据锁，在维护窗口执行。
 - `AccessFlowHit.flow_key`：`ForeignKey(AccessFlow, to_field="key_hash", db_column="flow_key")`；
   写命中关系直接用预先算出的 hash，**不回查流 id**，关系直接 `bulk_create(ignore_conflicts=True)`。
 - 迁移 `analysis.0017_accessflow_final`（分支压缩后的最终态）：从 `0016` 一步到最终结构——
