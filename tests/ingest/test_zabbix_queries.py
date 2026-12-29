@@ -50,7 +50,7 @@ def test_problems_requests_unconfirmed_only():
 
 def test_problems_without_severity_filter():
     """min_severity=None 不过滤严重级别。"""
-    zapi = _zapi([_problem("t1")])
+    zapi = _zapi([_problem("t1")], trigger_rows=(ZAPITrigger(triggerid="t1"),))
     with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)):
         result = asyncio.run(queries.problems(groupids=["1"], min_severity=None))
 
@@ -58,14 +58,14 @@ def test_problems_without_severity_filter():
     assert "severities" not in zapi.problem_get.call_args.kwargs
 
 
-def test_problems_keeps_unresolvable_trigger():
-    """关联不到触发器的问题无法归属主机，保持原有行为：保留、字段为 None。"""
+def test_problems_drops_unmatched_trigger():
+    """获取触发器时用 monitored 过滤，再按结果保留正常 eventid；关联不到的问题丢弃。"""
     zapi = _zapi([_problem("t1")])
     with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)):
         result = asyncio.run(queries.problems(groupids=["1"]))
 
-    assert len(result) == 1
-    assert result[0].trigger is None and result[0].host is None
+    assert result == []
+    assert zapi.trigger_get.call_args.kwargs["monitored"] is True
 
 
 def test_collect_group_rounds_pct_to_3_decimals():
@@ -87,12 +87,14 @@ def test_collect_group_rounds_pct_to_3_decimals():
 
 def test_problems_uses_legacy_parameters_on_zabbix_5():
     """Zabbix 5.x：severity 用单值枚举 0-5、suppressed 用 0/1，逐个级别查询后合并。"""
-    zapi = _zapi([], api_version="5.0.38")
+    triggers = tuple(ZAPITrigger(triggerid=f"t{level}") for level in (2, 3, 4, 5))
+    zapi = _zapi([], trigger_rows=triggers, api_version="5.0.38")
     zapi.problem_get = AsyncMock(side_effect=[[_problem("t2")], [_problem("t3")], [_problem("t4")], [_problem("t5")]])
     with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)):
         result = asyncio.run(queries.problems(groupids=["1"]))
 
     assert [row.objectid for row in result] == ["t2", "t3", "t4", "t5"]
+    assert zapi.trigger_get.call_args.kwargs["monitored"] == 1
     calls = zapi.problem_get.call_args_list
     assert len(calls) == 4
     assert [call.kwargs["severity"] for call in calls] == [2, 3, 4, 5]
@@ -123,20 +125,18 @@ def test_problems_legacy_5x_fails_when_any_severity_query_fails():
         asyncio.run(queries.problems(groupids=["1"]))
 
 
-def test_problems_filters_out_non_normal_trigger():
-    """触发器状态非正常（停用 status=1）的问题不计入告警；状态正常（status=0）保留并关联 host。"""
+def test_problems_filters_by_monitored_trigger_result():
+    """按 monitored 过滤器返回的触发器保留 eventid：只命中 t1 则 t2 被过滤并关联 host。"""
     zapi = _zapi(
         [_problem("t1"), _problem("t2")],
-        trigger_rows=(
-            ZAPITrigger(triggerid="t1", status="0", hosts=[ZAPIHost(hostid="h1", name="SW-1")]),
-            ZAPITrigger(triggerid="t2", status="1", hosts=[ZAPIHost(hostid="h2", name="SW-2")]),
-        ),
+        trigger_rows=(ZAPITrigger(triggerid="t1", hosts=[ZAPIHost(hostid="h1", name="SW-1")]),),
     )
     with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)):
         result = asyncio.run(queries.problems(groupids=["1"]))
 
     assert [row.objectid for row in result] == ["t1"]
     assert result[0].host.hostid == "h1"
+    assert zapi.trigger_get.call_args.kwargs == {"triggerids": ["t1", "t2"], "monitored": True}
 
 
 def test_group_and_host_ids_use_search_and_dedupe():
@@ -189,12 +189,12 @@ def test_problem_page_query_params():
     with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)):
         asyncio.run(queries.problem_details(["e1", "e1", " "]))
         asyncio.run(queries.alerts_by_event_ids(["e1"]))
-        asyncio.run(queries.triggers_by_ids(["t1"], status=0, select_dependencies=True))
+        asyncio.run(queries.triggers_by_ids(["t1"], monitored=True, select_dependencies=True))
         asyncio.run(queries.hosts_by_ids(["h1"]))
 
     assert zapi.problem_get.call_args.kwargs == {"eventids": ["e1"], "selectAcknowledges": "extend", "selectTags": "extend"}
     assert zapi.alert_get.call_args.kwargs == {"eventids": ["e1"]}
-    assert zapi.trigger_get.call_args.kwargs == {"triggerids": ["t1"], "status": 0, "selectDependencies": "extend"}
+    assert zapi.trigger_get.call_args.kwargs == {"triggerids": ["t1"], "monitored": True, "selectDependencies": "extend"}
     assert zapi.host_get.call_args.kwargs == {"hostids": ["h1"], "output": "extend"}
 
 
@@ -204,10 +204,10 @@ def test_triggers_for_events_maps_event_to_trigger():
     zapi.event_get = AsyncMock(return_value=[ZAPIEvent(eventid="e1", objectid="t1"), ZAPIEvent(eventid="e2", objectid="t1")])
     zapi.trigger_get = AsyncMock(return_value=[])
     with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)):
-        asyncio.run(queries.triggers_for_events(["e1", "e2"], status=0))
+        asyncio.run(queries.triggers_for_events(["e1", "e2"], monitored=True))
 
     assert zapi.event_get.call_args.kwargs == {"eventids": ["e1", "e2"], "source": 0, "object": 0}
-    assert zapi.trigger_get.call_args.kwargs == {"triggerids": ["t1"], "status": 0}
+    assert zapi.trigger_get.call_args.kwargs == {"triggerids": ["t1"], "monitored": True}
 
 
 def test_problem_overview_assembles_problem_page_data():
@@ -238,4 +238,4 @@ def test_problem_overview_assembles_problem_page_data():
     assert overview["triggers"]["t1"]["dependencies"] == [{"triggerid": "t0"}]
     assert overview["hosts"]["h1"]["name"] == "SW-1"
     assert overview["alerts"]["e1"][0]["status"] == "1"
-    triggers_fn.assert_awaited_once_with(["t1"], status=0, select_dependencies=True)
+    triggers_fn.assert_awaited_once_with(["t1"], monitored=True, select_dependencies=True)

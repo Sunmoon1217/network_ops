@@ -105,16 +105,24 @@ def _search_combinations(name: list[list[str]] | None, key_: list[str] | None) -
     return [dict(combo) for combo in product(*groups)]
 
 
-def _trigger_is_normal(trigger: ZAPITrigger) -> bool:
-    """触发器状态正常：``status == 0``（启用）；字段缺失按正常处理（兼容旧版本返回）。"""
-    status = getattr(trigger, "status", None)
-    return status is None or str(status).strip() in ("", "0")
+def _monitored_flag(zapi, enabled: bool) -> int | bool:
+    """``trigger.get`` 的 ``monitored`` 开关值：Zabbix 5.x 用整数 1，6.x 起用布尔 true。
+
+    Zabbix 5.0 文档里 ``monitored`` 是 flag 类型（传了非 null 即为真），5.x 沿用 0/1 口径。
+    """
+    return 1 if enabled and _api_major_version(zapi) == 5 else enabled
 
 
-async def _trigger_map(triggerids: list[str]) -> dict[str, tuple[ZAPITrigger, ZAPIHost | None]]:
-    """一次批量取触发器，按 triggerid 建映射；无关联主机时 host 为 None。"""
+async def _trigger_map(triggerids: list[str], *, monitored: bool = True) -> dict[str, tuple[ZAPITrigger, ZAPIHost | None]]:
+    """一次批量取触发器（默认 ``monitored`` 过滤：启用且属于受监控主机的触发器），按 triggerid 建映射。
+
+    无关联主机时 host 为 None。
+    """
     zapi = await get_zapi()
-    triggers = await zapi.trigger_get(triggerids=triggerids)
+    params: dict[str, Any] = {"triggerids": triggerids}
+    if monitored:
+        params["monitored"] = _monitored_flag(zapi, True)
+    triggers = await zapi.trigger_get(**params)
     # hosts 已在 schemas 声明为 list[ZAPIHost]，pydantic 完成嵌套实例化
     return {trigger.triggerid: (trigger, trigger.hosts[0] if trigger.hosts else None) for trigger in triggers}
 
@@ -254,10 +262,12 @@ async def problems(
     ``groupids`` / ``hostids`` 导致全量查询。未确认 / 非维护期 / 严重级别分别走
     ``problem.get`` 的 ``acknowledged`` / ``suppressed`` / ``severities`` 参数，
     由 Zabbix 侧过滤。``min_severity`` 默认 2（警告及以上），None 表示不过滤。
-    并过滤触发器状态非正常（``status != 0``，停用）的问题；取不到触发器的问题仍保留，字段为 None。
+    取触发器时用 ``monitored`` 过滤（只取启用且属于受监控主机的触发器），再按结果只保留
+    命中受监控触发器的问题（即正常的 eventid）；关联不到受监控触发器的问题丢弃。
 
     Zabbix 5.x 兼容：5.x 的 ``problem.get`` 用单值 ``severity``（enum 0-5）与整数
-    ``acknowledged`` / ``suppressed``（enum 0/1），走 :func:`_legacy_problem_rows` 按级别合并。
+    ``acknowledged`` / ``suppressed``（enum 0/1），走 :func:`_legacy_problem_rows` 按级别合并；
+    ``trigger.get`` 的 ``monitored`` 在 5.x 传整数 1。
     """
     params: dict[str, Any] = dict(await _resolve_scope(group=group, groupids=groupids, host=host, hostids=hostids))
     if not params:
@@ -279,11 +289,10 @@ async def problems(
     resolved: list[ZAPIProblem] = []
     for row in rows:
         pair = triggers.get(row.objectid)
-        trigger, problem_host = pair if pair is not None else (None, None)
-        if trigger is not None and not _trigger_is_normal(trigger):
-            continue  # 触发器状态非正常（停用）的问题不计入告警
         if pair is None:
-            logger.warning("问题 %s 未匹配到触发器 %s", row.eventid, row.objectid)
+            logger.debug("问题 %s 未匹配到受监控触发器 %s，已过滤", row.eventid, row.objectid)
+            continue
+        trigger, problem_host = pair
         resolved.append(row.model_copy(update={"trigger": trigger, "host": problem_host}))
     return resolved
 
@@ -344,17 +353,17 @@ async def events_by_ids(eventids: Iterable[str], *, source: int = 0, object_type
 async def triggers_by_ids(
     triggerids: Iterable[str],
     *,
-    status: int | None = None,
+    monitored: bool = False,
     select_dependencies: bool = False,
 ) -> list[ZAPITrigger]:
-    """按 triggerid 查触发器；``status=0`` 只取启用（正常）触发器，``select_dependencies`` 带出依赖。"""
+    """按 triggerid 查触发器；``monitored=True`` 只取受监控（启用）触发器，``select_dependencies`` 带出依赖。"""
     ids = _clean_names(triggerids)
     if not ids:
         return []
     zapi = await get_zapi()
     params: dict[str, Any] = {"triggerids": ids}
-    if status is not None:
-        params["status"] = status
+    if monitored:
+        params["monitored"] = _monitored_flag(zapi, True)
     if select_dependencies:
         params["selectDependencies"] = "extend"
     return await zapi.trigger_get(**params)
@@ -363,13 +372,13 @@ async def triggers_by_ids(
 async def triggers_for_events(
     eventids: Iterable[str],
     *,
-    status: int | None = None,
+    monitored: bool = True,
     select_dependencies: bool = False,
 ) -> list[ZAPITrigger]:
-    """按 eventid 查事件再取触发器（eventid → objectid → triggerid），可限触发器状态。"""
+    """按 eventid 查事件再取触发器（eventid → objectid → triggerid），默认用 monitored 过滤。"""
     events = await events_by_ids(eventids)
     triggerids = sorted({event.objectid for event in events if event.objectid})
-    return await triggers_by_ids(triggerids, status=status, select_dependencies=select_dependencies)
+    return await triggers_by_ids(triggerids, monitored=monitored, select_dependencies=select_dependencies)
 
 
 async def problem_overview(
@@ -378,13 +387,13 @@ async def problem_overview(
     *,
     min_severity: int | None = 2,
     limit: int | None = None,
-    trigger_status: int | None = 0,
+    monitored: bool = True,
 ) -> dict[str, Any]:
     """问题页面数据组装（Zabbix 前端问题页 9 步流程的精简版）。
 
     主机 hostid 优先、主机组 groupid 兜底查未确认未抑制问题；按问题 eventid 补问题详情
-    （acknowledges / tags）与告警发送记录（alert.get）；按问题 objectid（triggerid）查启用
-    触发器（默认 ``status=0``，带 hosts 与依赖）；再按 hostid 查主机信息。
+    （acknowledges / tags）与告警发送记录（alert.get）；按问题 objectid（triggerid）查触发器
+    （默认 ``monitored=True`` 过滤受监控触发器，带 hosts 与依赖）；再按 hostid 查主机信息。
 
     Returns:
         可 JSON 序列化的 dict：``problems`` 列表、``details``（eventid → dict）、
@@ -396,7 +405,7 @@ async def problem_overview(
 
     details, triggers, alerts = await gather(
         problem_details(eventids),
-        triggers_by_ids(triggerids, status=trigger_status, select_dependencies=True),
+        triggers_by_ids(triggerids, monitored=monitored, select_dependencies=True),
         alerts_by_event_ids(eventids),
     )
     trigger_hostids = sorted({host.hostid for trigger in triggers for host in trigger.hosts if host.hostid})
