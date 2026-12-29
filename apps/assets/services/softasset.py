@@ -96,7 +96,7 @@ def _apply_kind(kind: str, drafts: list[SoftAssetDraftLike], stats: SyncStats) -
     for fields, shape_drafts in shapes.items():
         filters = {f"{field}__in": list({lookup_of(draft)[field] for draft in shape_drafts}) for field in fields}
         for asset in model.objects.filter(**filters).select_related("ci"):
-            assets[(fields, tuple(getattr(asset, field) for field in fields))] = asset  # pyrefly: ignore
+            assets[(fields, tuple(getattr(asset, field) for field in fields))] = asset
     now = timezone.now()
 
     to_create: list[SoftAssetDraftLike] = []
@@ -144,7 +144,7 @@ def _apply_kind(kind: str, drafts: list[SoftAssetDraftLike], stats: SyncStats) -
         cis = {ci.name: ci for ci in ConfigurationItem.objects.filter(ci_type=ci_type, name__in=keys)}
         # model 是 _SPEC 的联合类型，manager 层面联合调用类型检查器不认，运行时按 kind 分发是单模型
         model.objects.bulk_create(
-            [model(ci=cis[draft.key], **lookup_of(draft), **draft.values, created_at=now, updated_at=now) for draft in to_create],  # pyrefly: ignore
+            [model(ci=cis[draft.key], **lookup_of(draft), **draft.values, created_at=now, updated_at=now) for draft in to_create],  # type: ignore
             batch_size=500,
         )
         stats.created += len(to_create)
@@ -154,7 +154,7 @@ def _apply_kind(kind: str, drafts: list[SoftAssetDraftLike], stats: SyncStats) -
         for asset, values in to_update:
             update_fields.update(values.keys())
             asset.updated_at = now
-        model.objects.bulk_update([asset for asset, _ in to_update], sorted(update_fields | {"updated_at"}), batch_size=500)  # pyrefly: ignore
+        model.objects.bulk_update([asset for asset, _ in to_update], sorted(update_fields | {"updated_at"}), batch_size=500)  # type: ignore
 
     if ci_fixups:
         ConfigurationItem.objects.bulk_update(ci_fixups, ["name", "updated_at"], batch_size=500)

@@ -48,11 +48,6 @@ environments = [
 ]
 exclude-dependencies = ["aliyun-python-sdk-core-v3"]
 
-[tool.pyrefly.errors]
-# 防御性 int()/str() 归一保留（外部输入可能是字符串），不当作冗余转换提示
-unnecessary-type-conversion = "ignore"
-# bad-override = "ignore"
-
 [tool.django-stubs]
 django_settings_module = "netops.settings"
 
@@ -62,7 +57,12 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W"]
-ignore = ["F405", "F403", "E402"]
+# 三条都只服务于 netops/settings/__init__.py 的半初始化约束（先读 _ENV 再按档位 import *，
+# 且禁止 from netops.settings import ...，见 handbook/settings.md）：
+# 效果 F403：不报 `from .base import *` / `from .dev import *` 星号导入
+# 效果 F405：不报星号导入出来、随后被使用的名字「可能未定义」
+# 效果 E402：不报 `_ENV = ...` 之后的 `from .dev import *` 导入不在文件顶部
+ignore = ["F403", "F405", "E402"]
 
 [tool.ruff.lint.isort]
 known-first-party = [
@@ -80,7 +80,16 @@ known-first-party = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# 效果 E501：迁移文件超长行不报（Django 生成）
 "**/migrations/*" = ["E501"]
+# 效果 F401：AppConfig 里 `from . import signals` / `import configs.savers` 不报未使用（import 即注册）
+"**/apps.py" = ["F401"]
+# 效果 F401：settings 包 re-export 的助手不报未使用（半初始化禁止 __all__）
+"netops/settings/*.py" = ["F401"]
+# 效果 F401：MCP 测试 `import llmtools` 不报未使用（import 即接线注册实体 + 工具）
+"tests/mcp/*.py" = ["F401"]
+# 效果 E731：测试里 lambda 赋值不报（业务代码仍检查）
+"tests/core/test_task_api.py" = ["E731"]
 
 # migrations 由 Django 自动生成（单引号风格，与既有迁移文件一致），不纳入 ruff format 检查
 [tool.ruff.format]
@@ -91,33 +100,50 @@ DJANGO_SETTINGS_MODULE = "netops.settings"
 testpaths = ["tests"]
 
 
-[tool.ty.src]
-include = ["apps"]
-
-[tool.ty.environment]
-extra-paths = [".", "apps", "typings"]
-# typeshed = "typings"
-
-[tool.ty.rules]
-no-matching-overload = "ignore"
-invalid-argument-type = "ignore"
-incompatible-attribute-override = "ignore"
-redundant-cast = "ignore"
-
+# --- 类型检查三方对齐（pyright / ty / pyrefly 等效） ---------------------------------
+# 扫描范围一致：apps，排除点目录（**/.*）与 migrations。
+# 关闭项按类别三方对齐；每个开关写明效果与理由：
+#   属性覆盖  子类覆盖父类属性被类型桩判为不兼容 —— DRF Meta 嵌套类、ViewSet 覆盖 queryset /
+#             serializer_class 等属桩层误报
+#   冗余 cast cast() 的目标类型与静态推断一致被判多余 —— 三方同义提示
+#   冗余转换  int()/str() 参数已是目标类型 —— 防御性转换保留（外部输入可能是字符串）
 
 [tool.pyright]
 typeCheckingMode = "standard"
 include = ["apps"]
-extraPaths = ["apps"]
-exclude = ["**/.*"]
-# DRF 的 Meta 嵌套类与 ViewSet 子类覆盖 queryset / serializer_class 是桩层面的误报，与 ty 同步关掉
+extraPaths = [".", "apps", "typings"]
+exclude = ["**/.*", "**/migrations/*"]
+# 效果：不报属性覆盖父类不兼容（同 ty incompatible-attribute-override、pyrefly bad-override）
 reportIncompatibleVariableOverride = "none"
+# 效果：不报「cast() 多余」（同 ty redundant-cast、pyrefly redundant-cast）
+reportUnnecessaryCast = "none"
+
+[tool.ty.src]
+include = ["apps"]
+exclude = ["**/.*", "**/migrations/*"]
+
+[tool.ty.environment]
+extra-paths = [".", "apps", "typings"]
+
+[tool.ty.rules]
+# 效果：不报属性覆盖父类不兼容（同 pyright reportIncompatibleVariableOverride、pyrefly bad-override）
+incompatible-attribute-override = "ignore"
+# 效果：不报「cast() 多余」（同 pyright reportUnnecessaryCast、pyrefly redundant-cast）
+redundant-cast = "ignore"
 
 [tool.pyrefly]
 site-packages-path = ["typings"]
-search-path = ["apps", "."]
+search-path = [".", "apps"]
 project-includes = ["apps"]
 project-excludes = ["**/.*", "**/migrations/*"]
+
+[tool.pyrefly.errors]
+# 效果：不报属性覆盖父类不兼容（同 pyright reportIncompatibleVariableOverride、ty incompatible-attribute-override）
+bad-override = "ignore"
+# 效果：不报「cast() 多余」（同 pyright reportUnnecessaryCast、ty redundant-cast）
+redundant-cast = "ignore"
+# 效果：不报 int()/str() 等冗余转换（防御性归一保留；ty 无对应规则、不告警）
+unnecessary-type-conversion = "ignore"
 
 
 [dependency-groups]

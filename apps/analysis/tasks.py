@@ -94,7 +94,7 @@ def _apply_policies(device, current: dict[int, str], changed: list[int]):
             check_current=True,
             threads=threads,
         )
-    except Exception as exc:  # noqa: BLE001 - 收集后统一抛出
+    except Exception as exc:  # 收集后统一抛出
         errors.append((0, exc))
 
     total_flows = result.flows if result else 0

@@ -117,7 +117,7 @@ class AliyunLbListener(models.Model):
 
     def __str__(self):
         # _id 是外键 attname（隐式属性，pyrefly 不识别）；不用 .pk 是为了避免 __str__ 里逐行查库
-        return f"{self.load_balancer_id} {self.protocol}:{self.port}"  # pyrefly: ignore
+        return f"{self.load_balancer_id} {self.protocol}:{self.port}"
 
 
 class AliyunProtocol(models.Model):

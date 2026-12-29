@@ -95,7 +95,7 @@ class InspectionSample(models.Model):
 
     def __str__(self):
         # _id 是外键 attname（隐式属性，pyrefly 不识别）；不用 .pk 是为了避免 __str__ 里逐行查库
-        return f"{self.target_id}@{self.itemid} {self.clock}"  # pyrefly: ignore
+        return f"{self.target_id}@{self.itemid} {self.clock}"
 
 
 class InspectionMetricDaily(models.Model):
@@ -125,7 +125,7 @@ class InspectionMetricDaily(models.Model):
 
     def __str__(self):
         # _id 是外键 attname（隐式属性，pyrefly 不识别）；不用 .pk 是为了避免 __str__ 里逐行查库
-        return f"{self.target_id}@{self.date}"  # pyrefly: ignore
+        return f"{self.target_id}@{self.date}"
 
 
 class InspectionRun(models.Model):

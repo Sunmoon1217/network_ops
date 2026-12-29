@@ -8,7 +8,7 @@ import asyncio
 import pytest
 from mcp import Client
 
-import llmtools  # noqa: F401 — 包初始化即接线：注册资产实体 + 全部工具
+import llmtools  # 包初始化即接线：注册资产实体 + 全部工具
 from assets import models
 from assets.serializers import asset as s
 from llmtools import mcpserver as netops_mcp

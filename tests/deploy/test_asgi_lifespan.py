@@ -104,7 +104,7 @@ def test_startup_failure_reports_failed_and_rolls_back(caplog):
     @asynccontextmanager
     async def broken():
         raise RuntimeError("boom")
-        yield  # noqa: F704 — 只为让它成为异步生成器，永不可达
+        yield  # 只为让它成为异步生成器，永不可达
 
     app = LifespanApp(_noop_app, [ok, broken])
     with caplog.at_level(logging.ERROR, logger="netops.lifespan"):
