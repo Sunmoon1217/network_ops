@@ -479,7 +479,7 @@ fresh 库路径必须与存量库同路径跑通——这正是范本 `analysis.
 理由：
 
 1. 它没有业务链路调用点（全项目仅 `manage.py purge_configs` 一个命令行入口），
-   和 `scripts/reset-db.sh` 等运维脚本同性质。
+   和 `scripts/export_wheels.py` 等运维脚本同性质。
 2. 迁出后它不再是 ingest 域的一部分，`layering.md` 里的「跨域运维工具豁免」
    自然取消——不参与依赖矩阵，也就不再纠结「留 ingest 还是搬 configs」。
 3. 迁 scripts 后，`from assets.models import ConfigBase` →

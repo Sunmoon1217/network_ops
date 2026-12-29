@@ -55,7 +55,7 @@ network_ops/
 ├── envs/            # common.env 唯一维护点（现场值 + 本机部署拓扑 + DJANGO_ENV）+ db.env/gunicorn.env + secrets/（凭据，不入库）
 ├── conf/            # 链路 / 巡检目标种子文件（json/yaml/csv）的可选位置（不入库，缺失时 import_seed 跳过）；运行时只读挂 /etc/netops/conf
 ├── handbook/        # 设计说明（索引 handbook/README.md）；不入镜像
-├── scripts/         # deploy-host.sh + switch-branch / setup-git-hooks
+├── scripts/         # deploy-host.sh / switch-env.sh / setup-git-hooks.sh + export_wheels.py / purge_configs.py 运维脚本
 ├── tests/           # 按应用分目录，pytest testpaths 指向此处
 ├── typings/         # 第三方库存根（zabbix_utils 等；pyrefly 的 site-packages-path）
 ├── data/            # 运行期数据（不入库）：config_repo、configs（Excel 源）、run/logs
