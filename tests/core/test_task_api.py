@@ -295,3 +295,44 @@ def test_task_list_time_range_filter(client):
     assert labels(resp) == {"failed"}
     # 非法时间串：忽略该参数，不报错
     assert client.get(TASKS_URL, {"created_after": "not-a-date"}).status_code == 200
+
+
+@pytest.mark.django_db
+def test_list_exclude_recurring_hides_repeated_failures(client):
+    """exclude_recurring=1：同类错误近 7 天失败 ≥2 次的任务不进列表，单次失败与成功保留。"""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    now = timezone.now()
+    _failed_task("dashboard_collect", "zabbix", "连接超时", now - timedelta(hours=3), now - timedelta(hours=2))
+    _failed_task("dashboard_collect", "zabbix", "连接超时", now - timedelta(hours=1), now)
+    single = _failed_task("dashboard_collect", "zabbix", "登录失败", now - timedelta(minutes=30), now - timedelta(minutes=20))
+    ok = Task.objects.create(task_type="dashboard_collect", target_label="zabbix", status="success")
+
+    # 不传参数：明细列表保持全量
+    assert client.get(TASKS_URL).json()["count"] == 4
+
+    body = client.get(TASKS_URL, {"exclude_recurring": 1}).json()
+    assert body["count"] == 2
+    assert {row["id"] for row in body["results"]} == {single.pk, ok.pk}
+
+    # 与 status 过滤组合：failed 里只剩单次失败
+    failed = client.get(TASKS_URL, {"exclude_recurring": "true", "status": "failed"}).json()
+    assert [row["id"] for row in failed["results"]] == [single.pk]
+
+
+@pytest.mark.django_db
+def test_list_exclude_recurring_keeps_failures_outside_window(client):
+    """窗口外（>7 天）的旧失败记录不被隐藏：持续失败的近期记录隐藏，历史明细仍可查。"""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    now = timezone.now()
+    old = _failed_task("dashboard_collect", "zabbix", "连接超时", now - timedelta(days=10), now - timedelta(days=10))
+    _failed_task("dashboard_collect", "zabbix", "连接超时", now - timedelta(hours=2), now - timedelta(hours=1))
+    _failed_task("dashboard_collect", "zabbix", "连接超时", now - timedelta(minutes=30), now)
+
+    body = client.get(TASKS_URL, {"exclude_recurring": 1}).json()
+    assert [row["id"] for row in body["results"]] == [old.pk]
