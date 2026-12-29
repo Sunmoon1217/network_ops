@@ -48,7 +48,9 @@ environments = [
 ]
 exclude-dependencies = ["aliyun-python-sdk-core-v3"]
 
-# [tool.pyrefly.errors]
+[tool.pyrefly.errors]
+# 防御性 int()/str() 归一保留（外部输入可能是字符串），不当作冗余转换提示
+unnecessary-type-conversion = "ignore"
 # bad-override = "ignore"
 
 [tool.django-stubs]
