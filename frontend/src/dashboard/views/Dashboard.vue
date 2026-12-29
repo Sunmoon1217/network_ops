@@ -10,6 +10,7 @@ import LoadBalanceOverview from './widgets/LoadBalanceOverview.vue'
 import Bandwidth from './widgets/Bandwidth.vue'
 import Cabinet from './widgets/Cabinet.vue'
 import Ticket from './widgets/Ticket.vue'
+import WidgetLoading from '@dashboard/ui/WidgetLoading.vue'
 
 const StyleVar = stylevar
 
@@ -36,8 +37,36 @@ const summaryCards = ref<SummaryCard[]>([
   { label: '今日巡检设备', value: EMPTY, detail: '巡检采集结果', status: 'ok' },
   { label: '自动化工单', value: EMPTY, detail: '成功率未采集', status: 'ok' },
 ])
-const updatedAt = ref('--:--:--')
+// 显式按本地时区（东八区）输出，避免运行环境时区为 UTC 时显示偏差
+const formatDateTime = (date: Date) => {
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date)
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? ''
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')}`
+}
+const updatedAt = ref(formatDateTime(new Date()))
 const loadError = ref('')
+const loading = ref(true)
+const deviceLoading = ref(true)
+const inspectionLoading = ref(true)
+const loadBalanceLoading = ref(true)
+const bandwidthLoading = ref(true)
+const cabinetLoading = ref(true)
+const ticketLoading = ref(true)
+const deviceError = ref('')
+const inspectionError = ref('')
+const loadBalanceError = ref('')
+const bandwidthError = ref('')
+const cabinetError = ref('')
+const ticketError = ref('')
 
 const updateDashboardScale = () => {
   const widthScale = window.innerWidth / DESIGN_WIDTH
@@ -113,11 +142,13 @@ const fetchSummary = async () => {
       detail: success === null ? '成功率未采集' : `成功率 ${success}%`,
     })
 
-    updatedAt.value = new Date().toLocaleTimeString()
+    updatedAt.value = formatDateTime(new Date())
     loadError.value = ''
   } catch (error) {
     console.error('[dashboard] 概览获取失败:', error)
     loadError.value = '数据获取失败：/api/dashboard/ 不可达或未登录'
+  } finally {
+    loading.value = false
   }
 }
 
@@ -148,11 +179,12 @@ onBeforeUnmount(() => {
           </div>
           <div class="header-side right">
             <span v-if="loadError" class="header-meta error">{{ loadError }}</span>
-            <span class="header-meta">刷新于 {{ updatedAt }} · 每 5 分钟</span>
+            <span class="header-meta">{{ updatedAt }}</span>
           </div>
         </header>
 
         <section class="status-bar panel-shell">
+          <WidgetLoading v-if="loading" absolute />
           <article v-for="card in summaryCards" :key="card.label" class="status-card">
             <p class="status-label">{{ card.label }}</p>
             <p class="status-value" :class="card.status">{{ card.value }}</p>
@@ -164,60 +196,84 @@ onBeforeUnmount(() => {
           <section class="panel-shell panel overview">
             <div class="panel-title">
               <h2>设备运行状态</h2>
-              <span class="tag">CPU / 内存 / 硬件告警</span>
+              <span class="panel-meta">
+                <WidgetLoading v-if="deviceLoading" />
+                <span v-else-if="deviceError" class="panel-error">{{ deviceError }}</span>
+                <span class="tag">CPU / 内存 / 硬件告警</span>
+              </span>
             </div>
             <div class="panel-body">
-              <DeviceStatus />
+              <DeviceStatus @loading="deviceLoading = $event" @error="deviceError = $event" />
             </div>
           </section>
 
           <section class="panel-shell panel inspection">
             <div class="panel-title">
               <h2>每日巡检</h2>
-              <span class="tag">健康检查</span>
+              <span class="panel-meta">
+                <WidgetLoading v-if="inspectionLoading" />
+                <span v-else-if="inspectionError" class="panel-error">{{ inspectionError }}</span>
+                <span class="tag">健康检查</span>
+              </span>
             </div>
             <div class="panel-body">
-              <Inspection />
+              <Inspection @loading="inspectionLoading = $event" @error="inspectionError = $event" />
             </div>
           </section>
 
           <section class="panel-shell panel slb">
             <div class="panel-title">
               <h2>负载均衡概览</h2>
-              <span class="tag">云平台 / 云下</span>
+              <span class="panel-meta">
+                <WidgetLoading v-if="loadBalanceLoading" />
+                <span v-else-if="loadBalanceError" class="panel-error">{{ loadBalanceError }}</span>
+                <span class="tag">云平台 / 云下</span>
+              </span>
             </div>
             <div class="panel-body">
-              <LoadBalanceOverview />
+              <LoadBalanceOverview @loading="loadBalanceLoading = $event" @error="loadBalanceError = $event" />
             </div>
           </section>
 
           <section class="panel-shell panel links">
             <div class="panel-title">
               <h2>重要链路概览</h2>
-              <span class="tag">近 3 小时峰值</span>
+              <span class="panel-meta">
+                <WidgetLoading v-if="bandwidthLoading" />
+                <span v-else-if="bandwidthError" class="panel-error">{{ bandwidthError }}</span>
+                <span class="tag">近 3 小时峰值</span>
+              </span>
             </div>
             <div class="panel-body">
-              <Bandwidth />
+              <Bandwidth @loading="bandwidthLoading = $event" @error="bandwidthError = $event" />
             </div>
           </section>
 
           <section class="panel-shell panel cabinets">
             <div class="panel-title">
               <h2>机柜使用情况</h2>
-              <span class="tag">资产库 U 位</span>
+              <span class="panel-meta">
+                <WidgetLoading v-if="cabinetLoading" />
+                <span v-else-if="cabinetError" class="panel-error">{{ cabinetError }}</span>
+                <span class="tag">资产库 U 位</span>
+              </span>
             </div>
             <div class="panel-body">
-              <Cabinet />
+              <Cabinet @loading="cabinetLoading = $event" @error="cabinetError = $event" />
             </div>
           </section>
 
           <section class="panel-shell panel tickets">
             <div class="panel-title">
               <h2>自动化工单</h2>
-              <span class="tag">执行明细</span>
+              <span class="panel-meta">
+                <WidgetLoading v-if="ticketLoading" />
+                <span v-else-if="ticketError" class="panel-error">{{ ticketError }}</span>
+                <span class="tag">执行明细</span>
+              </span>
             </div>
             <div class="panel-body">
-              <Ticket />
+              <Ticket @loading="ticketLoading = $event" @error="ticketError = $event" />
             </div>
           </section>
         </main>
@@ -330,6 +386,7 @@ onBeforeUnmount(() => {
 }
 
 .status-bar {
+  position: relative;
   padding: 8px 12px;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -431,6 +488,17 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   margin-bottom: 10px;
+}
+
+.panel-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.panel-error {
+  font-size: 11px;
+  color: #ffb7c3;
 }
 
 .panel-title h2 {

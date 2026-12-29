@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { getDashboard } from '@/api/dashboard'
 import type { TicketItem } from '@dashboard/types'
 import { useInterval } from '@dashboard/utils/timer'
+const emit = defineEmits<{ loading: [value: boolean]; error: [value: string] }>()
 
 const tickets = ref<TicketItem[]>([])
 const loadError = ref('')
@@ -33,6 +34,9 @@ const fetchData = async () => {
   } catch (error) {
     console.error('[dashboard] 工单数据获取失败:', error)
     loadError.value = '工单数据获取失败'
+  } finally {
+    emit('error', loadError.value)
+    emit('loading', false)
   }
 }
 
@@ -53,8 +57,7 @@ onMounted(() => {
       <article class="kpi-card"><p>成功率</p><strong>{{ successRate }}%</strong></article>
     </section>
     <div class="table-wrap">
-      <p v-if="loadError" class="error">{{ loadError }}</p>
-      <table v-else>
+      <table>
         <thead>
           <tr><th>标题</th><th>工单号</th><th>申请人</th><th>状态</th></tr>
         </thead>
@@ -76,7 +79,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.container { height: 100%; width: 100%; overflow: hidden; display: grid; grid-template-rows: auto 1fr; gap: 8px; }
+.container { position: relative; height: 100%; width: 100%; overflow: hidden; display: grid; grid-template-rows: auto 1fr; gap: 8px; }
 
 .overview { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
 
@@ -99,8 +102,7 @@ onMounted(() => {
 .table-wrap th, .table-wrap td { padding: 6px 8px; text-align: left; border-bottom: 1px solid rgba(111, 244, 255, 0.1); }
 .table-wrap th { color: #8eb8d8; font-weight: 500; }
 .table-wrap td:first-child { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.error, .empty-row td { margin: 0; padding: 10px; color: #88a9c8; text-align: center; font-style: italic; }
-.error { color: #ffb7c3; }
+.empty-row td { margin: 0; padding: 10px; color: #88a9c8; text-align: center; font-style: italic; }
 
 .status { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid transparent; font-style: normal; }
 .status.成功 { color: #9af3cb; border-color: rgba(61, 222, 159, 0.4); background: rgba(61, 222, 159, 0.12); }

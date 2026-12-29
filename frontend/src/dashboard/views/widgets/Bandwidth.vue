@@ -4,6 +4,7 @@ import { getLinkSeries } from '@/api/dashboard'
 import type { ChartDataGroup, LinkChartMeta, LinkHealthSummary, LinkPoint, LinkTargetMeta, LinkTypeMeta } from '@dashboard/types'
 import LineCharts from '@dashboard/ui/LineCharts.vue'
 import { useInterval } from '@dashboard/utils/timer'
+const emit = defineEmits<{ loading: [value: boolean]; error: [value: string] }>()
 
 // 链路类型：总览卡片按它聚合；折线图仍按 CHARTS 里每张图声明的 scope 分组
 const LINK_TYPES: LinkTypeMeta[] = [
@@ -73,9 +74,8 @@ const subjectCount = computed(() => {
   return subjects.size
 })
 
-// 总览卡片按 LINK_TYPES 顺序统计 enabled 的链路数与健康度；meta 未到时回退到空（不显示伪零）
+// 总览卡片按 LINK_TYPES 顺序统计 enabled 的链路数与健康度；组件始终按四类渲染，数据到达后后台填充
 const typeCounts = computed<Array<{ slug: string; label: string; count: number; health: number | null }>>(() => {
-  if (!targets.value.length) return []
   const grouped: Record<string, number> = {}
   for (const t of targets.value.filter((item) => item.enabled)) grouped[t.link_type] = (grouped[t.link_type] ?? 0) + 1
   // 分类型健康度来自后端随缓存下发的 health.by_type；该类型无样本时为 undefined → --
@@ -130,6 +130,9 @@ const fetchLinks = async () => {
   } catch (error) {
     console.error('[dashboard] 链路数据获取失败:', error)
     loadError.value = '链路数据获取失败'
+  } finally {
+    emit('error', loadError.value)
+    emit('loading', false)
   }
 }
 
@@ -150,12 +153,12 @@ onMounted(() => {
       <!-- 总数卡片：按 meta.targets 统计 enabled 的链路总数 -->
       <div class="stats-total">
         <span>监控链路总数</span>
-        <strong>{{ typeCounts.length ? totalLinks : '--' }}</strong>
+        <strong>{{ targets.length ? totalLinks : '--' }}</strong>
       </div>
       <!-- 类型分类卡片：互联网 / 三方·人行专线 / 广域网 / 防火墙 -->
       <div class="stats-list">
         <article v-for="s in typeCounts" :key="s.slug" class="stats-card">
-          <div class="stats-head"><span>{{ s.label }}</span><strong>{{ s.count }}</strong></div>
+          <div class="stats-head"><span>{{ s.label }}</span><strong>{{ targets.length ? s.count : '--' }}</strong></div>
           <div class="stats-meta">
             <span>健康度</span>
             <span>{{ s.health === null ? '--' : (s.health * 100).toFixed(1) + '%' }}</span>
@@ -168,8 +171,7 @@ onMounted(() => {
         <span>采样点 {{ points.length }}</span>
         <span>峰值 {{ peak === null ? '--' : peak.toFixed(1) + '%' }}</span>
       </div>
-      <p v-if="loadError" class="error">{{ loadError }}</p>
-      <p v-else-if="!points.length" class="hint">近 3 小时暂无链路采样</p>
+      <p v-if="!points.length" class="hint">近 3 小时暂无链路采样</p>
       <p v-else-if="!refreshedAt" class="hint" style="color: var(--el-color-warning, #e6a23c)">数据未更新，显示上一次结果</p>
     </section>
     <div v-for="item in panelGroups" :key="item.panel.id" class="items linechart">
@@ -182,6 +184,7 @@ onMounted(() => {
 
 <style scoped>
 .container {
+  position: relative;
   height: 100%;
   display: grid;
   grid-template-rows: 1fr 1fr;
@@ -229,7 +232,6 @@ onMounted(() => {
 .stats-head strong { color: #34c8ff; font-size: 20px; line-height: 1; }
 .stats-meta { margin-top: 6px; display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: #cfe8ff; }
 .stats-meta-row { margin-top: 4px; display: flex; justify-content: space-between; font-size: 11px; color: #88a9c8; }
-.error { margin: 0; font-size: 11px; color: #ffb7c3; }
 .hint { margin: 0; font-size: 11px; color: #88a9c8; }
 
 .items { flex: 1; border: 1px solid var(--line); border-radius: 16px; min-height: 0; }

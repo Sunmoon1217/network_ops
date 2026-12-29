@@ -49,7 +49,8 @@ export default defineConfig(({ mode }) => {
         dts: './auto-imports.d.ts',
       }),
       Components({
-        resolvers: [ElementPlusResolver({ importStyle: 'css' })],
+        // 指令整体在 main.ts 全局注册（ElLoading），避免 resolver 为 v-loading 注入不存在的按需样式路径
+        resolvers: [ElementPlusResolver({ importStyle: 'css', directives: false })],
         dts: './components.d.ts',
       }),
     ],
