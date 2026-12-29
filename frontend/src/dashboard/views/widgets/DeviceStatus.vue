@@ -5,6 +5,7 @@ import TopList from './TopList.vue'
 import { getDashboard } from '@/api/dashboard'
 import type { DashboardData, DeviceTopItem, GaugeDataItem } from '@dashboard/types'
 import { useInterval } from '@dashboard/utils/timer'
+const emit = defineEmits<{ loading: [value: boolean]; error: [value: string] }>()
 
 const GROUPS = [
   { name: '交换机', group: 'switch' },
@@ -100,6 +101,9 @@ const fetchCards = async () => {
   } catch (error) {
     console.error('[dashboard] 设备状态获取失败:', error)
     loadError.value = '设备状态获取失败'
+  } finally {
+    emit('error', loadError.value)
+    emit('loading', false)
   }
 }
 
@@ -167,7 +171,6 @@ onMounted(() => {
         <div class="metric-row"><span>内存峰值</span><strong>{{ card.memMax }}</strong></div>
       </div>
     </div>
-    <p v-if="loadError" class="load-error">{{ loadError }}</p>
   </div>
 </template>
 
