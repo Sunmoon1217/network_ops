@@ -58,8 +58,8 @@ Celery 任务 `collect_dashboard(source)`（name=`ingest.collect_dashboard`）�
   dns，slug 与前端 `DeviceStatusWidget` 的分组对齐）。组内并发查 device_count / problems /
   CPU 与 MEM 监控项（键清单 `CPU_KEYS` / `MEM_KEYS`），失败按四类彼此隔离：单组失败只
   warning 跳过，**全部组失败整批上抛**。告警查询按 `problem.get` 口径过滤未确认 / 未抑制 /
-  警告(2)及以上；**Zabbix 5.x 兼容**：5.x 用单值 `severity`（枚举 0-5）与整数 `acknowledged` / `suppressed`（枚举 0/1），
-  按级别并发查询后合并（见 `ingest/collectors/zabbix/queries.py` 的 `problems`）。每组产出 `devicestatus/{slug}/count`、
+  警告(2)及以上，并**过滤触发器状态非正常（`status != 0`，停用）的问题**；**Zabbix 5.x 兼容**：5.x 用单值 `severity`（枚举 0-5）与整数 `acknowledged` / `suppressed`（枚举 0/1），
+  按级别并发查询后合并（见 `ingest/collectors/zabbix/queries.py` 的 `problems`）。问题页相关方法（`group_ids` / `host_ids` / `problems_for_targets` / `problem_details` / `alerts_by_event_ids` / `triggers_by_ids` / `hosts_by_ids` / `problem_overview`）也在同模块，供按需组装。每组产出 `devicestatus/{slug}/count`、
   `/problems`（告警列表）、`/{cpu|mem}max`（标量）与 `/{cpu|mem}top`（Top5 列表）。最后加
   `statusbar/devicecount/count`。
 - **autotask 分支**：只采工单（`fetch_case()`）。工单每单产出 `cases` 行 +
