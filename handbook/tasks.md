@@ -216,4 +216,8 @@ AddField(target_type) → AddField(target_id) → AddField(target_label)
 的状态由 celery 阶段任务与业务域的推进函数写。放开写会让库里的记录与真实执行状态脱节——
 前端进度条说谎，`cancel()` 也无从判断「任务是否还在跑」。
 
+**持续失败任务不进明细列表**：列表接口支持 `?exclude_recurring=1`（前端任务列表默认传）——
+排除近 7 天内同一「类型 + 目标 + 错误」失败 ≥2 次的 failed 任务（与 `failure_summary/` 同一口径，
+常量在 `core/api/views.py`）；这些任务只在错误聚合表里展示，窗口外的历史失败仍留在列表可按时间查。
+
 `progress` 由当前阶段列表现算：`success` / `failed` / `skipped` 都算已完成，无阶段时为 0。

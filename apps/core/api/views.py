@@ -18,6 +18,28 @@ from .serializers import IntegrationHealthSerializer, ScheduleTaskSerializer, St
 
 logger = logging.getLogger(__name__)
 
+# 持续失败判定窗口与阈值：与 failure_summary 默认窗口一致，同类错误近 7 天失败次数达到阈值即视为持续失败
+_RECURRING_FAILURE_DAYS = 7
+_RECURRING_FAILURE_MIN_COUNT = 2
+
+
+def _failure_groups(days: int, min_count: int = 1):
+    """按「类型 + 目标 + 错误」聚合 failed 任务；``days=0`` 表示不限时间窗口。"""
+    from datetime import timedelta
+
+    from django.db.models import Count, Max, Min
+    from django.utils import timezone
+
+    qs = Task.objects.filter(status="failed")
+    if days > 0:
+        qs = qs.filter(created_at__gte=timezone.now() - timedelta(days=days))
+    return (
+        qs.values("task_type", "target_label", "error_message")
+        .annotate(count=Count("id"), first_at=Min("created_at"), last_at=Max("completed_at"))
+        .filter(count__gte=min_count)
+        .order_by("-last_at")
+    )
+
 
 class TaskViewSet(
     mixins.ListModelMixin,
@@ -61,7 +83,35 @@ class TaskViewSet(
         created_before = parse_datetime(self.request.query_params.get("created_before") or "")
         if created_before:
             qs = qs.filter(created_at__lte=created_before)
+        exclude_recurring = str(self.request.query_params.get("exclude_recurring") or "").lower()
+        if exclude_recurring in ("1", "true"):
+            qs = self._exclude_recurring_failures(qs)
         return qs
+
+    @staticmethod
+    def _exclude_recurring_failures(qs):
+        """排除窗口内持续失败（同类错误重复失败 ≥2 次）的 failed 任务。
+
+        这些任务由 failure_summary 聚合表按「类型 + 目标 + 错误」合并展示；只排除窗口内的
+        失败记录，更早的历史仍留在列表里可按时间筛选查看。
+        """
+        from datetime import timedelta
+
+        from django.db.models import Q
+        from django.utils import timezone
+
+        cutoff = timezone.now() - timedelta(days=_RECURRING_FAILURE_DAYS)
+        groups = _failure_groups(_RECURRING_FAILURE_DAYS, _RECURRING_FAILURE_MIN_COUNT)
+        recurring = Q()
+        for group in groups:
+            recurring |= Q(
+                task_type=group["task_type"],
+                target_label=group["target_label"],
+                error_message=group["error_message"],
+            )
+        if not recurring.children:
+            return qs
+        return qs.exclude(recurring & Q(status="failed", created_at__gte=cutoff))
 
     def create(self, request, *args, **kwargs):
         """新建任务并投递异步执行；投递失败（broker 不可达）返回 503 而不是 500。"""
@@ -100,20 +150,12 @@ class TaskViewSet(
         列表页会被同一个错误刷屏；前端用本接口展示「首次失败 → 最近失败」的
         持续时间，一眼看出故障是否还在持续。``days`` 限聚合窗口（默认 7，最大 90）。
         """
-        from datetime import timedelta
-
-        from django.db.models import Count, Max, Min
-        from django.utils import timezone
-
         try:
-            days = min(max(int(request.query_params.get("days", 7)), 0), 90)
+            days = min(max(int(request.query_params.get("days", _RECURRING_FAILURE_DAYS)), 0), 90)
         except ValueError:
-            days = 7
-        qs = Task.objects.filter(status="failed")
-        if days > 0:
-            qs = qs.filter(created_at__gte=timezone.now() - timedelta(days=days))
+            days = _RECURRING_FAILURE_DAYS
 
-        rows = qs.values("task_type", "target_label", "error_message").annotate(count=Count("id"), first_at=Min("created_at"), last_at=Max("completed_at")).order_by("-last_at")
+        rows = _failure_groups(days)
         data = [
             {
                 "task_type": row["task_type"],

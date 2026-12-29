@@ -31,6 +31,8 @@ const fetchAll = () =>
     getTasks(
       pageParams({
         status: filterStatus.value || undefined,
+        // 持续失败的任务（同类错误近 7 天重复失败 ≥2 次）只在错误聚合里展示，不进明细列表
+        exclude_recurring: 1,
         ...(timeRange.value
           ? {
               created_after: timeRange.value[0].toISOString(),
@@ -53,6 +55,12 @@ const loadFailures = async () => {
   } finally {
     failureLoading.value = false
   }
+}
+
+// 手动刷新：列表与错误聚合一起拉（两边的排除口径一致，分开刷新会出现列表已隐藏但聚合未更新的空窗）
+const refreshAll = () => {
+  fetchAll()
+  loadFailures()
 }
 
 const loadDeviceOptions = async () => {
@@ -260,13 +268,14 @@ onMounted(() => {
         clearable
         style="width: 360px"
       />
-      <el-button :icon="Refresh" @click="refetch()">刷新</el-button>
+      <el-button :icon="Refresh" @click="refreshAll">刷新</el-button>
       <el-button v-if="authStore.canWrite" type="primary" @click="openCreate">新建任务</el-button>
     </div>
 
     <!-- 周期任务错误聚合：只报「类型 + 目标 + 错误」一条，看持续时长判断故障是否还在继续 -->
     <el-collapse v-if="failureRows.length" class="failure-collapse">
       <el-collapse-item :title="`周期任务错误聚合（${failureRows.length} 类，近 7 天）`" name="failures">
+        <div class="failure-hint">同类错误近 7 天重复失败 ≥2 次的持续失败任务只在这里聚合展示，已从下方任务列表隐藏</div>
         <div class="table-wrapper failure-wrapper">
           <DataTable height="auto" :table-key="TABLE_KEYS.taskFailures" :data="failureRows" :loading="failureLoading">
             <DataColumn prop="task_type_display" label="类型" width="130" />
@@ -408,6 +417,11 @@ onMounted(() => {
 .failure-collapse :deep(.el-collapse-item__header) { font-weight: 600; padding: 0 12px; }
 .failure-collapse :deep(.el-collapse-item__content) { padding: 0 0 12px; }
 /* 主表格吃满剩余高度（同设备列表）：页面不随行数变长，表格内部滚动 */
+.failure-hint {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
 .failure-wrapper { max-height: 320px; overflow: auto; }
 .table-wrapper { flex: 1; min-height: 240px; background: var(--el-bg-color); border-radius: 8px; overflow: hidden; }
 .detail { min-height: 120px; }
