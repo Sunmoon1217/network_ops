@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { getDashboard } from '@/api/dashboard'
 import { useInterval } from '@dashboard/utils/timer'
+const emit = defineEmits<{ loading: [value: boolean]; error: [value: string] }>()
 
 const EMPTY = '--'
 const cloudInstances = ref<number | null>(null)
@@ -35,6 +36,9 @@ const fetchData = async () => {
   } catch (error) {
     console.error('[dashboard] 负载均衡数据获取失败:', error)
     loadError.value = '负载均衡数据获取失败'
+  } finally {
+    emit('error', loadError.value)
+    emit('loading', false)
   }
 }
 
@@ -50,7 +54,7 @@ onMounted(() => {
     <div class="lb-header">
       <h4>负载均衡资产状态</h4>
       <span class="health" :class="collected ? 'ok' : 'muted'">
-        {{ loadError || (collected ? '资产库' : '暂无数据') }}
+        {{ collected ? '资产库' : '暂无数据' }}
       </span>
     </div>
     <div class="lb-grid">
@@ -65,6 +69,7 @@ onMounted(() => {
 
 <style scoped>
 .lb-board {
+  position: relative;
   height: 100%;
   box-sizing: border-box;
   display: grid;
@@ -98,7 +103,9 @@ onMounted(() => {
   padding: 8px;
   display: grid;
   grid-template-rows: auto auto 1fr;
+  justify-items: center;
   gap: 6px;
+  text-align: center;
 }
 
 .label { margin: 0; font-size: 12px; color: #b6d7ef; }
