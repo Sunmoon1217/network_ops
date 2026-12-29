@@ -151,6 +151,53 @@ async def items(
     return collected
 
 
+def _api_major_version(zapi) -> int | None:
+    """读 Zabbix API 主版本号；取不到按新版处理（返回 None，不回退到旧参数）。
+
+    ``APIVersion.major`` 是 ``5.0`` / ``5.4`` 这类浮点（主.次），取整得到主版本；
+    测试或异常对象没有 ``major`` 时尝试按版本串首段解析。
+    """
+    try:
+        version = zapi.api_version()
+    except Exception:
+        logger.warning("Zabbix API 版本获取失败，按新版 problem.get 参数处理", exc_info=True)
+        return None
+    major = getattr(version, "major", None)
+    if major is not None:
+        try:
+            return int(major)
+        except (TypeError, ValueError):
+            pass
+    try:
+        return int(str(version).split(".", 1)[0])
+    except (TypeError, ValueError):
+        logger.warning("无法解析 Zabbix API 版本: %r", version)
+        return None
+
+
+async def _legacy_problem_rows(zapi, params: dict[str, Any], *, min_severity: int | None, limit: int | None) -> list[ZAPIProblem]:
+    """Zabbix 5.x 的 ``problem.get``：``severity`` 是单值枚举（0-5）、``suppressed`` 是枚举（0/1）。
+
+    5.x 不支持 ``severities`` 数组，按严重级别并发查询后合并（不去重会造成重复事件）。
+    任一级别查询失败直接上抛，避免部分级别缺失让告警数少报。
+    """
+    severities = list(range(0 if min_severity is None else min_severity, 6))
+    query: dict[str, Any] = {"acknowledged": False, "suppressed": 0}
+    if limit is not None:
+        query["limit"] = limit
+    results = await gather(*(zapi.problem_get(**query, severity=severity, **params) for severity in severities), return_exceptions=True)
+    rows: list[ZAPIProblem] = []
+    seen: set[str] = set()
+    for batch in results:
+        if isinstance(batch, BaseException):
+            raise batch
+        for row in batch:
+            if row.eventid not in seen:
+                seen.add(row.eventid)
+                rows.append(row)
+    return rows[:limit] if limit is not None else rows
+
+
 async def problems(
     group: str | None = None,
     *,
@@ -167,17 +214,25 @@ async def problems(
     ``problem.get`` 的 ``acknowledged`` / ``suppressed`` / ``severities`` 参数，
     由 Zabbix 侧过滤。``min_severity`` 默认 2（警告及以上），None 表示不过滤。
     取不到触发器的问题仍保留，字段为 None。
+
+    Zabbix 5.x 兼容：5.x 的 ``problem.get`` 用单值 ``severity``（enum 0-5）与整数
+    ``suppressed``（enum 0/1），走 :func:`_legacy_problem_rows` 按级别合并。
     """
     params: dict[str, Any] = dict(await _resolve_scope(group=group, groupids=groupids, host=host, hostids=hostids))
     if not params:
         raise ValueError("需提供主机组或主机（名称或ID），无法获取问题列表")
-    if limit is not None:
-        params["limit"] = limit
-    if min_severity is not None:
-        params["severities"] = list(range(min_severity, 6))  # 严重级别 0-5：未分类/信息/警告/一般/高/灾难
 
     zapi = await get_zapi()
-    rows = await zapi.problem_get(acknowledged=False, suppressed=False, **params)
+    if _api_major_version(zapi) == 5:
+        rows = await _legacy_problem_rows(zapi, params, min_severity=min_severity, limit=limit)
+    else:
+        query: dict[str, Any] = {"acknowledged": False, "suppressed": False}
+        if limit is not None:
+            query["limit"] = limit
+        if min_severity is not None:
+            query["severities"] = list(range(min_severity, 6))  # 严重级别 0-5：未分类/信息/警告/一般/高/灾难
+        rows = await zapi.problem_get(**query, **params)
+
     triggers = await _trigger_map(sorted({row.objectid for row in rows})) if rows else {}
 
     resolved: list[ZAPIProblem] = []

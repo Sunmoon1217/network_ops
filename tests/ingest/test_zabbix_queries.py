@@ -2,15 +2,22 @@
 
 import asyncio
 from datetime import datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from core.integrations.providers.zabbix.schemas import ZAPIHost, ZAPIItem, ZAPIProblem, ZAPITrigger
 from ingest.collectors.dashboard import _collect_group
 from ingest.collectors.zabbix import queries
 
 
-def _zapi(problem_rows, trigger_rows=(), host_rows=()):
+def _zapi(problem_rows, trigger_rows=(), host_rows=(), api_version="6.0.0"):
     zapi = AsyncMock()
+
+    class _Version:
+        major = float(".".join(api_version.split(".")[:2]))
+
+    zapi.api_version = MagicMock(return_value=_Version())
     zapi.problem_get = AsyncMock(return_value=problem_rows)
     zapi.trigger_get = AsyncMock(return_value=trigger_rows)
     zapi.host_get = AsyncMock(return_value=host_rows)
@@ -73,3 +80,40 @@ def test_collect_group_rounds_pct_to_3_decimals():
     assert cputop[0]["value"] == 23.457
     memtop = next(m for m in metrics if m["name"] == "memtop")["list_value"]
     assert memtop[0]["value"] is None
+
+
+def test_problems_uses_legacy_parameters_on_zabbix_5():
+    """Zabbix 5.x：severity 用单值枚举 0-5、suppressed 用 0/1，逐个级别查询后合并。"""
+    zapi = _zapi([], api_version="5.0.38")
+    zapi.problem_get = AsyncMock(side_effect=[[_problem("t2")], [_problem("t3")], [_problem("t4")], [_problem("t5")]])
+    with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)):
+        result = asyncio.run(queries.problems(groupids=["1"]))
+
+    assert [row.objectid for row in result] == ["t2", "t3", "t4", "t5"]
+    calls = zapi.problem_get.call_args_list
+    assert len(calls) == 4
+    assert [call.kwargs["severity"] for call in calls] == [2, 3, 4, 5]
+    for call in calls:
+        assert call.kwargs["suppressed"] == 0
+        assert call.kwargs["acknowledged"] is False
+        assert "severities" not in call.kwargs
+        assert call.kwargs["groupids"] == ["1"]
+
+
+def test_problems_legacy_5x_without_severity_filter_queries_all_levels():
+    """5.x 不过滤严重级别时查满 0-5 六级。"""
+    zapi = _zapi([], api_version="5.4.10")
+    zapi.problem_get = AsyncMock(side_effect=[[] for _ in range(6)])
+    with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)):
+        asyncio.run(queries.problems(groupids=["1"], min_severity=None))
+
+    severities = [call.kwargs["severity"] for call in zapi.problem_get.call_args_list]
+    assert severities == [0, 1, 2, 3, 4, 5]
+
+
+def test_problems_legacy_5x_fails_when_any_severity_query_fails():
+    """5.x 某个级别查询失败不能静默丢级别（否则告警数少报）：整组上抛。"""
+    zapi = _zapi([], api_version="5.0.38")
+    zapi.problem_get = AsyncMock(side_effect=RuntimeError("zabbix down"))
+    with patch.object(queries, "get_zapi", new=AsyncMock(return_value=zapi)), pytest.raises(RuntimeError, match="zabbix down"):
+        asyncio.run(queries.problems(groupids=["1"]))
