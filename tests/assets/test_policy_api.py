@@ -155,3 +155,37 @@ def test_range_and_subnet_entries_are_formatted_by_type(api_client):
     # M2M 按 AddressBook Meta 的 name 字母序返回：office 在 pool 之前
     assert row["source_addresses_display"] == ["office", "pool(10.1.1.10-10.1.1.20)"]
     assert row["services_display"] == ["tcp/8000-8010"]
+
+
+@pytest.mark.django_db
+def test_search_matches_address_ip_domain_and_service_port(api_client):
+    """全局 search 覆盖地址（名称 / 域名 / 起始 IP）与服务（名称 / 协议 / 端口），与独立过滤参数同口径。"""
+    device = _device("api-pol-search")
+    src = AddressBook.objects.create(device=device, name="office", address_type="subnet", ip_start="10.0.0.0", ip_end="10.0.0.255", ip_netmask="24")
+    dst = AddressBook.objects.create(device=device, name="srv", address_type="host", host="api.example.com")
+    svc = Service.objects.create(device=device, name="HTTP", protocol="tcp", port="80")
+    policy = Policy.objects.create(device=device, policy_id="1", order=1, name="allow-web", action="allow")
+    policy.source_addresses.set([src])
+    policy.destination_addresses.set([dst])
+    policy.services.set([svc])
+
+    for term in ("office", "10.0.0.0", "api.example.com", "HTTP", "tcp", "80"):
+        body = api_client.get(URL, {"search": term}).json()
+        assert body["count"] == 1, term
+        assert body["results"][0]["id"] == policy.pk
+    assert api_client.get(URL, {"search": "10.9.9.9"}).json()["count"] == 0
+
+
+@pytest.mark.django_db
+def test_search_with_multiple_matching_addresses_returns_policy_once(api_client):
+    """一个策略挂多个都命中关键词的地址时 search 不产生重复行。"""
+    device = _device("api-pol-search-dup")
+    a1 = AddressBook.objects.create(device=device, name="office-a", address_type="subnet", ip_start="10.0.0.1", ip_end="10.0.0.1", ip_netmask="32")
+    a2 = AddressBook.objects.create(device=device, name="office-b", address_type="subnet", ip_start="10.0.0.2", ip_end="10.0.0.2", ip_netmask="32")
+    policy = Policy.objects.create(device=device, policy_id="1", order=1, name="p", action="allow")
+    policy.source_addresses.set([a1, a2])
+
+    body = api_client.get(URL, {"search": "office"}).json()
+
+    assert body["count"] == 1
+    assert [row["id"] for row in body["results"]] == [policy.pk]

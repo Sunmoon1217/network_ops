@@ -77,7 +77,7 @@ onMounted(() => {
 <template>
   <PageLayout title="访问策略">
     <div class="content">
-      <!-- 统一过滤器：策略列表与访问流共用；设备 / 源地址 / 目的地址 / 服务端口 分开过滤 -->
+      <!-- 统一过滤器：策略列表与访问流共用；设备 / 源地址 / 目的地址 / 服务端口 分开过滤（后三个是自由文本搜索） -->
       <div class="filter-bar">
         <FilterBar
           v-model:device="filterDevice"
@@ -87,9 +87,9 @@ onMounted(() => {
           search-placeholder="搜索名称/ID/IP/端口"
           search-width="180px"
         >
-          <el-input v-model="filterSrc" placeholder="源地址" clearable style="width: 140px" />
-          <el-input v-model="filterDst" placeholder="目的地址" clearable style="width: 140px" />
-          <el-input v-model="filterService" placeholder="服务/端口" clearable style="width: 140px" />
+          <el-input v-model="filterSrc" placeholder="搜索源地址" clearable style="width: 150px" />
+          <el-input v-model="filterDst" placeholder="搜索目的地址" clearable style="width: 150px" />
+          <el-input v-model="filterService" placeholder="搜索服务/端口" clearable style="width: 150px" />
           <el-select v-if="activeTab === 'flows'" v-model="filterAction" clearable placeholder="动作" style="width: 104px">
             <el-option label="允许" value="allow" />
             <el-option label="拒绝" value="deny" />

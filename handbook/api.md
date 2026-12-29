@@ -116,7 +116,7 @@ aliyun-vpcs, aliyun-vswitches, aliyun-route-tables
 
 `basename` 与拆分前一致（`reverse("vlan-list")` 仍是 `vlan-list`），改的只有 URL 前缀。
 
-防火墙策略与访问流共用同一组过滤参数：`?device=`、`?src=`、`?dst=`、`?service=`（分开过滤源地址 / 目的地址 / 服务端口，子串匹配，支持 `ip/前缀` 与 `name(内容)` 展示串；多个条件是 AND）。策略列表在 `/api/configs/policies/`，访问流在 `/api/analysis/access-flows/`（另加 `?policy=` / `?action=`）。
+防火墙策略与访问流共用同一组过滤参数：`?device=`、`?src=`、`?dst=`、`?service=`（分开过滤源地址 / 目的地址 / 服务端口，子串匹配，支持 `ip/前缀` 与 `name(内容)` 展示串；多个条件是 AND）。策略列表在 `/api/configs/policies/`，访问流在 `/api/analysis/access-flows/`（另加 `?policy=` / `?action=`）。这些字段**不做 DB 唯一值下拉**，前端是自由文本搜索框；两边的 `search_fields` 也覆盖了同样的字段集合（地址：名称 / 域名 / 起止 IP，服务：名称 / 协议 / 端口）。
 
 ## ingest（`ingest/api/urls.py`，前缀 `/api/ingest/`）
 

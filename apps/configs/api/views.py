@@ -394,8 +394,17 @@ class PolicyViewSet(viewsets.ReadOnlyModelViewSet):
         "policy_id",
         "device__hostname",
         "source_addresses__name",
+        "source_addresses__host",
+        "source_addresses__ip_start",
+        "source_addresses__ip_end",
         "destination_addresses__name",
+        "destination_addresses__host",
+        "destination_addresses__ip_start",
+        "destination_addresses__ip_end",
         "services__name",
+        "services__protocol",
+        "services__port",
+        "services__port2",
     )
     ordering_fields = ("order", "created_at")
 
