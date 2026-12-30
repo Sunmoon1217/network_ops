@@ -20,6 +20,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 from rest_framework.decorators import api_view
 
+from analysis.internet_boundary import build_boundary_rows
 from analysis.internet_soft import soft_row_queryset
 from netops.pagination import StandardPagination
 
@@ -182,5 +183,56 @@ def internet_analysis_soft_export(request):
         content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
     filename = f"domain-asset-relations-{date.today():%Y%m%d}.xlsx"
+    response["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(filename)}"
+    return response
+
+
+# 边界驱动大表导出列：在软资产全字段大表列前加一段 VIP 段（边界设备 / VIP / 命中域名数）。
+BOUNDARY_EXPORT_COLUMNS: list[tuple[str, Callable[[dict], str], int]] = [
+    ("边界设备", lambda row: str(row.get("boundary_devices") or ""), 20),
+    ("边界VIP", lambda row: str(row.get("vip_target") or ""), 22),
+    ("VIP命中域名数", lambda row: _fmt_int(row.get("vip_fqdn_count")), 12),
+    ("VIP地址", lambda row: str(row.get("vip") or ""), 16),
+]
+
+
+@api_view(["GET"])
+def internet_boundary(request):
+    """边界驱动大表：GET /api/analysis/internet-boundary/?search=&scope=&boundary_device=
+
+    以 ``Device.hostname`` 命中边界关键字（默认 BR / LLB）的设备上的非全零 VIP 为基准，
+    反查关联域名并展开成「一行一条链路」的大表。全量现算 + 内存分页（不建快照表）。
+    """
+    rows = build_boundary_rows(request.query_params)
+    paginator = StandardPagination()
+    page = paginator.paginate_queryset(rows, request) or []
+    return paginator.get_paginated_response(page)
+
+
+@api_view(["GET"])
+def internet_boundary_export(request):
+    """导出边界驱动大表：GET /api/analysis/internet-boundary/export/?search=&scope=&boundary_device=
+
+    列 = VIP 段（边界设备 / VIP / 命中域名数）+ 软资产全字段大表列；全量现算后一次性写出。
+    """
+    columns = BOUNDARY_EXPORT_COLUMNS + SOFT_EXPORT_COLUMNS
+    headers = [header for header, _, _ in columns]
+    widths = tuple(width for _, _, width in columns)
+
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet(title="边界可达链路大表")
+    for column, width in enumerate(widths, start=1):
+        cast(Worksheet, sheet).column_dimensions[get_column_letter(column)].width = width
+    sheet.append(headers)
+    for row in build_boundary_rows(request.query_params):
+        sheet.append([extract(row) for _, extract, _ in columns])
+
+    buffer = BytesIO()
+    workbook.save(buffer)
+    response = HttpResponse(
+        buffer.getvalue(),
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    filename = f"boundary-relations-{date.today():%Y%m%d}.xlsx"
     response["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(filename)}"
     return response
