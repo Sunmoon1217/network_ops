@@ -190,8 +190,9 @@ def internet_analysis_soft_export(request):
 # 互联网资产统计导出列（与页面展示列一致；列表字段落逗号分隔文案）
 BOUNDARY_EXPORT_COLUMNS: list[tuple[str, Callable[[dict], str], int]] = [
     ("环境", lambda row: str(row.get("group") or ""), 8),
-    ("公网地址端口", lambda row: str(row.get("vip_target") or ""), 22),
     ("域名", lambda row: ", ".join(row.get("fqdns") or []), 30),
+    ("域名VS端口", lambda row: ", ".join(row.get("vip_vs_ports") or []), 12),
+    ("公网地址端口", lambda row: str(row.get("vip_target") or ""), 22),
     ("内网LTM VIP", lambda row: str(row.get("inner_vip") or ""), 22),
     ("内部SLB", lambda row: ", ".join(row.get("slb_targets") or []), 26),
     ("服务器地址端口", lambda row: ", ".join(row.get("server_targets") or []), 40),
@@ -239,7 +240,8 @@ def internet_boundary(request):
 def internet_boundary_export(request):
     """导出互联网资产统计：GET /api/analysis/internet-boundary/export/?group=&search=
 
-    列 = 环境 / 公网地址端口 / 域名 / 内网LTM VIP / 内部SLB / 服务器地址端口，与页面一致；
+    列 = 环境 / 域名 / 域名VS端口 / 公网地址端口 / 内网LTM VIP / 内部SLB / 服务器 /
+    外部地址端口，与页面一致；
     读缓存全量后一次性写出（过滤条件与列表接口一致）。
     """
     columns = BOUNDARY_EXPORT_COLUMNS
