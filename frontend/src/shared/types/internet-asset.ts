@@ -138,10 +138,12 @@ export interface InternetBoundaryRow {
     group: string
     /** 命中的边界设备主机名（逗号拼接，页面不展示） */
     boundary_device: string
-    /** 公网地址端口（ip#port，透明发布保留 #0） */
-    vip_target: string
     /** 域名列表（反查不到为空） */
     fqdns: string[]
+    /** 域名VS端口列表（该域名对应 VIP 在域名资产里记录的端口，透明发布无端口可展示为空） */
+    vip_vs_ports: string[]
+    /** 公网地址端口（ip#port，透明发布保留 #0） */
+    vip_target: string
     /** 内网LTM VIP（ip#port，空 = 公网VIP成员未命中负载资产） */
     inner_vip: string
     /** 内部SLB 列表（ip#port） */

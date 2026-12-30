@@ -101,16 +101,17 @@ def _boundary_host_env(groups: dict[str, list[str]]) -> dict[str, str]:
     return result
 
 
-def _vip_to_fqdns() -> tuple[dict[str, list[str]], dict[str, set[str]]]:
-    """域名反查表：``(精确 ``地址#端口`` → 域名列表, 裸地址 → 该地址全部端口域名并集)``。
+def _vip_domain_index() -> tuple[dict[str, dict[str, set[str]]], dict[str, dict[str, set[str]]]]:
+    """域名反查索引：``(精确 ``地址#端口`` → {域名: {VS端口}}, 裸地址 → {域名: {VS端口}})``。
 
     来源 ``DomainAsset.vips``（元素形如 ``119.254.194.175#443``）；``地址#0`` / 裸地址是
     GTM VS 无端口（透明发布）的写法，只进裸地址桶。GTM 记录端口常与实际 VIP 端口
     不一致，调用方精确未命中时按裸地址回退（同地址多端口 VIP 会重复携带同一批域名，
-    先全量展开人工去重的口径下可接受）。域名列表排序去重。
+    先全量展开人工去重的口径下可接受）。域名 → VS 端口集合供「域名VS端口」列取用：
+    记录端口为 0 / 缺失时该端口集为空（透明发布无端口可展示）。
     """
-    table: dict[str, set[str]] = {}
-    by_addr: dict[str, set[str]] = {}
+    table: dict[str, dict[str, set[str]]] = {}
+    by_addr: dict[str, dict[str, set[str]]] = {}
     for fqdn, vips in DomainAsset.objects.values_list("fqdn", "vips"):
         name = str(fqdn or "").strip().rstrip(".").lower()
         if not name or not isinstance(vips, list):
@@ -127,9 +128,10 @@ def _vip_to_fqdns() -> tuple[dict[str, list[str]], dict[str, set[str]]]:
             if not addr:
                 continue
             if port and port != "0":
-                table.setdefault(f"{addr}#{port}", set()).add(name)
-            by_addr.setdefault(addr, set()).add(name)
-    return {key: sorted(fqdns) for key, fqdns in table.items()}, by_addr
+                table.setdefault(f"{addr}#{port}", {}).setdefault(name, set()).add(port)
+            # 裸地址桶并入全部端口；#0 / 缺失归一成空集（透明发布无端口可展示）
+            by_addr.setdefault(addr, {}).setdefault(name, set()).add(port if port != "0" else "")
+    return table, by_addr
 
 
 def _split_members(members: list) -> list[str]:
@@ -158,8 +160,9 @@ def _is_external_addr(member: str) -> bool:
 def compute_rows() -> tuple[list[dict], str]:
     """现算全量行（不含过滤），返回 ``(rows, computed_at)``。
 
-    行字段：``group``（环境名）/ ``boundary_device``（命中的边界设备名）/ ``vip_target``
-    （公网地址端口）/ ``fqdns``（域名列表，可空）/ ``inner_vip``（内网LTM VIP，空=公网 VIP
+    行字段：``group``（环境名）/ ``boundary_device``（命中的边界设备名）/ ``fqdns``
+    （域名列表，可空）/ ``vip_vs_ports``（该域名在 DomainAsset 里对应 VIP 记录的端口列表，可空）/
+    ``vip_target``（公网地址端口）/ ``inner_vip``（内网LTM VIP，空=公网 VIP
     成员未命中 LB 资产）/ ``slb_targets``（内部SLB 列表）/ ``server_targets``（服务器地址端口列表）/
     ``external_targets``（外部地址端口列表，服务器列里地址非私网的成员）。
     """
@@ -184,7 +187,7 @@ def compute_rows() -> tuple[list[dict], str]:
                 boundary_services.append((env_name, key))
                 break
 
-    vip_fqdns, fqdns_by_addr = _vip_to_fqdns()
+    vip_domains, domains_by_addr = _vip_domain_index()
 
     rows: list[dict] = []
     for env_name, vip_key in sorted(set(boundary_services)):
@@ -194,9 +197,10 @@ def compute_rows() -> tuple[list[dict], str]:
         if not sep:
             addr, port = vip_key, ""
         addr = addr.strip().strip("[]").lower()
-        fqdns = vip_fqdns.get(f"{addr}#{port.strip()}") if port.strip() != "0" else None
-        if fqdns is None:
-            fqdns = fqdns_by_addr.get(addr, [])
+        domain_ports = vip_domains.get(f"{addr}#{port.strip()}") if port.strip() != "0" else None
+        if domain_ports is None:
+            domain_ports = domains_by_addr.get(addr, {})
+        fqdn_keys = sorted(domain_ports) or [""]
         # 一级级联：成员命中 LB 资产 → 内网LTM VIP；未命中按地址公私分流到外部/服务器地址端口
         inner_keys: list[str] = []
         direct_servers: list[str] = []
@@ -209,7 +213,6 @@ def compute_rows() -> tuple[list[dict], str]:
             else:
                 direct_servers.append(member)
         inner_keys = sorted(set(inner_keys)) or [""]
-        fqdn_keys = sorted(fqdns) or [""]
         for fqdn in fqdn_keys:
             for inner in inner_keys:
                 slb_targets: list[str] = []
@@ -229,8 +232,10 @@ def compute_rows() -> tuple[list[dict], str]:
                 row = {
                     "group": env_name,
                     "boundary_device": ", ".join(sorted({h for h in vip_devices if h.upper() in host_env})),
-                    "vip_target": vip_key,
                     "fqdns": [fqdn] if fqdn else [],
+                    # 剔除透明发布的空端口占位（#0 / 裸地址记录）
+                    "vip_vs_ports": sorted(port for port in domain_ports.get(fqdn, set()) if port),
+                    "vip_target": vip_key,
                     "inner_vip": inner,
                     "slb_targets": sorted(set(slb_targets)),
                     "server_targets": sorted(set(server_targets)),
@@ -317,7 +322,7 @@ def _normalize_params(params: dict | None) -> dict:
 
 
 def filter_rows(rows: list[dict], params: dict | None) -> list[dict]:
-    """过滤：``group`` 命中环境名集合（多选，空=全部）；``search`` 匹配公网地址端口 / 域名 / 内网LTM VIP / 内部SLB / 服务器地址 / 边界设备。"""
+    """过滤：``group`` 命中环境名集合（多选，空=全部）；``search`` 匹配公网地址端口 / 域名 / 域名VS端口 / 内网LTM VIP / 内部SLB / 服务器地址 / 外部地址 / 边界设备。"""
     parsed = _normalize_params(params)
     if parsed["groups"]:
         rows = [row for row in rows if row.get("group") in parsed["groups"]]
@@ -330,6 +335,7 @@ def filter_rows(rows: list[dict], params: dict | None) -> list[dict]:
             or term in row["inner_vip"].lower()
             or term in row["boundary_device"].lower()
             or any(term in fqdn.lower() for fqdn in row["fqdns"])
+            or any(term in port.lower() for port in row["vip_vs_ports"])
             or any(term in target.lower() for target in row["slb_targets"])
             or any(term in target.lower() for target in row["server_targets"])
             or any(term in target.lower() for target in row["external_targets"])

@@ -107,17 +107,25 @@ onMounted(fetchAll)
             <el-tag size="small" :type="row.group === '生产' ? 'success' : 'warning'">{{ row.group || '-' }}</el-tag>
           </template>
         </DataColumn>
-        <DataColumn prop="vip_target" label="公网地址端口" min-width="160" fixed show-overflow-tooltip>
-          <template #default="{ row }">
-            <span class="mono strong">{{ row.vip_target || '-' }}</span>
-          </template>
-        </DataColumn>
-        <DataColumn prop="fqdns" label="域名" min-width="220">
+        <DataColumn prop="fqdns" label="域名" min-width="220" fixed>
           <template #default="{ row }">
             <template v-if="row.fqdns?.length">
               <el-tag v-for="fqdn in row.fqdns" :key="fqdn" size="small" type="info" class="tag-gap">{{ fqdn }}</el-tag>
             </template>
             <span v-else class="muted">-</span>
+          </template>
+        </DataColumn>
+        <DataColumn prop="vip_vs_ports" label="域名VS端口" min-width="110">
+          <template #default="{ row }">
+            <template v-if="row.vip_vs_ports?.length">
+              <el-tag v-for="port in row.vip_vs_ports" :key="port" size="small" class="tag-gap mono-tag">{{ port }}</el-tag>
+            </template>
+            <span v-else class="muted">-</span>
+          </template>
+        </DataColumn>
+        <DataColumn prop="vip_target" label="公网地址端口" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="mono strong">{{ row.vip_target || '-' }}</span>
           </template>
         </DataColumn>
         <DataColumn prop="inner_vip" label="内网LTM VIP" min-width="150" show-overflow-tooltip>
