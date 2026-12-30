@@ -176,7 +176,7 @@ class F5LTMParser(BaseParser):
     """F5 LTM (Local Traffic Manager) 负载均衡配置解析器。"""
 
     template_name = "f5_ltm.ttp"
-    provides_keys = ["nodes", "pools", "virtuals"]
+    provides_keys = ["nodes", "pools", "virtuals", "tmc"]
 
     def parse(self, raw_text: str) -> dict[str, Any]:
         """解析 F5 LTM 配置文本。

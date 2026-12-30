@@ -25,6 +25,15 @@ class LBVirtualServerSaver(BaseSaver):
         "configs.models.LtmPersist",
     ]
 
+    @staticmethod
+    def _tmc_index(parsed_data: dict) -> dict[str, dict]:
+        """TMC 对象按名字建索引，供无 destination 的 VS 回填地址端口"""
+        index: dict[str, dict] = {}
+        for t in as_list(parsed_data.get("tmc")):
+            if isinstance(t, dict) and t.get("name") and t.get("tmc_address"):
+                index[str(t["name"]).rsplit("/", 1)[-1]] = t
+        return index
+
     def _save(self, device, parsed_data: dict) -> tuple[int, int]:
         from configs.models import LtmIRule, LtmPersist, LtmProfile, LtmVirtualServer
         from configs.serializers.config import LtmIRuleSerializer, LtmPersistSerializer, LtmProfileSerializer
@@ -32,6 +41,8 @@ class LBVirtualServerSaver(BaseSaver):
         virtuals = as_list(parsed_data.get("virtuals"))
         if not virtuals:
             return (0, 0)
+
+        tmc_index = self._tmc_index(parsed_data)
 
         vs_rows = []
         # profiles / rules / persist 是设备级清单：同一个名字被多个 virtual 引用时只留
@@ -45,13 +56,25 @@ class LBVirtualServerSaver(BaseSaver):
             if not name:
                 continue
             snat = vs.get("snat") if isinstance(vs.get("snat"), dict) else {}
+            vs_address = vs.get("vs_address", "")
+            vs_port = vs.get("vs_port", "")
+            protocol = vs.get("protocol", "")
+            # 无 destination 的 TMC 形态 VS：地址端口回退到配套 TMC 对象（端口是
+            # udp16384-32768 这类段，原样存）；优先按段内引用名，缺字段时按 <VS名>_VS_TMC_OBJ 命名约定
+            if not vs_address:
+                ref = self._leaf(vs.get("tmc_ref")) or f"{name}_VS_TMC_OBJ"
+                t = tmc_index.get(ref)
+                if t:
+                    vs_address = t["tmc_address"]
+                    vs_port = t.get("tmc_port") or vs_port
+                    protocol = protocol or t.get("tmc_protocol") or ""
             vs_rows.append(
                 {
                     "name": name,
-                    "vs_address": vs.get("vs_address", ""),
-                    "vs_port": vs.get("vs_port", ""),
+                    "vs_address": vs_address,
+                    "vs_port": vs_port,
                     "mask": vs.get("mask"),
-                    "protocol": vs.get("protocol", ""),
+                    "protocol": protocol,
                     # 双轨：新模板 enabled 0/1；手工 payload / 旧 config_json 给 status str
                     "status": "enabled" if status_enabled(vs, "status") else "disabled",
                     "source": vs.get("source"),
