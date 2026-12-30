@@ -36,6 +36,10 @@ urlpatterns = [
                 # 旧的按域名链路 / 7 列导出端点已删（口径被全字段大表覆盖）
                 path("internet-analysis-soft/", analysis.internet_analysis_soft, name="internet-analysis-soft"),
                 path("internet-analysis-soft/export/", analysis.internet_analysis_soft_export, name="internet-analysis-soft-export"),
+                # 边界驱动大表（2026-12）：以边界设备（hostname 命中 BR / LLB）上的非全零 VIP 为基准，
+                # 反查关联域名并展开 LTM 链路；全量现算 + 内存分页，不建快照表。
+                path("internet-boundary/", analysis.internet_boundary, name="internet-boundary"),
+                path("internet-boundary/export/", analysis.internet_boundary_export, name="internet-boundary-export"),
                 # 关联链聚合：VS→池→成员 / WideIP→池→GTM虚拟服务器，一行返回整链
                 path("lb-chain/slb/", lb_chain.ltm_chains, name="lb-chain-slb"),
                 path("lb-chain/slb/export/", lb_chain.ltm_export, name="lb-chain-slb-export"),

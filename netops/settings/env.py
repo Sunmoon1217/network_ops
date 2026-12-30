@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -100,6 +101,15 @@ def _coerce(spec: SettingSpec, raw: str | None, default: Any) -> Any:
     if spec.type == "list":
         if raw is None:
             return list(default) if isinstance(default, list) else []
+        if raw.strip().startswith(("[", "{")):
+            # JSON 数组/对象口径的 list 配置（如设备分组），整串解析
+            try:
+                parsed = json.loads(raw)
+            except ValueError as exc:
+                raise ImproperlyConfigured(f"{spec.key} 必须是逗号分隔或合法 JSON，当前={raw!r}") from exc
+            if not isinstance(parsed, list):
+                parsed = [parsed]
+            return parsed
         return [item.strip() for item in raw.split(",") if item.strip()]
     value = str(default) if raw is None else raw
     if spec.normalize == "lower":
