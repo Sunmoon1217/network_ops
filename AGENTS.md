@@ -306,7 +306,7 @@ uv run ruff check ; uv run ruff format ; uv run pyrefly check
   `Merge branch 'develop'`（发布线），`develop` 是汇聚线——**feature / fix 一律从 `develop` 切**，
   合并在 develop 侧（`--no-ff`，中文说明）。**一需求 = `feature/<主题>`，一 bug = `fix/<主题>`**；
   多轮迭代在原分支继续 commit，开新分支的判据是「需求 / 问题变了」。**新分支必须 worktree 建在
-  `.worktrees/`（`git worktree add .worktrees/<主题> -b <分支> develop`），主工作区常驻 develop**，
+  项目外 `~/worktrees/{repo}/{branch}`（`git worktree add ~/worktrees/network_ops/<分支> -b <分支> develop`），主工作区常驻 develop**，
   开发 / 构建 / type-check 都在 worktree 里做；合并后可 remove 目录，分支不删（远程留档）。
   **每个改动及时 commit**（中文 conventional message），合并后 `push origin develop <分支>`；
   **除非用户主动要求，不做任何 merge / 合并推送**——默认终点是「已提交在 worktree 分支里」。
