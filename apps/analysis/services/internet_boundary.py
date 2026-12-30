@@ -3,12 +3,12 @@
 计算全部在**资产域**（``LoadBalancerService`` / ``DomainAsset`` / ``Device``），不查配置域。
 链路：分组配置（``NETOPS_BOUNDARY_GROUP_KEYWORDS``，``[{"生产": ["INT-BR", ...], "测试": [...]}]``）
 命中设备名且类型为负载（slb / gslb）→ 其 ``LoadBalancerService`` 资产即边界 VIP（排除全零
-``0.0.0.0`` / ``::``）→ VIP 反查 ``DomainAsset.vips`` 得域名（查不到也保留、域名留空）→ 三级级联：
-公网 VIP 的成员查 LB 资产，命中记**内网LTM VIP**、未命中记**服务器地址端口**；内网LTM VIP 的
-成员再查一次，命中记**内部SLB**、未命中记**服务器地址端口**。固定三级，不再往下。
+``0.0.0.0`` / ``::``）→ VIP 反查 ``DomainAsset.vips`` 得域名（查不到也保留、域名留空）→ 两级级联：
+公网 VIP 的成员查 LB 资产，命中记**内网LTM VIP**、未命中记**服务器地址端口**；
+内网LTM VIP 的成员不再展开，一律按地址公私分流到服务器 / 外部地址端口。
 
 行粒度 = 公网VIP × 域名 × 内网LTM VIP；一行的服务器列合并成 ``地址#端口`` 列表。
-服务器地址端口里再分流一列「外部地址端口」：未命中 LB 资产且地址非私网（IPv4/IPv6 private）的成员落这列（与服务器列互斥）。
+服务器地址端口里再分流一列「外部地址端口」：所有落到服务器侧的成员里地址非私网（IPv4/IPv6 private）的落这列（与服务器列互斥）。
 
 env 覆盖走同名的 JSON 串（``NETOPS_BOUNDARY_GROUP_KEYWORDS='{"生产": [...]}'``）。
 结果整表缓存在 Redis（一份全量行，group / search 过滤在读取侧内存做）：无缓存时读请求触发
@@ -108,7 +108,7 @@ def _vip_domain_index() -> tuple[dict[str, dict[str, set[str]]], dict[str, dict[
     GTM VS 无端口（透明发布）的写法，只进裸地址桶。GTM 记录端口常与实际 VIP 端口
     不一致，调用方精确未命中时按裸地址回退（同地址多端口 VIP 会重复携带同一批域名，
     先全量展开人工去重的口径下可接受）。域名 → VS 端口集合供「域名VS端口」列取用：
-    记录端口为 0 / 缺失时该端口集为空（透明发布无端口可展示）。
+    ``#0`` 是透明发布 VS 的端口写法，原样保留进集合（展示成 0）；无端口写法只记空占位。
     """
     table: dict[str, dict[str, set[str]]] = {}
     by_addr: dict[str, dict[str, set[str]]] = {}
@@ -129,8 +129,8 @@ def _vip_domain_index() -> tuple[dict[str, dict[str, set[str]]], dict[str, dict[
                 continue
             if port and port != "0":
                 table.setdefault(f"{addr}#{port}", {}).setdefault(name, set()).add(port)
-            # 裸地址桶并入全部端口；#0 / 缺失归一成空集（透明发布无端口可展示）
-            by_addr.setdefault(addr, {}).setdefault(name, set()).add(port if port != "0" else "")
+            # 裸地址桶并入全部端口（含 #0，透明发布原样保留）；无端口写法记空占位
+            by_addr.setdefault(addr, {}).setdefault(name, set()).add(port)
     return table, by_addr
 
 
@@ -161,9 +161,9 @@ def compute_rows() -> tuple[list[dict], str]:
     """现算全量行（不含过滤），返回 ``(rows, computed_at)``。
 
     行字段：``group``（环境名）/ ``boundary_device``（命中的边界设备名）/ ``fqdns``
-    （域名列表，可空）/ ``vip_vs_ports``（该域名在 DomainAsset 里对应 VIP 记录的端口列表，可空）/
+    （域名列表，可空）/ ``vip_vs_ports``（该域名在 DomainAsset 里对应 VIP 记录的端口列表，可空；透明发布保留 0）/
     ``vip_target``（公网地址端口）/ ``inner_vip``（内网LTM VIP，空=公网 VIP
-    成员未命中 LB 资产）/ ``slb_targets``（内部SLB 列表）/ ``server_targets``（服务器地址端口列表）/
+    成员未命中 LB 资产）/ ``server_targets``（服务器地址端口列表）/
     ``external_targets``（外部地址端口列表，服务器列里地址非私网的成员）。
     """
     groups = _group_keywords()
@@ -215,17 +215,12 @@ def compute_rows() -> tuple[list[dict], str]:
         inner_keys = sorted(set(inner_keys)) or [""]
         for fqdn in fqdn_keys:
             for inner in inner_keys:
-                slb_targets: list[str] = []
                 server_targets = list(direct_servers)
                 external_targets = list(direct_externals)
                 if inner:
-                    # 二级级联：内网LTM VIP 的成员命中 LB 资产 → 内部SLB；未命中按地址公私分流
-                    # 命中资产的非全零 VIP（哪怕挂在非边界设备上）也算内部SLB，只有全零地址降为服务器
+                    # 内网LTM VIP 的成员不再展开，一律按地址公私分流到服务器 / 外部地址端口
                     for member in lb_by_key[inner][0]:
-                        member_addr = _member_addr(member)
-                        if member in lb_by_key and member_addr not in BOUNDARY_ZERO_ADDRESSES:
-                            slb_targets.append(member)
-                        elif _is_external_addr(member):
+                        if _is_external_addr(member):
                             external_targets.append(member)
                         else:
                             server_targets.append(member)
@@ -233,11 +228,10 @@ def compute_rows() -> tuple[list[dict], str]:
                     "group": env_name,
                     "boundary_device": ", ".join(sorted({h for h in vip_devices if h.upper() in host_env})),
                     "fqdns": [fqdn] if fqdn else [],
-                    # 剔除透明发布的空端口占位（#0 / 裸地址记录）
+                    # 空占位（域名资产无端口写法）不展示；透明发布的 #0 原样保留
                     "vip_vs_ports": sorted(port for port in domain_ports.get(fqdn, set()) if port),
                     "vip_target": vip_key,
                     "inner_vip": inner,
-                    "slb_targets": sorted(set(slb_targets)),
                     "server_targets": sorted(set(server_targets)),
                     "external_targets": sorted(set(external_targets)),
                 }
@@ -322,7 +316,7 @@ def _normalize_params(params: dict | None) -> dict:
 
 
 def filter_rows(rows: list[dict], params: dict | None) -> list[dict]:
-    """过滤：``group`` 命中环境名集合（多选，空=全部）；``search`` 匹配公网地址端口 / 域名 / 域名VS端口 / 内网LTM VIP / 内部SLB / 服务器地址 / 外部地址 / 边界设备。"""
+    """过滤：``group`` 命中环境名集合（多选，空=全部）；``search`` 匹配公网地址端口 / 域名 / 域名VS端口 / 内网LTM VIP / 服务器地址 / 外部地址 / 边界设备。"""
     parsed = _normalize_params(params)
     if parsed["groups"]:
         rows = [row for row in rows if row.get("group") in parsed["groups"]]
@@ -336,7 +330,6 @@ def filter_rows(rows: list[dict], params: dict | None) -> list[dict]:
             or term in row["boundary_device"].lower()
             or any(term in fqdn.lower() for fqdn in row["fqdns"])
             or any(term in port.lower() for port in row["vip_vs_ports"])
-            or any(term in target.lower() for target in row["slb_targets"])
             or any(term in target.lower() for target in row["server_targets"])
             or any(term in target.lower() for target in row["external_targets"])
         ]

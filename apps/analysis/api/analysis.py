@@ -194,7 +194,6 @@ BOUNDARY_EXPORT_COLUMNS: list[tuple[str, Callable[[dict], str], int]] = [
     ("域名VS端口", lambda row: ", ".join(row.get("vip_vs_ports") or []), 12),
     ("公网地址端口", lambda row: str(row.get("vip_target") or ""), 22),
     ("内网LTM VIP", lambda row: str(row.get("inner_vip") or ""), 22),
-    ("内部SLB", lambda row: ", ".join(row.get("slb_targets") or []), 26),
     ("服务器地址端口", lambda row: ", ".join(row.get("server_targets") or []), 40),
     ("外部地址端口", lambda row: ", ".join(row.get("external_targets") or []), 26),
 ]
@@ -221,7 +220,7 @@ def internet_boundary(request):
     """互联网资产统计：GET/POST /api/analysis/internet-boundary/?group=生产&group=测试&search=
 
     以分组边界设备（运行级配置 NETOPS_BOUNDARY_GROUP_KEYWORDS）的负载均衡 VIP 为基线，
-    反查域名并三级级联展开（公网VIP -> 内网LTM VIP -> 内部SLB / 服务器地址端口）。
+    反查域名并两级级联展开（公网VIP -> 内网LTM VIP -> 服务器 / 外部地址端口）。
     整表缓存在 Redis（无缓存自动现算）；POST 强制重算（统计按钮）。
     响应附 computed_at（上次计算时间）与 groups（分组选项）。
     """
@@ -240,7 +239,7 @@ def internet_boundary(request):
 def internet_boundary_export(request):
     """导出互联网资产统计：GET /api/analysis/internet-boundary/export/?group=&search=
 
-    列 = 环境 / 域名 / 域名VS端口 / 公网地址端口 / 内网LTM VIP / 内部SLB / 服务器 /
+    列 = 环境 / 域名 / 域名VS端口 / 公网地址端口 / 内网LTM VIP / 服务器 /
     外部地址端口，与页面一致；
     读缓存全量后一次性写出（过滤条件与列表接口一致）。
     """
