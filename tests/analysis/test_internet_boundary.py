@@ -25,8 +25,10 @@ def _seed_boundary_chain() -> None:
     - ``api.example.com`` 一条记录指向同一个边界 VIP ``10.10.10.10``（验证一 VIP 多域名）；
     - LTM ``vs_web`` 挂池（一个正常内网成员 + 一个 ``0.0.0.0`` 脏成员）；BR 上另有 ``vip_orphan``
       裸发布 VIP（无域名引用、挂池），验证无域名 VIP 保留且域名留空。
+    - BR 的发布条目 ``vip_`` / ``vip_orphan`` 端口写 ``0``（透明发布写法），大表按无端口处理、
+      ``vip_target`` 省略 ``#0`` 后缀。
     """
-    br = _device("BJ-HX-INT-BR-01", "firewall")
+    br = _device("BJ-HX-INT-BR01", "slb")
     other = _device("SH-OTHER-SLB-01", "slb")
     ltm = _device("SH-F5-LTM-01", "slb")
     # BR 上的发布条目不挂池（vip_）；同地址下游 LTM 的 vs_web 挂池。边界行直接从 BR 自己的 VS 展开，
@@ -49,9 +51,13 @@ def _seed_boundary_chain() -> None:
     # 记录值端口与 BR 发布条目一致（端口 0）；下游 vs_web 同地址不同端口，验证只沿边界 VS 自身链路展开
     LtmVirtualServer.objects.create(device=ltm, name="vs_web", vs_address="10.10.10.10", vs_port="80", protocol="tcp", mask="255.255.255.255", pool="pool_ltm")
     LtmVirtualServer.objects.create(device=ltm, name="vs_api", vs_address="10.10.10.10", vs_port="443", protocol="tcp", mask="255.255.255.255")
-    # BR 的透明发布池：成员指向下游 LTM 的 vs_web，链路经级联匹配跳到下游 LTM 再展开到内网成员
+    # BR 的透明发布池：成员指向下游 LTM 的 vs_web（同地址不同端口，验证自带端口 VS 不串兄弟 VS 的成员）
     LtmPool.objects.create(device=br, name="pool_bridged", mode="round-robin", monitors=[])
     LtmPoolMember.objects.create(device=br, pool_name="pool_bridged", name="to_ltm", address="10.10.10.10", port="80")
+    # BR 上同地址另挂一个带端口 VS（池成员端口不同）：验证 #443 行不会掺进 #80 的成员
+    LtmPool.objects.create(device=br, name="pool_bridged_443", mode="round-robin", monitors=[])
+    LtmPoolMember.objects.create(device=br, pool_name="pool_bridged_443", name="to_ltm443", address="10.10.10.10", port="443")
+    LtmVirtualServer.objects.create(device=br, name="vip_10_10_10_10_443", vs_address="10.10.10.10", vs_port="443", protocol="tcp", mask="255.255.255.255", pool="pool_bridged_443")
     # 裸发布 VIP：无任何域名引用，挂池（验证无域名 VIP 保留、域名留空、下一跳照常展开）
     LtmPool.objects.create(device=br, name="pool_orphan", mode="round-robin", monitors=[])
     LtmPoolMember.objects.create(device=br, pool_name="pool_orphan", name="to_internal", address="172.16.5.5", port="8080")
@@ -68,13 +74,15 @@ def _vip_rows(rows: list[dict], vip: str) -> list[dict]:
 
 @pytest.mark.django_db
 def test_boundary_keyword_selection():
-    """关键字默认 BR,LLB；只有关键字命中的设备才作为边界设备出现。"""
+    """关键字默认 INT-BR,INT-LLB 且限负载类型；只有关键字命中的负载设备才作为边界设备出现。"""
     _seed_boundary_chain()
-    assert set(_boundary_keywords()) == {"BR", "LLB"}
+    assert set(_boundary_keywords()) == {"INT-BR", "INT-LLB"}
 
+    # TEST-LLB01 含 LLB 子串但不含 INT-LLB 整段，不应入选（防测试环境混入）
+    _device("BJ-HX-TEST-LLB01", "slb")
     rows = build_boundary_rows()
     devices = {row["boundary_devices"] for row in rows if row["boundary_devices"]}
-    assert devices == {"BJ-HX-INT-BR-01"}
+    assert devices == {"BJ-HX-INT-BR01"}
     # 非边界设备上的 VIP 不出边界行
     assert not _vip_rows(rows, "10.10.10.99")
 
@@ -109,17 +117,19 @@ def test_boundary_rows_walk_gtm_to_ltm_to_member():
     _seed_boundary_chain()
     www = [row for row in build_boundary_rows() if row["vip"] == "10.10.10.10" and row["fqdn"] == "www.example.com"]
     assert www
-    # BR 的 pool_bridged 只有一个成员 to_ltm，终点就是它自身（不再级联到下游 LTM 的 192.168.10.10）
-    targets = {row["final_target"] for row in www}
-    assert targets == {"10.10.10.10#80"}
-    assert not any(target.startswith("0.0.0.0") for target in targets)
-    assert not any(row["final_target"] == "192.168.10.10#8080" for row in www)
-    row = www[0]
+    # 仅无端口 VS 借兄弟 VS 作种子：无端口行（vip_target 省略 #0）展开同地址候选 VS（vip_ 与
+    # #443，兄弟不含非边界设备的 VS）；自带端口的 #443 VS 只展开自己的成员、不掺 #80，
+    # 且其成员与无端口行重复，被 (vip, fqdn, final_target) 去重（键不含端口）合并到无端口行名下
+    by_target: dict[str, set[str]] = {}
+    for row in www:
+        by_target.setdefault(row["vip_target"], set()).add(row["final_target"])
+    assert by_target == {"10.10.10.10": {"10.10.10.10#80", "10.10.10.10#443"}}
+    assert not any(target.startswith("0.0.0.0") for targets in by_target.values() for target in targets)
+    row = next(r for r in www if r["vip_target"] == "10.10.10.10")
     # 精简口径只剩 VIP / 域名 / 内网地址三列，链路中间级与负责人列已去掉
     assert row["vip"] == "10.10.10.10"
-    assert row["vip_target"] == "10.10.10.10#0"
     # 内部字段（boundary_devices / final_type / asset_scope）仍保留供排序与对账
-    assert row["boundary_devices"] == "BJ-HX-INT-BR-01"
+    assert row["boundary_devices"] == "BJ-HX-INT-BR01"
     assert row["final_type"] == "member"
     # 边界 VIP 行内外网按来源 GTM 设备分组判定（未配外网GTM 分组 → 内网）
     assert row["asset_scope"] == DomainAsset.SCOPE_INTERNAL
@@ -135,7 +145,7 @@ def test_boundary_filters():
     subset = _filter_boundary_rows(rows, {"search": "www.example.com"})
     assert subset and all("www.example.com" in row["fqdn"] for row in subset)
 
-    assert _filter_boundary_rows(rows, {"search": "10.10.10.10#0"})
+    assert _filter_boundary_rows(rows, {"search": "10.10.10.10"})
     assert not _filter_boundary_rows(rows, {"search": "不存在"})
 
     # 页面已去掉 scope / 边界设备过滤器：传入也不参与过滤

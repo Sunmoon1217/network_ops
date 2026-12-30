@@ -2,7 +2,8 @@
 
 与 ``internet_soft``（域名驱动、自上而下）相反，本页以 ``Device.hostname`` 命中
 ``BR`` / ``LLB`` 关键字的边界设备为基准，取其**非全零 VIP**（排除 ``0.0.0.0`` / ``::``）
-作为「边界可达 VIP」集；再按归一地址反查引用它的域名（GTM 池成员 → GTM 虚拟服务器
+作为「边界可达 VIP」集（关键字默认 ``INT-BR`` / ``INT-LLB``，排除测试环境与 PBR 误命中）；
+再按归一地址反查引用它的域名（GTM 池成员 → GTM 虚拟服务器
 ``ip_address``，即 DNS 记录值），未命中域名的 VIP 也保留（域名列留空，人工补全）。
 「内网地址」列直接取边界 VS 自己池成员的 ``地址#端口``（下一跳），不沿链路级联到最终
 内网终点。
@@ -32,6 +33,14 @@ from core import config
 # 边界 VIP 地址的「全零」哨兵：IPv4 / IPv6 的默认（全零）地址都不携带具体可达信息，必须排除
 BOUNDARY_ZERO_ADDRESSES = frozenset({"0.0.0.0", "::"})
 
+# VS 端口的「无端口」哨兵：透明发布条目常把端口写 0，与空串同等对待（Python 里 "0" 是真值，不能直接判）
+NO_PORT_SENTINELS = frozenset({"", "0"})
+
+
+def _has_vs_port(virtual: LtmVirtualServer) -> bool:
+    """VS 是否携带有效端口：空串与 ``0``（透明发布条目的无端口写法）都算无端口。"""
+    return str(virtual.vs_port or "").strip() not in NO_PORT_SENTINELS
+
 
 class _BoundaryIndex(_AssetIndex):
     """边界分析索引：在软资产索引基础上加两张反查表。
@@ -39,8 +48,8 @@ class _BoundaryIndex(_AssetIndex):
     - ``vip_to_fqdns``：归一地址 → 引用它的归一 FQDN 集合。来源是
       ``GtmWideip → GtmPool → members → GtmVServer.ip_address``（即 DNS 记录值），
       用于「VIP → 域名」反查，覆盖一个 VIP 命中多个域名的情况。
-    - ``boundary_device_ids``：``Device.hostname`` 命中边界关键字（默认 BR / LLB）的
-      设备 id 集合，边界 VIP 只从这些设备上的 LTM 虚拟服务器取。
+    - ``boundary_device_ids``：``Device.hostname`` 命中边界关键字（默认 INT-BR / INT-LLB）且设备
+      类型为负载（slb / gslb）的设备 id 集合，边界 VIP 只从这些设备上的 LTM 虚拟服务器取。
     """
 
     def __init__(self) -> None:
@@ -72,19 +81,27 @@ class _BoundaryIndex(_AssetIndex):
 
 
 def _boundary_keywords() -> tuple[str, ...]:
-    """边界设备关键字：运行级配置 ``NETOPS_BOUNDARY_HOST_KEYWORDS``（逗号 / 顿号分隔），默认 BR / LLB。"""
+    """边界设备关键字：运行级配置 ``NETOPS_BOUNDARY_HOST_KEYWORDS``（逗号 / 顿号分隔），默认 INT-BR / INT-LLB。
+
+    用带连字符的整段而不是裸 BR / LLB：TEST-LLB01（测试环境）与 EDGE-PBR01（PBR 含 BR
+    子串）都会被子串匹配误命中，整段才贴边界命名规范。
+    """
     raw = config.get_str("NETOPS_BOUNDARY_HOST_KEYWORDS")
     parts = raw.replace("，", ",").replace("、", ",").split(",")
     return tuple(part.strip() for part in parts if part.strip())
 
 
 def _boundary_device_ids() -> set[int]:
-    """``Device.hostname`` 命中任一关键字的边界设备 id 集合。"""
+    """``Device.hostname`` 命中任一关键字的**负载类**（slb / gslb）设备 id 集合。
+
+    负载配置（LTM VS / 池）只存在于负载均衡设备上；BR 关键字会同时命中防火墙等设备，
+    防火墙行里的 ``LtmVirtualServer`` 是另一台 LLB 配置的解析归属，不作边界基准。
+    """
     from assets.models import Device
 
     ids: set[int] = set()
     for keyword in _boundary_keywords():
-        ids |= set(Device.objects.filter(hostname__icontains=keyword).values_list("id", flat=True))
+        ids |= set(Device.objects.filter(hostname__icontains=keyword, device_type__in=("slb", "gslb")).values_list("id", flat=True))
     return ids
 
 
@@ -184,9 +201,11 @@ def build_boundary_rows(params: dict | None = None) -> list[dict]:
     for virtual in candidates:
         normalized = _normalize_ip(virtual.vs_address)
         fqdns = index.vip_to_fqdns.get(normalized, set())
-        vip_target = f"{virtual.vs_address}#{virtual.vs_port}" if virtual.vs_port else str(virtual.vs_address)
+        vip_target = f"{virtual.vs_address}#{virtual.vs_port}" if _has_vs_port(virtual) else str(virtual.vs_address)
         vip_devices = str(virtual.device.hostname)
-        siblings = siblings_by_addr.get(normalized) or [virtual]
+        # 仅无端口 VS（如端口 0 的透明发布条目）才借用同归一地址的边界 VS 作种子；
+        # 自带端口的 VS 只展开自己，否则同地址其他端口的池成员会串进本行（如 #443 掺进 #80 成员）
+        siblings = siblings_by_addr.get(normalized) or [virtual] if not _has_vs_port(virtual) else [virtual]
         # 未命中任何域名的 VIP 也保留：域名与内外网留空，下一跳照常展开（空串天然不命中外网分组）
         fqdn_wideips = [(f, index.wideips_by_fqdn.get(f, [])) for f in sorted(fqdns)]
         fqdn_wideips = [(f, w) for f, w in fqdn_wideips if w] or [("", [])]

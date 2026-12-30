@@ -163,8 +163,8 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         "NETOPS_BOUNDARY_HOST_KEYWORDS",
         "runtime",
         "str",
-        "BR,LLB",
-        "边界驱动大表（internet-boundary）识别边界设备的 ``Device.hostname`` 关键字，逗号分隔、大小写不敏感（命中任一即边界设备）",
+        "INT-BR,INT-LLB",
+        "边界驱动大表（internet-boundary）识别边界设备的 ``Device.hostname`` 关键字，逗号分隔、大小写不敏感（命中任一即边界设备）；用带连字符整段防 TEST-LLB / PBR 误命中",
         "soft_asset",
     ),
 )
