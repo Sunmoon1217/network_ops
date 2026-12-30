@@ -105,24 +105,13 @@ def _search_combinations(name: list[list[str]] | None, key_: list[str] | None) -
     return [dict(combo) for combo in product(*groups)]
 
 
-def _monitored_flag(zapi, enabled: bool) -> int | bool:
-    """``trigger.get`` 的 ``monitored`` 开关值：Zabbix 5.x 用整数 1，6.x 起用布尔 true。
-
-    Zabbix 5.0 文档里 ``monitored`` 是 flag 类型（传了非 null 即为真），5.x 沿用 0/1 口径。
-    """
-    return 1 if enabled and _api_major_version(zapi) == 5 else enabled
-
-
-async def _trigger_map(triggerids: list[str], *, monitored: bool = True) -> dict[str, tuple[ZAPITrigger, ZAPIHost | None]]:
-    """一次批量取触发器（默认 ``monitored`` 过滤：启用且属于受监控主机的触发器），按 triggerid 建映射。
+async def _trigger_map(triggerids: list[str]) -> dict[str, tuple[ZAPITrigger, ZAPIHost | None]]:
+    """一次批量取触发器（``monitored`` 过滤：启用且属于受监控主机的触发器），按 triggerid 建映射。
 
     无关联主机时 host 为 None。
     """
     zapi = await get_zapi()
-    params: dict[str, Any] = {"triggerids": triggerids}
-    if monitored:
-        params["monitored"] = _monitored_flag(zapi, True)
-    triggers = await zapi.trigger_get(**params)
+    triggers = await zapi.trigger_get(triggerids=triggerids, monitored=True)
     # hosts 已在 schemas 声明为 list[ZAPIHost]，pydantic 完成嵌套实例化
     return {trigger.triggerid: (trigger, trigger.hosts[0] if trigger.hosts else None) for trigger in triggers}
 
@@ -200,53 +189,6 @@ async def items(
     return collected
 
 
-def _api_major_version(zapi) -> int | None:
-    """读 Zabbix API 主版本号；取不到按新版处理（返回 None，不回退到旧参数）。
-
-    ``APIVersion.major`` 是 ``5.0`` / ``5.4`` 这类浮点（主.次），取整得到主版本；
-    测试或异常对象没有 ``major`` 时尝试按版本串首段解析。
-    """
-    try:
-        version = zapi.api_version()
-    except Exception:
-        logger.warning("Zabbix API 版本获取失败，按新版 problem.get 参数处理", exc_info=True)
-        return None
-    major = getattr(version, "major", None)
-    if major is not None:
-        try:
-            return int(major)
-        except (TypeError, ValueError):
-            pass
-    try:
-        return int(str(version).split(".", 1)[0])
-    except (TypeError, ValueError):
-        logger.warning("无法解析 Zabbix API 版本: %r", version)
-        return None
-
-
-async def _legacy_problem_rows(zapi, params: dict[str, Any], *, min_severity: int | None, limit: int | None) -> list[ZAPIProblem]:
-    """Zabbix 5.x 的 ``problem.get``：``severity`` 是单值枚举（0-5）、``acknowledged`` / ``suppressed`` 是枚举（0/1）。
-
-    5.x 不支持 ``severities`` 数组，按严重级别并发查询后合并（不去重会造成重复事件）。
-    任一级别查询失败直接上抛，避免部分级别缺失让告警数少报。
-    """
-    severities = list(range(0 if min_severity is None else min_severity, 6))
-    query: dict[str, Any] = {"acknowledged": 0, "suppressed": 0}
-    if limit is not None:
-        query["limit"] = limit
-    results = await gather(*(zapi.problem_get(**query, severity=severity, **params) for severity in severities), return_exceptions=True)
-    rows: list[ZAPIProblem] = []
-    seen: set[str] = set()
-    for batch in results:
-        if isinstance(batch, BaseException):
-            raise batch
-        for row in batch:
-            if row.eventid not in seen:
-                seen.add(row.eventid)
-                rows.append(row)
-    return rows[:limit] if limit is not None else rows
-
-
 async def problems(
     group: str | None = None,
     *,
@@ -260,29 +202,24 @@ async def problems(
 
     主机组优先于主机；四者皆空或名称解析不到时抛 ``ValueError``，避免空
     ``groupids`` / ``hostids`` 导致全量查询。未确认 / 非维护期 / 严重级别分别走
-    ``problem.get`` 的 ``acknowledged`` / ``suppressed`` / ``severities`` 参数，
-    由 Zabbix 侧过滤。``min_severity`` 默认 2（警告及以上），None 表示不过滤。
-    取触发器时用 ``monitored`` 过滤（只取启用且属于受监控主机的触发器），再按结果只保留
-    命中受监控触发器的问题（即正常的 eventid）；关联不到受监控触发器的问题丢弃。
-
-    Zabbix 5.x 兼容：5.x 的 ``problem.get`` 用单值 ``severity``（enum 0-5）与整数
-    ``acknowledged`` / ``suppressed``（enum 0/1），走 :func:`_legacy_problem_rows` 按级别合并；
-    ``trigger.get`` 的 ``monitored`` 在 5.x 传整数 1。
+    ``problem.get`` 的 ``acknowledged`` / ``suppressed`` / ``severities`` 参数（Zabbix 5.0–8.0
+    官方文档口径一致：boolean + integer/array），由 Zabbix 侧过滤。``min_severity`` 默认 2
+    （警告及以上），None 表示不过滤。取触发器时用 ``monitored`` 过滤（flag：只取启用且属于
+    受监控主机的触发器），再按结果只保留命中受监控触发器的问题（即正常的 eventid）；关联不到
+    受监控触发器的问题丢弃。
     """
     params: dict[str, Any] = dict(await _resolve_scope(group=group, groupids=groupids, host=host, hostids=hostids))
     if not params:
         raise ValueError("需提供主机组或主机（名称或ID），无法获取问题列表")
 
+    query: dict[str, Any] = {"acknowledged": False, "suppressed": False}
+    if limit is not None:
+        query["limit"] = limit
+    if min_severity is not None:
+        query["severities"] = list(range(min_severity, 6))  # 严重级别 0-5：未分类/信息/警告/一般/高/灾难
+
     zapi = await get_zapi()
-    if _api_major_version(zapi) == 5:
-        rows = await _legacy_problem_rows(zapi, params, min_severity=min_severity, limit=limit)
-    else:
-        query: dict[str, Any] = {"acknowledged": False, "suppressed": False}
-        if limit is not None:
-            query["limit"] = limit
-        if min_severity is not None:
-            query["severities"] = list(range(min_severity, 6))  # 严重级别 0-5：未分类/信息/警告/一般/高/灾难
-        rows = await zapi.problem_get(**query, **params)
+    rows = await zapi.problem_get(**query, **params)
 
     triggers = await _trigger_map(sorted({row.objectid for row in rows})) if rows else {}
 
@@ -363,7 +300,7 @@ async def triggers_by_ids(
     zapi = await get_zapi()
     params: dict[str, Any] = {"triggerids": ids}
     if monitored:
-        params["monitored"] = _monitored_flag(zapi, True)
+        params["monitored"] = True
     if select_dependencies:
         params["selectDependencies"] = "extend"
     return await zapi.trigger_get(**params)
