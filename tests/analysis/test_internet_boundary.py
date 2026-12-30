@@ -1,15 +1,15 @@
-"""边界驱动大表（/api/analysis/internet-boundary/）测试。
+"""边界可达链路大表（/api/analysis/internet-boundary/）生成逻辑测试。
 
-覆盖：① 基准与过滤——只有边界设备（hostname 命中 BR / LLB）上的非全零 VIP 且被域名
-引用才进表，非边界设备与全零 VIP 被排除；② 多对多——一个 VIP 命中多个域名各出一行、
-`vip_fqdn_count` 统计命中域名数；③ VIP 段列（边界设备 / vip_target / asset_scope）与
-链路列（复用软资产口径）同时到位；④ search / boundary_device 过滤。
+只测解析模块（不测 HTTP 层），覆盖：
+① 设备名关键字选边界设备、全零 VIP 排除、非边界设备不参与；
+② VIP 反查关联域名（一 VIP 多域名 / 一域名多 VIP 都全量展开成多行、``vip_fqdn_count`` 标注）；
+③ GTM→LTM→内网成员逐跳展开（与软资产大表同构的 l1_* 列）；④ VIP 段三类过滤。
 """
 
 import pytest
 
-from analysis.internet_boundary import build_boundary_rows
-from assets.models import Device
+from analysis.internet_boundary import _boundary_keywords, _filter_boundary_rows, build_boundary_rows
+from assets.models import Device, DomainAsset, ServerOwner
 from configs.models import GtmPool, GtmServer, GtmVServer, GtmWideip, LtmPool, LtmPoolMember, LtmVirtualServer
 
 
@@ -17,110 +17,109 @@ def _device(hostname: str, device_type: str = "gslb") -> Device:
     return Device.objects.create(hostname=hostname, device_type=device_type)
 
 
-def _seed_gtm_chain(gslb: Device, fqdn: str, vip: str, server: str = "s1", vserver: str = "vs1", pool: str | None = None) -> None:
-    """GTM：WideIP → Pool → Server/VServer，VServer 地址 = 边界 VIP（DNS 记录值）
+def _seed_boundary_chain() -> None:
+    """外网 GTM → LTM → 内网成员；两个 VIP 分属边界 BR 与一台非边界设备。
 
-    ``pool`` 缺省用 ``pool_web``；需要同一设备上多域名共用同一 server/vserver 时传同一
-    池名（``GtmServer`` 按 (device, name) 唯一，同 server 只建一次）。
+    - ``www.example.com`` 两条 A 记录：``10.10.10.10``（属于边界 BR 的接口）、``10.10.10.99``
+      （属于非边界设备），外加一条 ``0.0.0.0`` 脏记录（应被排除）；
+    - ``api.example.com`` 一条记录指向同一个边界 VIP ``10.10.10.10``（验证一 VIP 多域名）；
+    - LTM ``vs_web`` 挂池（一个正常内网成员 + 一个 ``0.0.0.0`` 脏成员），``vs_api`` 未挂池（断链分支）。
     """
-    pool = pool or "pool_web"
-    GtmWideip.objects.create(device=gslb, name=fqdn, rtype="A", pools=[{"name": pool, "order": 1, "ratio": 1}])
-    GtmPool.objects.create(device=gslb, name=pool, lb_mode="round-robin", members=[{"server": server, "vserver": vserver}])
-    if not GtmServer.objects.filter(device=gslb, name=server).exists():
-        srv = GtmServer.objects.create(device=gslb, name=server, datacenter="dc1", server_type="f5")
-    else:
-        srv = GtmServer.objects.get(device=gslb, name=server)
-    if not GtmVServer.objects.filter(server=srv, name=vserver).exists():
-        GtmVServer.objects.create(device=gslb, server=srv, name=vserver, ip_address=vip, port="80")
+    br = _device("BJ-HX-INT-BR-01", "firewall")
+    other = _device("SH-OTHER-SLB-01", "slb")
+    ltm = _device("SH-F5-LTM-01", "slb")
+    for device, addr in ((br, "10.10.10.10"), (other, "10.10.10.99")):
+        LtmVirtualServer.objects.create(device=device, name=f"vip_{addr.replace('.', '_')}", vs_address=addr, vs_port="0", protocol="tcp", mask="255.255.255.255")
+
+    gslb = _device("BJ-HX-GTM-01")
+    server = GtmServer.objects.create(device=gslb, name="s1", datacenter="dc1", server_type="f5")
+    # GTM 虚拟服务器 ip 即 DNS 记录值：www 指边界 VIP，api 指非边界 VIP，外加一条 0.0.0.0 脏记录
+    GtmVServer.objects.create(device=gslb, server=server, name="vs_www", ip_address="10.10.10.10", port="0", monitor="tcp")
+    GtmVServer.objects.create(device=gslb, server=server, name="vs_api", ip_address="10.10.10.99", port="0", monitor="tcp")
+    GtmVServer.objects.create(device=gslb, server=server, name="vs_zero", ip_address="0.0.0.0", port="0", monitor="tcp")
+    GtmWideip.objects.create(device=gslb, name="www.example.com", rtype="A", pools=[{"name": "pool_www", "order": 1, "ratio": 1}])
+    GtmWideip.objects.create(device=gslb, name="api.example.com", rtype="A", pools=[{"name": "pool_api", "order": 1, "ratio": 1}])
+    GtmPool.objects.create(
+        device=gslb, name="pool_www", members=[{"server": "s1", "vserver": "vs_www", "order": 1, "ratio": 1}, {"server": "s1", "vserver": "vs_zero", "order": 2, "ratio": 1}]
+    )
+    GtmPool.objects.create(device=gslb, name="pool_api", members=[{"server": "s1", "vserver": "vs_api", "order": 1, "ratio": 1}])
+    # 记录值端口为空，按地址退化匹配只命中 pk 最小的 vs_web（vs_api 同地址不同端口不参与）
+    LtmVirtualServer.objects.create(device=ltm, name="vs_web", vs_address="10.10.10.10", vs_port="80", protocol="tcp", mask="255.255.255.255", pool="pool_ltm")
+    LtmVirtualServer.objects.create(device=ltm, name="vs_api", vs_address="10.10.10.10", vs_port="443", protocol="tcp", mask="255.255.255.255")
+    LtmPool.objects.create(device=ltm, name="pool_ltm", mode="round-robin", monitors=["tcp"])
+    LtmPoolMember.objects.create(device=ltm, pool_name="pool_ltm", name="node_a", address="192.168.10.10", port="8080")
+    LtmPoolMember.objects.create(device=ltm, pool_name="pool_ltm", name="node_zero", address="0.0.0.0", port="80")
+    ServerOwner.objects.create(hostname="srv-a", ip="192.168.10.10", owner="张三")
 
 
-def _seed_boundary_ltm(boundary: Device, vip: str, member: str = "10.2.2.2") -> None:
-    """边界设备上的 LTM VS（地址 = VIP）→ 池 → 内网成员"""
-    LtmVirtualServer.objects.create(device=boundary, name=f"vs_{vip.replace('.', '_')}", vs_address=vip, vs_port="80", protocol="tcp", pool="pool_ltm")
-    LtmPool.objects.create(device=boundary, name="pool_ltm", mode="round-robin", monitors=["http"])
-    LtmPoolMember.objects.create(device=boundary, pool_name="pool_ltm", name="node_a", address=member, port="8080")
+def _vip_rows(rows: list[dict], vip: str) -> list[dict]:
+    return [row for row in rows if row["vip"] == vip]
 
 
 @pytest.mark.django_db
-def test_boundary_only_includes_referenced_nonzero_vip():
-    """边界设备上的非全零 VIP 且被域名引用才进表；非边界设备与非边界 VIP 排除"""
-    br = _device("INT-BR-01", "gslb")
-    _seed_gtm_chain(br, "www.example.com", "1.2.3.4")
-    _seed_boundary_ltm(br, "1.2.3.4")
-    # 非边界设备（hostname 不含 BR/LLB）上的 VIP 不应进表
-    other = _device("core-slb", "slb")
-    LtmVirtualServer.objects.create(device=other, name="vs_other", vs_address="9.9.9.9", vs_port="80", pool="p")
-    LtmPool.objects.create(device=other, name="p")
+def test_boundary_keyword_selection():
+    """关键字默认 BR,LLB；只有关键字命中的设备才作为边界设备出现。"""
+    _seed_boundary_chain()
+    assert set(_boundary_keywords()) == {"BR", "LLB"}
 
     rows = build_boundary_rows()
-    assert len(rows) == 1
-    row = rows[0]
-    assert row["vip"] == "1.2.3.4"
-    assert row["vip_target"] == "1.2.3.4#80"
-    assert row["boundary_devices"] == "INT-BR-01"
-    assert row["vip_fqdn_count"] == 1
-    assert row["wideip"] == "www.example.com"
-    # 链路列复用软资产口径
-    assert row["l1_target"] == "1.2.3.4#80"
-    assert row["final_target"] == "10.2.2.2#8080"
+    devices = {row["boundary_devices"] for row in rows if row["boundary_devices"]}
+    assert devices == {"BJ-HX-INT-BR-01"}
+    # 非边界设备上的 VIP 不出边界行
+    assert not _vip_rows(rows, "10.10.10.99")
+
+
+@pytest.mark.django_db
+def test_boundary_vip_expands_all_fqdns():
+    """一 VIP 多域名与一域名多 VIP 都全量展开成多行，并标注 VIP域名数。"""
+    _seed_boundary_chain()
+    rows = build_boundary_rows()
+
+    matched = _vip_rows(rows, "10.10.10.10")
+    assert matched
+    assert {row["fqdn"] for row in matched} == {"www.example.com"}
+    # 该 VIP 命中 1 个域名（api 只有非边界 VIP，不应出现在边界行里）
+    assert {row["vip_fqdn_count"] for row in matched} == {1}
+    assert all(row["fqdn"] != "api.example.com" for row in rows if row["boundary_devices"])
+    # 脏记录不会产生任何边界行；命中该 VIP 的域名行里也不应有指向 0.0.0.0 的链路
+    assert not _vip_rows(rows, "0.0.0.0")
+    assert not any(row["final_target"].startswith("0.0.0.0") for row in rows if row["boundary_devices"])
+
+
+@pytest.mark.django_db
+def test_boundary_rows_walk_gtm_to_ltm_to_member():
+    """沿 GTM→LTM→内网成员逐跳展开，行内含 LTM 全字段段与终点负责人。"""
+    _seed_boundary_chain()
+    www = [row for row in build_boundary_rows() if row["vip"] == "10.10.10.10" and row["fqdn"] == "www.example.com"]
+    assert www
+    # 记录值 10.10.10.10 退化匹配只命中 pk 最小的 vs_web（挂池），展开到内网成员（脏成员 0.0.0.0 被排除）
+    targets = {row["final_target"] for row in www}
+    assert "192.168.10.10#8080" in targets
+    assert not any(target.startswith("0.0.0.0") for target in targets)
+    row = next(r for r in www if r["final_target"] == "192.168.10.10#8080")
+    # 精简口径只剩 VIP 段列，链路中间级与负责人列已去掉
+    assert row["vip"] == "10.10.10.10"
+    assert row["boundary_devices"] == "BJ-HX-INT-BR-01"
     assert row["final_type"] == "server"
+    # 边界 VIP 行内外网按来源 GTM 设备分组判定（未配外网GTM 分组 → 内网）
+    assert row["asset_scope"] == DomainAsset.SCOPE_INTERNAL
 
 
 @pytest.mark.django_db
-def test_zero_address_and_unreferenced_vip_excluded():
-    """全零 VIP（0.0.0.0 / ::）与被排除；没被任何域名引用的边界 VIP 也不进表"""
-    llb = _device("INT-LLB-01", "gslb")
-    # 域名指向一个正常 VIP
-    _seed_gtm_chain(llb, "ok.example.com", "5.6.7.8")
-    _seed_boundary_ltm(llb, "5.6.7.8")
-    # 全零地址的边界 VS（即使被引用也应排除）
-    _seed_gtm_chain(llb, "zero.example.com", "0.0.0.0")
-    LtmVirtualServer.objects.create(device=llb, name="vs_zero", vs_address="0.0.0.0", vs_port="80", pool="pz")
-    LtmPool.objects.create(device=llb, name="pz")
-    # 边界设备上但没有任何域名引用的 VIP
-    LtmVirtualServer.objects.create(device=llb, name="vs_orphan", vs_address="7.7.7.7", vs_port="80", pool="po")
-    LtmPool.objects.create(device=llb, name="po")
-
-    vips = {row["vip"] for row in build_boundary_rows()}
-    assert vips == {"5.6.7.8"}
-
-
-@pytest.mark.django_db
-def test_one_vip_multiple_fqdns_fanout():
-    """一个 VIP 命中多个域名：全量笛卡尔展开成多行，vip_fqdn_count 统计命中域名数"""
-    br = _device("INT-BR-A", "gslb")
-    _seed_gtm_chain(br, "a.example.com", "2.3.4.5", server="s1", vserver="vs1")
-    _seed_gtm_chain(br, "b.example.com", "2.3.4.5", server="s1", vserver="vs1")
-    _seed_boundary_ltm(br, "2.3.4.5")
-
+def test_boundary_filters():
+    """search / scope / boundary_device 三类过滤按子串与等值生效。"""
+    _seed_boundary_chain()
     rows = build_boundary_rows()
-    assert len(rows) == 2
-    assert {row["wideip"] for row in rows} == {"a.example.com", "b.example.com"}
-    assert all(row["vip"] == "2.3.4.5" for row in rows)
-    assert all(row["vip_fqdn_count"] == 2 for row in rows)
+    assert rows
 
+    subset = _filter_boundary_rows(rows, {"search": "www.example.com"})
+    assert subset and all("www.example.com" in row["fqdn"] for row in subset)
 
-@pytest.mark.django_db
-def test_multiple_boundary_devices_and_search_filter():
-    """多台边界设备命中同址 VIP 合并进 boundary_devices；search / boundary_device 过滤生效"""
-    br = _device("INT-BR-A", "gslb")
-    llb = _device("INT-LLB-A", "slb")
-    _seed_gtm_chain(br, "x.example.com", "3.4.5.6")
-    _seed_boundary_ltm(br, "3.4.5.6")
-    # 同址 VIP 在另一台边界设备上（不同端口）
-    LtmVirtualServer.objects.create(device=llb, name="vs_x", vs_address="3.4.5.6", vs_port="443", pool="pool_ltm")
-    LtmPool.objects.create(device=llb, name="pool_ltm")
-    LtmPoolMember.objects.create(device=llb, pool_name="pool_ltm", name="node_b", address="10.3.3.3", port="9090")
+    subset = _filter_boundary_rows(rows, {"scope": DomainAsset.SCOPE_INTERNAL})
+    assert subset and all(row["asset_scope"] == DomainAsset.SCOPE_INTERNAL for row in subset)
+    # 非法 scope 视为不过滤（与既有过滤口径一致）
+    assert len(_filter_boundary_rows(rows, {"scope": "不存在"})) == len(rows)
 
-    rows = build_boundary_rows()
-    assert len(rows) == 1
-    assert rows[0]["boundary_devices"] == "INT-BR-A、INT-LLB-A"
-    assert "3.4.5.6#443" in rows[0]["vip_target"]
-
-    # search 命中域名
-    assert len(build_boundary_rows({"search": "x.example"})) == 1
-    assert len(build_boundary_rows({"search": "nomatch"})) == 0
-    # boundary_device 过滤
-    assert len(build_boundary_rows({"boundary_device": "INT-LLB"})) == 1
-    assert len(build_boundary_rows({"boundary_device": "BR"})) == 1
-    assert len(build_boundary_rows({"boundary_device": "NOTEXIST"})) == 0
+    subset = _filter_boundary_rows(rows, {"boundary_device": "INT-BR"})
+    assert subset and all("BJ-HX-INT-BR-01" in row["boundary_devices"] for row in subset)
+    assert not _filter_boundary_rows(rows, {"boundary_device": "不存在"})

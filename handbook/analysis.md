@@ -379,6 +379,27 @@ GSLB 设备
   状态 / 监控）+ GTM 服务器（名 / 数据中心 / 监控 / 产品类型）+ GTM VS（名 / 地址端口 /
   监控 / 启用位）。
 
+### 边界可达链路大表（internet-boundary，2026-12）
+
+与软资产大表（域名驱动、自上而下）**反向**：以 `Device.hostname` 命中关键字（运行级配置
+`NETOPS_BOUNDARY_HOST_KEYWORDS`，默认 `BR,LLB`）的边界设备为基准，取其**非全零 VIP**
+（排除 `0.0.0.0` / `::`，且必须被某域名引用）→ 按归一地址反查引用它的域名
+（GTM 池成员 → GTM 虚拟服务器 `ip_address`，即 DNS 记录值）→ 复用软资产的
+`analyze_domain` / `build_soft_rows` 沿 GTM→LTM→内网成员展开。
+一 VIP 多域名 / 一域名多 VIP **全量笛卡尔展开成多行**（`vip_fqdn_count` 标注命中域名数），
+去重交给人工；不建快照表（现算 + 内存分页，`build_boundary_rows`）。
+
+- **链路索引剔除边界设备**（`_link_index`）：边界设备自己常有同地址的 VIP 条目，
+  `find_ltm_virtual` 按地址退化匹配会先命中自己（pk 更小）、链路终止在边界设备；
+  解析用的 LTM VS 索引只保留非边界设备，终点才是下游 LTM 的内网成员。
+- **全零防御**：GTM 记录值与 LTM 池成员里的 `0.0.0.0` / `::` 脏数据既不进 VIP 反查表、
+  也不产生链路行。
+- **精简口径（2026-12 定）**：只保留 7 列——边界设备 / VIP（`地址#端口`）/
+  VIP命中域名数 / 域名 / 内外网 / 内网地址（`final_target`）/ 终点类型；
+  软资产全字段链路列先去掉（人肉去重场景只需要这三段对应关系）。
+- 接口 `GET /api/analysis/internet-boundary/`（`search` / `scope` / `boundary_device`
+  三个过滤参数）与 `/export/` 出 xlsx；前端 `/tools/internet-boundary`。
+
 ## 设备组配置合并（`api/groups/common.py` + `groups/ltm` / `groups/gslb` / `groups/firewall`）
 
 三处共用一套组口径与合并信封，差异只在「同一条配置怎么认」与「冲突怎么取值」：

@@ -56,8 +56,13 @@ class _BoundaryIndex(_AssetIndex):
                 for entry in pool.members or []:
                     server_name, vs_name, _ = _parse_member_entry(entry)
                     vserver = self.find_vserver(server_name, vs_name)
-                    if vserver and vserver.ip_address:
-                        self.vip_to_fqdns.setdefault(_normalize_ip(vserver.ip_address), set()).add(fqdn)
+                    if not vserver or not vserver.ip_address:
+                        continue
+                    normalized = _normalize_ip(vserver.ip_address)
+                    # 全零记录值不携带可达信息，既不算边界 VIP 也不该进反查表（防脏数据）
+                    if not normalized or normalized in BOUNDARY_ZERO_ADDRESSES:
+                        continue
+                    self.vip_to_fqdns.setdefault(normalized, set()).add(fqdn)
 
         self.boundary_device_ids = _boundary_device_ids()
 
@@ -106,17 +111,34 @@ def _scope_for_wideips(wideips: list[GtmWideip], index: _BoundaryIndex) -> str:
     return DomainAsset.SCOPE_INTERNAL
 
 
-def _build_domain_result(index: _BoundaryIndex, fqdn: str, rtype: str, scope: str, wideips: list[GtmWideip]) -> dict:
+def _build_domain_result(index: _BoundaryIndex, link_index: _AssetIndex, fqdn: str, rtype: str, scope: str, wideips: list[GtmWideip]) -> dict:
     """为「VIP 反查出的域名」现场拼出与软资产 ``analyze_domain`` 同构的结果（不建 DomainAsset）。
 
     边界链路的域名来自 VIP 反查（GTM 记录值），未必已归并成 ``DomainAsset``；这里直接
     按归一 FQDN 取 wideip、构造一个轻量 domain 对象交给 ``analyze_domain``，让链路解析
-    与软资产大表完全同构。``rtype`` 取首个 wideip 的记录类型，``scope`` 由来源设备判定。
+    与软资产大表完全同构。``link_index`` 是剔除边界设备后的链路索引（防 VIP 自环）。
+    ``rtype`` 取首个 wideip 的记录类型，``scope`` 由来源设备判定。
     """
     domain = DomainAsset(fqdn=fqdn, rtype=rtype, scope=scope)
     domain.pk = None  # type: ignore[assignment]  # 内存对象，无落库主键
     domain.devices = sorted({str(wideip.device.hostname) for wideip in wideips})
-    return analyze_domain(domain, index)
+    return analyze_domain(domain, link_index)
+
+
+def _link_index(base: _BoundaryIndex) -> _AssetIndex:
+    """构造剔除边界设备后的链路索引（复用 base 已建好的其余索引）。
+
+    边界设备自身也可能有 VS 地址等于该 VIP（如 BR 上的透明发布条目），按地址退化
+    匹配会先命中自己（pk 更小）、链路终止在边界设备；边界大表要的是 VIP → 域名 →
+    **下游 LTM** → 内网终点，因此链路解析用的 LTM VS 索引只保留非边界设备。
+    """
+    link = _AssetIndex()
+    link.__dict__.update(base.__dict__)
+    link.ltm_virtuals = {key: [v for v in vs if v.device_id not in base.boundary_device_ids] for key, vs in base.ltm_virtuals.items()}
+    link.ltm_virtuals = {k: v for k, v in link.ltm_virtuals.items() if v}
+    link.ltm_virtuals_by_addr = {key: [v for v in vs if v.device_id not in base.boundary_device_ids] for key, vs in base.ltm_virtuals_by_addr.items()}
+    link.ltm_virtuals_by_addr = {k: v for k, v in link.ltm_virtuals_by_addr.items() if v}
+    return link
 
 
 def build_boundary_rows(params: dict | None = None) -> list[dict]:
@@ -128,8 +150,9 @@ def build_boundary_rows(params: dict | None = None) -> list[dict]:
     「一个公网 IP 对应多个域名」）。同一 VIP 命中多个域名会各出一行，多对多靠多行
     表达、去重交给人工。过滤参数 ``search`` / ``scope`` / ``boundary_device`` 作用于 VIP 段。
     """
-    params = params or {}
+    params = _normalize_params(params or {})
     index = _BoundaryIndex()
+    link_index = _link_index(index)
 
     # 按归一 VIP 分组边界设备上的候选虚拟服务器，一个地址一行 VIP 段（多端口同归该地址）
     vips: dict[str, dict] = {}
@@ -157,32 +180,58 @@ def build_boundary_rows(params: dict | None = None) -> list[dict]:
             wideips = index.wideips_by_fqdn.get(fqdn, [])
             if not wideips:
                 continue
+            # 域名展示名取 wideip 名（内存 domain 无 ci 关联，软资产行的 fqdn 靠 ci.name 会是空）
+            display_fqdn = str(wideips[0].name or "").strip().rstrip(".").lower() or fqdn
             rtype = str(wideips[0].rtype or "")
             scope = _scope_for_wideips(wideips, index)
-            result = _build_domain_result(index, fqdn, rtype, scope, wideips)
-            for row in build_soft_rows(result):
-                row["vip"] = group["vip"]
-                row["vip_target"] = vip_target
-                row["vip_fqdn_count"] = len(fqdns)
-                row["boundary_devices"] = vip_devices
-                row["asset_scope"] = scope
-                rows.append(row)
+            result = _build_domain_result(index, link_index, fqdn, rtype, scope, wideips)
+            # 精简口径：只保留边界 VIP / 域名 / VIP 对应的内网终点，其余软资产大表列先去掉
+            for soft_row in build_soft_rows(result):
+                # 脏池成员（0.0.0.0 / :: 不携带可达信息）不产生链路行
+                if soft_row.get("final_ip") in BOUNDARY_ZERO_ADDRESSES:
+                    continue
+                rows.append(
+                    {
+                        "vip": group["vip"],
+                        "vip_target": vip_target,
+                        "vip_fqdn_count": len(fqdns),
+                        "boundary_devices": vip_devices,
+                        "fqdn": display_fqdn,
+                        "asset_scope": scope,
+                        "final_target": soft_row.get("final_target") or "",
+                        "final_type": soft_row.get("final_type") or "",
+                    }
+                )
 
-    return _filter_boundary_rows(rows, params)
+    deduped: list[dict] = []
+    seen: set[tuple] = set()
+    for row in rows:
+        key = (row["vip"], row["fqdn"], row["final_target"])
+        if key not in seen:
+            seen.add(key)
+            deduped.append(row)
+    deduped.sort(key=lambda row: (row["boundary_devices"], row["vip"], row["fqdn"], row["final_target"]))
+    return _filter_boundary_rows(deduped, params)
+
+
+def _normalize_params(params: dict) -> dict:
+    """查询参数归一：三个过滤参数都 strip，空串视为不过滤。"""
+    return {key: str(params.get(key) or "").strip() for key in ("search", "scope", "boundary_device")}
 
 
 def _filter_boundary_rows(rows: list[dict], params: dict) -> list[dict]:
     """VIP 段过滤：``scope``（内外网）/ ``boundary_device``（边界设备主机名）/ ``search``（域名 / VIP）。"""
-    scope = (params.get("scope") or "").strip()
+    params = _normalize_params(params)
+    scope = params.get("scope")
     if scope in (DomainAsset.SCOPE_INTERNAL, DomainAsset.SCOPE_EXTERNAL):
         rows = [row for row in rows if row["asset_scope"] == scope]
 
-    device = (params.get("boundary_device") or "").strip()
+    device = params.get("boundary_device")
     if device:
         rows = [row for row in rows if device.lower() in row["boundary_devices"].lower()]
 
-    term = (params.get("search") or "").strip().lower()
+    term = params.get("search").lower()
     if term:
-        rows = [row for row in rows if term in row["wideip"].lower() or term in row["vip"].lower() or term in row["vip_target"].lower()]
+        rows = [row for row in rows if term in row["fqdn"].lower() or term in row["vip"].lower() or term in row["vip_target"].lower()]
 
     return rows
