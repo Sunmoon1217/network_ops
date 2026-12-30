@@ -17,7 +17,7 @@ from configs.parsers.factory import ParserFactory
 from configs.savers.firewall import ServiceSaver
 from configs.savers.interface import InterfaceSaver
 from configs.savers.lb import LBSnatSaver
-from configs.savers.registry import get_savers_for_config
+from configs.savers.registry import build_saver_payloads, get_savers_for_config
 from configs.savers.routing import VrfSaver
 from core.repo import get_config
 from ingest.pipeline import run_config_pipeline
@@ -64,6 +64,16 @@ def test_get_savers_for_config_skips_unregistered_keys():
     savers = get_savers_for_config("switch", {"hostname": "x", "version": "y", "vlans": []})
 
     assert [keys for keys, _ in savers] == [["vlans"]]
+
+
+def test_build_saver_payloads_attaches_extra_keys():
+    """辅助键（如 slb 的 tmc）必须随所属 Saver 的 payload 一起下发，供交叉引用回填"""
+    config_json = {"virtuals": [{"name": "/Common/vs1"}], "tmc": [{"name": "/Common/vs1_VS_TMC_OBJ", "tmc_address": "1.2.3.4"}], "pools": [{"name": "/Common/p1"}]}
+    payloads = build_saver_payloads("slb", config_json)
+    by_saver = {type(saver).__name__: payload for saver, payload in payloads}
+
+    assert "tmc" in by_saver["LBVirtualServerSaver"]
+    assert "tmc" not in by_saver["LBPoolSaver"]
 
 
 # ---------- 可诊断性 ----------

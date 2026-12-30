@@ -33,6 +33,22 @@ def get_savers_for_config(device_type: str, config_json: dict) -> list[tuple[lis
     return [(keys, saver_cls()) for saver_cls, keys in grouped.items()]
 
 
+# 除注册 key 外还要随 payload 附带的辅助键：值本身不写库，仅供 Saver 交叉引用。
+# tmc 是 F5 TMC 形态 VS 的地址来源，LBVirtualServerSaver 靠它回填无 destination 的 VS。
+EXTRA_PAYLOAD_KEYS: dict[str, dict[str, tuple[str, ...]]] = {"slb": {"LBVirtualServerSaver": ("tmc",)}}
+
+
+def get_saver_payload_keys(device_type: str, config_json: dict) -> list[tuple[list[str], BaseSaver]]:
+    """在 :func:`get_savers_for_config` 基础上追加该 Saver 的辅助键（不改变命中判断）。"""
+    extra = EXTRA_PAYLOAD_KEYS.get(device_type, {})
+    result: list[tuple[list[str], BaseSaver]] = []
+    for keys, saver in get_savers_for_config(device_type, config_json):
+        names = extra.get(type(saver).__name__, ())
+        merged = keys + [key for key in names if key not in keys and config_json.get(key)]
+        result.append((merged, saver))
+    return result
+
+
 def build_saver_payloads(device_type: str, config_json: dict) -> list[tuple[BaseSaver, dict]]:
     """按 Saver 分组，返回 ``(saver 实例, 该 Saver 应该看到的 payload)``。
 
@@ -40,7 +56,7 @@ def build_saver_payloads(device_type: str, config_json: dict) -> list[tuple[Base
     规则见 handbook/ingest.md
     """
     payloads: list[tuple[BaseSaver, dict]] = []
-    for keys, saver in get_savers_for_config(device_type, config_json):
+    for keys, saver in get_saver_payload_keys(device_type, config_json):
         payload = {key: config_json[key] for key in keys if config_json.get(key)}
         if payload:
             payloads.append((saver, payload))
