@@ -146,8 +146,10 @@ export interface InternetBoundaryRow {
     inner_vip: string
     /** 内部SLB 列表（ip#port） */
     slb_targets: string[]
-    /** 服务器地址端口列表（ip#port） */
+    /** 服务器地址端口列表（ip#port，私网地址或未命中资产的成员） */
     server_targets: string[]
+    /** 外部地址端口列表（ip#port，地址非私网且不是另一个负载 VIP 的成员） */
+    external_targets: string[]
 }
 
 /** 互联网资产统计列表接口响应：整表分页 + 上次计算时间 + 分组过滤器选项 */

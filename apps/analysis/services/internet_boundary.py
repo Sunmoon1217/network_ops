@@ -8,6 +8,7 @@
 成员再查一次，命中记**内部SLB**、未命中记**服务器地址端口**。固定三级，不再往下。
 
 行粒度 = 公网VIP × 域名 × 内网LTM VIP；一行的服务器列合并成 ``地址#端口`` 列表。
+服务器地址端口里再分流一列「外部地址端口」：未命中 LB 资产且地址非私网（IPv4/IPv6 private）的成员落这列（与服务器列互斥）。
 
 env 覆盖走同名的 JSON 串（``NETOPS_BOUNDARY_GROUP_KEYWORDS='{"生产": [...]}'``）。
 结果整表缓存在 Redis（一份全量行，group / search 过滤在读取侧内存做）：无缓存时读请求触发
@@ -16,6 +17,7 @@ env 覆盖走同名的 JSON 串（``NETOPS_BOUNDARY_GROUP_KEYWORDS='{"生产": [
 列口径与缓存细节见 handbook/analysis.md。
 """
 
+import ipaddress
 import json
 from logging import getLogger
 
@@ -135,12 +137,31 @@ def _split_members(members: list) -> list[str]:
     return [str(member).strip() for member in members if str(member or "").strip()] if isinstance(members, list) else []
 
 
+def _member_addr(member: str) -> str:
+    """取 ``地址#端口`` 成员的地址段（剥 IPv6 方括号）；裸成员原样返回。"""
+    return member.rpartition("#")[0].strip().strip("[]") if "#" in member else member.strip()
+
+
+def _is_external_addr(member: str) -> bool:
+    """成员地址是否公网地址：非私网且非全零（IPv4/IPv6 的 private 均按 stdlib ``is_private`` 判）。
+
+    地址解析失败（空串 / 段端口名等异常数据）返回 False，保守留在服务器地址端口列。
+    """
+    addr = _member_addr(member)
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    return not ip.is_private and addr not in BOUNDARY_ZERO_ADDRESSES
+
+
 def compute_rows() -> tuple[list[dict], str]:
     """现算全量行（不含过滤），返回 ``(rows, computed_at)``。
 
     行字段：``group``（环境名）/ ``boundary_device``（命中的边界设备名）/ ``vip_target``
     （公网地址端口）/ ``fqdns``（域名列表，可空）/ ``inner_vip``（内网LTM VIP，空=公网 VIP
-    成员未命中 LB 资产）/ ``slb_targets``（内部SLB 列表）/ ``server_targets``（服务器地址端口列表）。
+    成员未命中 LB 资产）/ ``slb_targets``（内部SLB 列表）/ ``server_targets``（服务器地址端口列表）/
+    ``external_targets``（外部地址端口列表，服务器列里地址非私网的成员）。
     """
     groups = _group_keywords()
     host_env = _boundary_host_env(groups)
@@ -176,12 +197,15 @@ def compute_rows() -> tuple[list[dict], str]:
         fqdns = vip_fqdns.get(f"{addr}#{port.strip()}") if port.strip() != "0" else None
         if fqdns is None:
             fqdns = fqdns_by_addr.get(addr, [])
-        # 一级级联：成员命中 LB 资产 → 内网LTM VIP；未命中 → 直接算服务器地址端口
+        # 一级级联：成员命中 LB 资产 → 内网LTM VIP；未命中按地址公私分流到外部/服务器地址端口
         inner_keys: list[str] = []
         direct_servers: list[str] = []
+        direct_externals: list[str] = []
         for member in members:
             if member in lb_by_key:
                 inner_keys.append(member)
+            elif _is_external_addr(member):
+                direct_externals.append(member)
             else:
                 direct_servers.append(member)
         inner_keys = sorted(set(inner_keys)) or [""]
@@ -190,13 +214,16 @@ def compute_rows() -> tuple[list[dict], str]:
             for inner in inner_keys:
                 slb_targets: list[str] = []
                 server_targets = list(direct_servers)
+                external_targets = list(direct_externals)
                 if inner:
-                    # 二级级联：内网LTM VIP 的成员命中 LB 资产 → 内部SLB；未命中 → 服务器地址端口
+                    # 二级级联：内网LTM VIP 的成员命中 LB 资产 → 内部SLB；未命中按地址公私分流
                     # 命中资产的非全零 VIP（哪怕挂在非边界设备上）也算内部SLB，只有全零地址降为服务器
                     for member in lb_by_key[inner][0]:
-                        member_addr = member.rpartition("#")[0].strip().strip("[]") if "#" in member else member.strip()
+                        member_addr = _member_addr(member)
                         if member in lb_by_key and member_addr not in BOUNDARY_ZERO_ADDRESSES:
                             slb_targets.append(member)
+                        elif _is_external_addr(member):
+                            external_targets.append(member)
                         else:
                             server_targets.append(member)
                 row = {
@@ -207,6 +234,7 @@ def compute_rows() -> tuple[list[dict], str]:
                     "inner_vip": inner,
                     "slb_targets": sorted(set(slb_targets)),
                     "server_targets": sorted(set(server_targets)),
+                    "external_targets": sorted(set(external_targets)),
                 }
                 rows.append(row)
 
@@ -304,6 +332,7 @@ def filter_rows(rows: list[dict], params: dict | None) -> list[dict]:
             or any(term in fqdn.lower() for fqdn in row["fqdns"])
             or any(term in target.lower() for target in row["slb_targets"])
             or any(term in target.lower() for target in row["server_targets"])
+            or any(term in target.lower() for target in row["external_targets"])
         ]
     return rows
 

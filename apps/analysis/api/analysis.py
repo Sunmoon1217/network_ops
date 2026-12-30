@@ -195,6 +195,7 @@ BOUNDARY_EXPORT_COLUMNS: list[tuple[str, Callable[[dict], str], int]] = [
     ("内网LTM VIP", lambda row: str(row.get("inner_vip") or ""), 22),
     ("内部SLB", lambda row: ", ".join(row.get("slb_targets") or []), 26),
     ("服务器地址端口", lambda row: ", ".join(row.get("server_targets") or []), 40),
+    ("外部地址端口", lambda row: ", ".join(row.get("external_targets") or []), 26),
 ]
 
 

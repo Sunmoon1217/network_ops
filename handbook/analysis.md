@@ -401,12 +401,15 @@ GSLB 设备
   取 `fqdn` 字段（**不是** `ci__name`，后者带 `#A#internal` 后缀）。查不到域名也保留
   行（域名列表为空，前端空值行有提示）。
 - **三级级联（全部在资产域，不查配置域）**：公网 VIP 的成员（`member_refs`）查
-  `LoadBalancerService` 表全量——命中记**内网LTM VIP**，未命中记**服务器地址端口**；
-  内网LTM VIP 的成员再查——命中且非全零记**内部SLB**，未命中记服务器地址端口。
-  固定三级，不再向下展开。边界设备上的内层 VIP 自己也各算一条基线行。
+  `LoadBalancerService` 表全量——命中记**内网LTM VIP**，未命中按地址公私再分流：
+  地址非私网（stdlib `ipaddress.ip_address().is_private`，IPv4/IPv6 同口径，全零
+  地址也排除）记**外部地址端口**，否则记**服务器地址端口**；内网LTM VIP 的成员再查
+  ——命中且非全零记**内部SLB**，未命中同样按公私分流。固定三级，不再向下展开。
+  边界设备上的内层 VIP 自己也各算一条基线行。地址解析失败（空串 / 裸主机名）保守
+  留服务器列；外部列与服务器列**互斥**（每个未命中成员只进其一）。
 - **行粒度**：公网 VIP × 域名 × 内网LTM VIP（多值取笛卡尔），域名 / 内部SLB /
-  服务器都是列表（行内去重排序）。6 列：环境 / 公网地址端口 / 域名 / 内网LTM VIP /
-  内部SLB / 服务器地址端口。
+  服务器 / 外部地址端口都是列表（行内去重排序）。7 列：环境 / 公网地址端口 / 域名 /
+  内网LTM VIP / 内部SLB / 服务器地址端口 / 外部地址端口。
 - **Redis 整表缓存**（`internet_boundary:rows`，JSON，TTL 1 小时）：GET 无缓存自动
   现算；「统计」按钮（POST）强制重算并覆盖缓存；并发重算靠 redis 锁
   （`SET NX EX`，30 分钟），拿不到锁返回缓存里的旧数据。响应带 `computed_at`。
@@ -414,7 +417,7 @@ GSLB 设备
 - **过滤器**：`group`（多选，**注意 axios 默认把数组序列化成 `group[]`**，后端两种
   key 都认）+ `search`（全局搜索，命中行序列化的任意部分）+ 标准分页
   （`StandardPagination`，page_size 上限 500）。
-- **接口**：`GET/POST /api/analysis/internet-boundary/` + `/export/` 出 xlsx（6 列与
+- **接口**：`GET/POST /api/analysis/internet-boundary/` + `/export/` 出 xlsx（7 列与
   页面一致）；前端 `/tools/internet-boundary`（路由保留旧路径），菜单与标题
   「互联网资产统计」。
 

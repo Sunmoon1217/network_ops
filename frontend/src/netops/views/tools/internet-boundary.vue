@@ -142,6 +142,14 @@ onMounted(fetchAll)
             <span v-else class="muted">-</span>
           </template>
         </DataColumn>
+        <DataColumn prop="external_targets" label="外部地址端口" min-width="200">
+          <template #default="{ row }">
+            <template v-if="row.external_targets?.length">
+              <el-tag v-for="target in row.external_targets" :key="target" size="small" type="warning" class="tag-gap mono-tag">{{ target }}</el-tag>
+            </template>
+            <span v-else class="muted">-</span>
+          </template>
+        </DataColumn>
       </DataTable>
     </div>
     <DataPagination v-model:page="page" v-model:page-size="pageSize" :total="total" @change="refetch" />

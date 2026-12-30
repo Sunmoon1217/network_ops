@@ -55,31 +55,53 @@ def _domain(fqdn: str, vips: list[str]) -> None:
 def _seed() -> None:
     """三级链：INT-BR 公网 VIP → INT-LLB 内网 VIP → 内网 SLB VIP → 服务器。
 
-    - ``203.0.113.10#443``（挂在 INT-BR01 上）两个域名、成员 = 一个 LTM VIP + 一个直连服务器；
+    - ``8.150.1.10#443``（挂在 INT-BR01 上）两个域名、成员 = 一个 LTM VIP + 一个直连服务器；
+      （样例 VIP 用公网可路由地址：文档示例段 ``203.0.113.x`` / ``198.51.100.x`` 在
+      stdlib ``is_private`` 里算 reserved 私网，不能当公网样例）
     - LTM VIP ``10.11.65.11#80``（挂在 INT-LLB02 上）成员 = 一个 SLB VIP + 一个直连服务器；
     - ``203.0.113.20#0``（挂在 TEST-LLB01 上）无域名、成员直连服务器，验证 ``#0`` 保留与测试分组；
+    - 主 VIP 另带公网直连成员（外部列）与段端口名成员（保守留服务器列）；LTM VIP 带
+      公网回指成员（命中资产，展开进内网LTM VIP 列、不进外部列）；
+      内层 SLB VIP 带全零成员（全零降为服务器）；
     - 干扰项：全零 VIP、非边界设备（名字不含关键字）的 VIP，都不应产生行。
     """
     Device.objects.create(hostname="ZG-A-INT-BR01", device_type="slb")
     Device.objects.create(hostname="ZG-B-INT-LLB02", device_type="slb")
     Device.objects.create(hostname="ZG-C-TEST-LLB01", device_type="slb")
-    Device.objects.create(hostname="ZG-D-OTHER-SLB01", device_type="slb")
+    Device.objects.create(hostname="ZG-D-XX-SLB01", device_type="slb")
 
-    _lb("203.0.113.10#443", ["10.11.65.11#80", "192.168.1.10#8080"], ["ZG-A-INT-BR01"])
-    _lb("10.11.65.11#80", ["172.16.5.5#80", "192.168.2.20#3306"], ["ZG-B-INT-LLB02"])
-    _lb("172.16.5.5#80", ["10.20.30.40#8080"], ["ZG-E-INT-SLB01"])
+    _lb("8.150.1.10#443", ["10.11.65.11#80", "192.168.1.10#8080", "61.49.52.107#80", "61.49.52.108#test-rangeport"], ["ZG-A-INT-BR01"])
+    _lb("10.11.65.11#80", ["172.16.5.5#80", "192.168.2.20#3306", "8.150.9.9#443"], ["ZG-B-INT-LLB02"])
+    _lb("8.150.9.9#443", ["10.99.1.1#80"], ["ZG-D-XX-SLB01"])
+    _lb("172.16.5.5#80", ["10.20.30.40#8080", "0.0.0.0#80"], ["ZG-E-INT-SLB01"])
     _lb("203.0.113.20#0", ["192.168.3.30#80"], ["ZG-C-TEST-LLB01"])
     _lb("0.0.0.0#80", ["192.168.9.9#80"], ["ZG-A-INT-BR01"])
-    _lb("203.0.113.99#80", ["192.168.9.99#80"], ["ZG-D-OTHER-SLB01"])
+    _lb("203.0.113.99#80", ["192.168.9.99#80"], ["ZG-D-XX-SLB01"])
 
-    _domain("www.example.com", ["203.0.113.10#443"])
-    _domain("api.example.com", ["203.0.113.10#443", "203.0.113.99#80"])
+    _domain("www.example.com", ["8.150.1.10#443"])
+    _domain("api.example.com", ["8.150.1.10#443", "203.0.113.99#80"])
     # 域名记录里的 #0 / 裸地址写法：VIP 203.0.113.20#0 应通过裸地址键兜底命中
     _domain("test.example.com", ["203.0.113.20#0"])
 
 
 def _vip_rows(rows: list[dict], vip: str) -> list[dict]:
     return [row for row in rows if row["vip_target"] == vip]
+
+
+def test_is_external_addr():
+    """外部地址判定：IPv4/IPv6 私网（含 ULA / 文档示例段）为 False；解析失败与全零为 False。"""
+    assert svc._is_external_addr("61.49.52.107#80")
+    assert svc._is_external_addr("[2409:8700:8450:eb::]#0")
+    # 段端口形态：地址段合法且公网即外部（端口名含字母不影响）
+    assert svc._is_external_addr("61.49.52.107#test-rangeport")
+    assert not svc._is_external_addr("192.168.1.10#8080")
+    assert not svc._is_external_addr("fd00:10:3:603::b#443")
+    # 文档示例段在 stdlib 算 reserved 私网，按口径不算外部
+    assert not svc._is_external_addr("203.0.113.10#443")
+    assert not svc._is_external_addr("0.0.0.0#80")
+    # 地址段非法（裸主机名 / 空）解析失败，保守不算外部
+    assert not svc._is_external_addr("web-server#80")
+    assert not svc._is_external_addr("#80")
 
 
 @pytest.mark.django_db
@@ -92,15 +114,17 @@ def test_boundary_group_selection():
     by_group: dict[str, set[str]] = {}
     for row in rows:
         by_group.setdefault(row["group"], set()).add(row["vip_target"])
-    assert by_group == {"生产": {"203.0.113.10#443", "10.11.65.11#80"}, "测试": {"203.0.113.20#0"}}
+    assert by_group == {"生产": {"8.150.1.10#443", "10.11.65.11#80"}, "测试": {"203.0.113.20#0"}}
     # 挂在边界设备上的内层 VIP 本身就是基线，也各产一行（与级联行并存）
+    # 内层 VIP 的成员含公网回指 8.150.9.9（命中资产），按内网LTM VIP 展开成两行
     inner = _vip_rows(rows, "10.11.65.11#80")
-    assert len(inner) == 1
+    assert {row["inner_vip"] for row in inner} == {"172.16.5.5#80", "8.150.9.9#443"}
     # 边界设备上的内层 VIP 同样按完整三级展开（它自己算第一级）；第三级固定从
     # 内网LTM VIP 的成员取，内部SLB 自己的成员不再往下展开，落服务器列
     assert inner[0]["inner_vip"] == "172.16.5.5#80"
     assert inner[0]["slb_targets"] == []
-    assert inner[0]["server_targets"] == ["10.20.30.40#8080", "192.168.2.20#3306"]
+    assert inner[0]["server_targets"] == ["0.0.0.0#80", "10.20.30.40#8080", "192.168.2.20#3306"]
+    assert inner[0]["external_targets"] == []
     # 全零 VIP 与非边界设备的 VIP 都不产生行
     assert not _vip_rows(rows, "0.0.0.0#80")
     assert not _vip_rows(rows, "203.0.113.99#80")
@@ -112,15 +136,24 @@ def test_cascade_three_levels():
     _seed()
     rows, _ = compute_rows()
 
-    main = _vip_rows(rows, "203.0.113.10#443")
+    main = _vip_rows(rows, "8.150.1.10#443")
     # 2 个域名 × 1 个内网LTM VIP = 2 行
     assert {tuple(row["fqdns"]) for row in main} == {("api.example.com",), ("www.example.com",)}
     assert all(row["group"] == "生产" for row in main)
     assert all(row["boundary_device"] == "ZG-A-INT-BR01" for row in main)
+    # 外部列 = 公网且未命中资产的直连成员（含段端口形态）；命中资产的成员（哪怕公网）
+    # 按 LB 展开不进外部列
+    assert {tuple(row["external_targets"]) for row in main} == {("61.49.52.107#80", "61.49.52.108#test-rangeport")}
+    # 服务器列 = 公私分流后私网/解析失败的直连成员 + 内网LTM VIP 的未命中成员
     assert {row["inner_vip"] for row in main} == {"10.11.65.11#80"}
-    assert {tuple(row["slb_targets"]) for row in main} == {("172.16.5.5#80",)}
-    # 服务器列 = 公网 VIP 的直连成员 + 内网LTM VIP 的未命中成员
     assert {tuple(row["server_targets"]) for row in main} == {("192.168.1.10#8080", "192.168.2.20#3306")}
+    # 二级命中资产的非全零 VIP 进内部SLB（含公网回指 8.150.9.9，不进外部列）
+    assert {tuple(row["slb_targets"]) for row in main} == {("172.16.5.5#80", "8.150.9.9#443")}
+    # 三列互斥：同一成员不会同时落两列
+    for row in main:
+        assert not set(row["slb_targets"]) & set(row["server_targets"])
+        assert not set(row["slb_targets"]) & set(row["external_targets"])
+        assert not set(row["server_targets"]) & set(row["external_targets"])
 
     # 测试组：无域名的 VIP 保留、域名留空；#0 展示保留；成员未命中 → 直接算服务器
     test_rows = _vip_rows(rows, "203.0.113.20#0")
@@ -131,6 +164,7 @@ def test_cascade_three_levels():
     assert row["inner_vip"] == ""
     assert row["slb_targets"] == []
     assert row["server_targets"] == ["192.168.3.30#80"]
+    assert row["external_targets"] == []
 
 
 @pytest.mark.django_db
