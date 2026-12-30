@@ -159,6 +159,14 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         "设备环境判定用的安全区名称：安全区为该值的设备归测试环境，其余（含未设安全区）归生产环境（下一轮软资产重建 / 解析生效）",
         "soft_asset",
     ),
+    SettingSpec(
+        "NETOPS_BOUNDARY_GROUP_KEYWORDS",
+        "runtime",
+        "list",
+        [{"生产": ["INT-BR", "INT-LLB"], "测试": ["TEST-LLB"]}],
+        "互联网资产统计的设备分组：单元素列表包一个 dict，键=环境名，值=关键字数组；``Device.hostname`` 整段子串命中（大小写不敏感）即归该环境，建议用带连字符整段",
+        "soft_asset",
+    ),
 )
 
 SETTINGS: dict[str, SettingSpec] = {spec.key: spec for spec in SETTING_SPECS}

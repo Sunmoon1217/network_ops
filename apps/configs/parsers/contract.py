@@ -36,7 +36,8 @@ KNOWN_UNCONSUMED_PRODUCTS: dict[str, set[str]] = {
     "gslb": {"monitors", "regions", "topologies"},
     "router": {"bgp", "hostname", "ospf", "ssh", "version"},
     # service_groups / virtual_server 已由 A10 SLB Saver 消费（feature/a10-slb-saver）
-    "slb": {"account", "nodes", "servers"},
+    # tmc 由 F5LTMParser 产出，供 LBVirtualServerSaver 内部回填空 destination 的 VS，不需要单独注册消费
+    "slb": {"account", "nodes", "servers", "tmc"},
     "switch": {
         "dhcp",
         "dhcp_pools",

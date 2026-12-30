@@ -42,10 +42,14 @@ ltm pool {{ name | _start_ }} {
 # （/Common/2001:db8::1.80），与 IPv4 的冒号写法不同。不区分的话 IPv6 会被按
 # 冒号切坏，解析出 "2001:db8:" + 端口 "1.80" 这种残值，查不到对应虚拟服务器。
 # 注释必须写在 group 标签之外，否则 TTP 会把它当成待匹配的行并报 variable not found。
+# destination 的路径前缀两种来源不同：UCS 解包的 bigip.conf 写 /Common/，
+# show running-config 直接输出不带前缀，所以 IPv4/IPv6 各两条备选行兼容两种形态。
 <group name="virtuals">
 ltm virtual {{ name | _start_ }} {
     destination /Common/{{ vs_address | re("IP") }}:{{ vs_port }}
     destination /Common/{{ vs_address | re("IPV6") }}.{{ vs_port }}
+    destination {{ vs_address | re("IP") }}:{{ vs_port }}
+    destination {{ vs_address | re("IPV6") }}.{{ vs_port }}
     disabled {{ enabled | set(0) | default(1) }}
     ip-protocol {{ protocol }}
     mask {{ mask }}
@@ -76,11 +80,23 @@ ltm virtual {{ name | _start_ }} {
     } {{ _end_ }}
     </group>
     source {{ source }}
+    traffic-matching-criteria {{ tmc_ref | ORPHRASE }}
     <group name="snat">
     source-address-translation { {{ _start_ }}
         pool {{ snat_pool }}
         type {{ snat_type }}
     } {{ _end_ }}
     </group>
+} {{ _end_ }}
+</group>
+
+# TMC（traffic-matching-criteria）形态：无 destination 的 VS 把监听地址端口写在
+# 配套 TMC 对象里（destination-address-inline + destination-port-list），由上面的
+# tmc_ref 引用关联；端口是 udp16384-32768 这类**段**，原样保留不拆分。
+<group name="tmc">
+ltm traffic-matching-criteria {{ name | _start_ }} {
+    destination-address-inline {{ tmc_address }}
+    destination-port-list {{ tmc_port }}
+    protocol {{ tmc_protocol }}
 } {{ _end_ }}
 </group>

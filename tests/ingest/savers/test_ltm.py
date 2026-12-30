@@ -160,6 +160,41 @@ def test_virtual_without_sub_tables_still_saves():
     assert LtmVirtualServer.objects.get(device=device).profiles == []
 
 
+# TMC 形态：无 destination 的 VS 把监听地址端口写在配套 traffic-matching-criteria
+# 对象里，端口是 udp16384-32768 这类段，原样存段不拆分
+F5_TMC_VIRTUAL = """ltm virtual VS_MAMSMS_RVT {
+    ip-protocol udp
+    pool POOL_RVT
+    traffic-matching-criteria VS_MAMSMS_RVT_VS_TMC_OBJ
+}
+ltm virtual VS_NO_TMC {
+    pool POOL_NONE
+}
+ltm traffic-matching-criteria VS_MAMSMS_RVT_VS_TMC_OBJ {
+    destination-address-inline 10.5.136.199
+    destination-port-list udp16384-32768
+    protocol udp
+    source-address-inline 0.0.0.0
+}
+"""
+
+
+@pytest.mark.django_db
+def test_tmc_fills_missing_destination():
+    """无 destination 的 VS 从配套 TMC 对象回填地址，端口段原样存；查不到 TMC 的仍存空"""
+    device = Device.objects.create(hostname="_t_ltm_tmc", device_type="slb")
+    parsed = ParserFactory.get_parser_by_keys("F5", "slb").parse(F5_TMC_VIRTUAL)
+
+    LBVirtualServerSaver().save(device, parsed)
+
+    vs = LtmVirtualServer.objects.get(device=device, name="VS_MAMSMS_RVT")
+    assert vs.vs_address == "10.5.136.199"
+    assert vs.vs_port == "udp16384-32768"
+    assert vs.protocol == "udp"
+    bare = LtmVirtualServer.objects.get(device=device, name="VS_NO_TMC")
+    assert bare.vs_address == ""
+
+
 @pytest.mark.django_db
 def test_pool_and_members_drop_common_prefix():
     """池名 / 监视器 / 成员名都要剥前缀，成员挂在剥前缀后的池名下"""
