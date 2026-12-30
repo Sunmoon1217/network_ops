@@ -144,11 +144,11 @@ def _link_index(base: _BoundaryIndex) -> _AssetIndex:
 def build_boundary_rows(params: dict | None = None) -> list[dict]:
     """边界驱动大表现算：每个边界 VIP × 每个命中域名，全量展开成「一行一条链路」。
 
-    行 = 软资产大表行（GTM / LTM / 终点 / 负责人列完全同款）再加 VIP 段列：
-    ``boundary_devices``（该 VIP 归属的边界设备主机名）、``vip`` / ``vip_target``
-    （VIP 地址、``地址#端口``）、``vip_fqdn_count``（该 VIP 命中的域名数，用于识别
-    「一个公网 IP 对应多个域名」）。同一 VIP 命中多个域名会各出一行，多对多靠多行
-    表达、去重交给人工。过滤参数 ``search`` / ``scope`` / ``boundary_device`` 作用于 VIP 段。
+    精简口径每行只输出：``vip`` / ``vip_target``（VIP 地址、``地址#端口``）、``fqdn``（命中域名）、
+    ``final_target``（VIP 对应的内网终点）；``boundary_devices`` / ``vip_fqdn_count`` / ``asset_scope`` /
+    ``final_type`` 作为内部字段保留（排序与过滤用），页面与导出不展示。同一 VIP 命中多个域名会
+    各出一行，多对多靠多行表达、去重交给人工。过滤参数 ``search``（VIP / 域名 / 内网地址子串）
+    生效，``scope`` / ``boundary_device`` 保留解析但不再过滤。
     """
     params = _normalize_params(params or {})
     index = _BoundaryIndex()
@@ -220,18 +220,9 @@ def _normalize_params(params: dict) -> dict:
 
 
 def _filter_boundary_rows(rows: list[dict], params: dict) -> list[dict]:
-    """VIP 段过滤：``scope``（内外网）/ ``boundary_device``（边界设备主机名）/ ``search``（域名 / VIP）。"""
+    """过滤：``search`` 匹配 VIP（地址或 ``地址#端口``）/ 域名 / 内网地址；其余参数保留解析但不参与过滤。"""
     params = _normalize_params(params)
-    scope = params.get("scope")
-    if scope in (DomainAsset.SCOPE_INTERNAL, DomainAsset.SCOPE_EXTERNAL):
-        rows = [row for row in rows if row["asset_scope"] == scope]
-
-    device = params.get("boundary_device")
-    if device:
-        rows = [row for row in rows if device.lower() in row["boundary_devices"].lower()]
-
     term = params.get("search").lower()
     if term:
-        rows = [row for row in rows if term in row["fqdn"].lower() or term in row["vip"].lower() or term in row["vip_target"].lower()]
-
+        rows = [row for row in rows if term in row["vip"].lower() or term in row["vip_target"].lower() or term in row["fqdn"].lower() or term in row["final_target"].lower()]
     return rows

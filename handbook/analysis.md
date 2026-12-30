@@ -394,11 +394,13 @@ GSLB 设备
   解析用的 LTM VS 索引只保留非边界设备，终点才是下游 LTM 的内网成员。
 - **全零防御**：GTM 记录值与 LTM 池成员里的 `0.0.0.0` / `::` 脏数据既不进 VIP 反查表、
   也不产生链路行。
-- **精简口径（2026-12 定）**：只保留 7 列——边界设备 / VIP（`地址#端口`）/
-  VIP命中域名数 / 域名 / 内外网 / 内网地址（`final_target`）/ 终点类型；
-  软资产全字段链路列先去掉（人肉去重场景只需要这三段对应关系）。
-- 接口 `GET /api/analysis/internet-boundary/`（`search` / `scope` / `boundary_device`
-  三个过滤参数）与 `/export/` 出 xlsx；前端 `/tools/internet-boundary`。
+- **精简口径（2026-12 定）**：页面与导出只保留 3 列——**VIP#端口（`vip_target`）/
+  域名 / 内网地址（`final_target`）**；边界设备、命中域名数、内外网、终点类型等字段
+  仍留在接口响应里（排序 / 对账用）但不展示。人肉去重场景只需要这三段对应关系。
+  过滤只剩 `search`（VIP / 域名 / 内网地址子串），`scope` / `boundary_device`
+  参数保留解析但不参与过滤。
+- 接口 `GET /api/analysis/internet-boundary/`（生效过滤参数 `search`）与 `/export/`
+  出 xlsx（列与页面一致）；前端 `/tools/internet-boundary`。
 
 ## 设备组配置合并（`api/groups/common.py` + `groups/ltm` / `groups/gslb` / `groups/firewall`）
 

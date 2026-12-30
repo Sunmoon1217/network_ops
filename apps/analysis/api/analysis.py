@@ -187,15 +187,11 @@ def internet_analysis_soft_export(request):
     return response
 
 
-# 边界驱动大表导出列（精简口径：VIP / 域名 / 内网终点）
+# 边界驱动大表导出列（精简口径：VIP#端口 / 域名 / 内网地址，与页面展示列一致）
 BOUNDARY_EXPORT_COLUMNS: list[tuple[str, Callable[[dict], str], int]] = [
-    ("边界设备", lambda row: str(row.get("boundary_devices") or ""), 20),
-    ("边界VIP", lambda row: str(row.get("vip_target") or ""), 22),
-    ("VIP命中域名数", lambda row: _fmt_int(row.get("vip_fqdn_count")), 12),
+    ("VIP#端口", lambda row: str(row.get("vip_target") or ""), 22),
     ("域名", lambda row: str(row.get("fqdn") or ""), 30),
-    ("内外网", lambda row: str(row.get("asset_scope") or ""), 8),
     ("内网地址", lambda row: str(row.get("final_target") or ""), 20),
-    ("终点类型", lambda row: _fmt_final_type(row.get("final_type")), 10),
 ]
 
 
@@ -216,7 +212,7 @@ def internet_boundary(request):
 def internet_boundary_export(request):
     """导出边界驱动大表：GET /api/analysis/internet-boundary/export/?search=&scope=&boundary_device=
 
-    列 = 边界设备 / VIP / 命中域名数 / 域名 / 内外网 / 内网地址 / 终点类型；全量现算后一次性写出。
+    列 = VIP#端口 / 域名 / 内网地址，与页面展示列一致；全量现算后一次性写出。
     """
     columns = BOUNDARY_EXPORT_COLUMNS
     headers = [header for header, _, _ in columns]

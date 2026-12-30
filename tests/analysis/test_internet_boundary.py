@@ -3,7 +3,7 @@
 只测解析模块（不测 HTTP 层），覆盖：
 ① 设备名关键字选边界设备、全零 VIP 排除、非边界设备不参与；
 ② VIP 反查关联域名（一 VIP 多域名 / 一域名多 VIP 都全量展开成多行、``vip_fqdn_count`` 标注）；
-③ GTM→LTM→内网成员逐跳展开（与软资产大表同构的 l1_* 列）；④ VIP 段三类过滤。
+③ GTM→LTM→内网成员逐跳展开（精简口径 VIP / 域名 / 内网地址三列）；④ search 过滤。
 """
 
 import pytest
@@ -97,8 +97,10 @@ def test_boundary_rows_walk_gtm_to_ltm_to_member():
     assert "192.168.10.10#8080" in targets
     assert not any(target.startswith("0.0.0.0") for target in targets)
     row = next(r for r in www if r["final_target"] == "192.168.10.10#8080")
-    # 精简口径只剩 VIP 段列，链路中间级与负责人列已去掉
+    # 精简口径只剩 VIP / 域名 / 内网地址三列，链路中间级与负责人列已去掉
     assert row["vip"] == "10.10.10.10"
+    assert row["vip_target"] == "10.10.10.10#0"
+    # 内部字段（boundary_devices / final_type / asset_scope）仍保留供排序与对账
     assert row["boundary_devices"] == "BJ-HX-INT-BR-01"
     assert row["final_type"] == "server"
     # 边界 VIP 行内外网按来源 GTM 设备分组判定（未配外网GTM 分组 → 内网）
@@ -107,7 +109,7 @@ def test_boundary_rows_walk_gtm_to_ltm_to_member():
 
 @pytest.mark.django_db
 def test_boundary_filters():
-    """search / scope / boundary_device 三类过滤按子串与等值生效。"""
+    """精简口径只剩 search 过滤：按子串匹配 VIP / 域名 / 内网地址；scope 与边界设备不再过滤。"""
     _seed_boundary_chain()
     rows = build_boundary_rows()
     assert rows
@@ -115,11 +117,10 @@ def test_boundary_filters():
     subset = _filter_boundary_rows(rows, {"search": "www.example.com"})
     assert subset and all("www.example.com" in row["fqdn"] for row in subset)
 
-    subset = _filter_boundary_rows(rows, {"scope": DomainAsset.SCOPE_INTERNAL})
-    assert subset and all(row["asset_scope"] == DomainAsset.SCOPE_INTERNAL for row in subset)
-    # 非法 scope 视为不过滤（与既有过滤口径一致）
-    assert len(_filter_boundary_rows(rows, {"scope": "不存在"})) == len(rows)
+    assert _filter_boundary_rows(rows, {"search": "192.168.10.10"})
+    assert _filter_boundary_rows(rows, {"search": "10.10.10.10#0"})
+    assert not _filter_boundary_rows(rows, {"search": "不存在"})
 
-    subset = _filter_boundary_rows(rows, {"boundary_device": "INT-BR"})
-    assert subset and all("BJ-HX-INT-BR-01" in row["boundary_devices"] for row in subset)
-    assert not _filter_boundary_rows(rows, {"boundary_device": "不存在"})
+    # 页面已去掉 scope / 边界设备过滤器：传入也不参与过滤
+    assert len(_filter_boundary_rows(rows, {"scope": DomainAsset.SCOPE_EXTERNAL})) == len(rows)
+    assert len(_filter_boundary_rows(rows, {"boundary_device": "不存在"})) == len(rows)
