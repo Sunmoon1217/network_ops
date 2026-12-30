@@ -140,7 +140,7 @@ export interface InternetBoundaryRow {
     boundary_device: string
     /** 域名列表（反查不到为空） */
     fqdns: string[]
-    /** 域名VS端口列表（该域名对应 VIP 在域名资产里记录的端口，透明发布保留 0） */
+    /** 域名VS端口列表（本行端口 + 同地址本域名其他端口的记录端口并集，透明发布保留 0） */
     vip_vs_ports: string[]
     /** 公网地址端口（ip#port，透明发布保留 #0） */
     vip_target: string

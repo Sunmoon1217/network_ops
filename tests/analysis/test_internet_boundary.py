@@ -164,11 +164,10 @@ def test_cascade_three_levels():
     main = _vip_rows(rows, "8.150.1.10#443")
     # 2 个域名 × 1 个内网LTM VIP = 2 行
     assert {tuple(row["fqdns"]) for row in main} == {("api.example.com",), ("www.example.com",)}
-    # 域名VS端口 = 该域名在域名资产里对应 VIP 记录的端口；按域名各自记录
-    # （精确命中只取本 VIP#端口 记录的端口，裸地址回退行取同地址全部端口）
+    # 域名VS端口 = 本行端口的记录 ∪ 同地址本域名其他端口的记录（C 口径）；按域名各自记录
     by_fqdn = {row["fqdns"][0]: row for row in main}
-    assert by_fqdn["www.example.com"]["vip_vs_ports"] == ["443"]
-    assert by_fqdn["api.example.com"]["vip_vs_ports"] == ["443"]
+    assert by_fqdn["www.example.com"]["vip_vs_ports"] == ["443", "8443"]  # www 在 8443 也有记录，并入展示
+    assert by_fqdn["api.example.com"]["vip_vs_ports"] == ["443"]  # api 只记了 443，不被别的域名的记录污染
     assert all(row["group"] == "生产" for row in main)
     assert all(row["boundary_device"] == "ZG-A-INT-BR01" for row in main)
     # 外部列 = 所有非私网且未命中内网LTM VIP 的成员（含段端口形态、公网回指 8.150.9.9）
@@ -196,7 +195,8 @@ def test_fqdn_addr_fallback():
     """域名反查：精确 ``地址#端口`` 优先；未命中按裸地址回退（GTM 记录端口常与 VIP 端口不一致）。
 
     ``#0``（GTM VS 无端口写法）只进裸地址桶；裸地址也查不到的域名不许误挂到别的地址；
-    精确命中即止，不并入同地址别的端口的域名。
+    域名归属精确命中即止（不并入同地址别的端口的域名），但展示端口按 C 口径并入
+    同地址本域名其他端口的记录。
     """
     Device.objects.create(hostname="ZG-F-INT-BR09", device_type="slb")
     _lb("198.51.100.5#443", [], ["ZG-F-INT-BR09"])
@@ -204,8 +204,10 @@ def test_fqdn_addr_fallback():
     _lb("198.51.100.6#443", [], ["ZG-F-INT-BR09"])
     _lb("198.51.100.7#8443", [], ["ZG-F-INT-BR09"])
     _lb("198.51.100.8#443", [], ["ZG-F-INT-BR09"])
+    _lb("198.51.100.10#443", [], ["ZG-F-INT-BR09"])
     _domain("exact.test", ["198.51.100.5#443"])  # 端口精确一致
-    _domain("diffport.test", ["198.51.100.5#8443", "198.51.100.6#0"])  # 443 行靠裸地址回退拿到、8443 行精确命中
+    _domain("diffport.test", ["198.51.100.5#8443", "198.51.100.5#443", "198.51.100.6#0"])  # 同地址双端口：8443 行精确命中后可并入 443 的记录
+    _domain("barefall.test", ["198.51.100.10"])  # 只有裸地址写法：443 行靠回退命中
     _domain("unrelated.test", ["198.51.100.99#443"])
 
     rows, _ = compute_rows()
@@ -213,13 +215,15 @@ def test_fqdn_addr_fallback():
     for row in rows:
         by_vip.setdefault(row["vip_target"], set()).update(row["fqdns"])
 
-    assert by_vip["198.51.100.5#443"] == {"exact.test"}  # 精确命中即止，不并入别的端口的域名
+    assert by_vip["198.51.100.5#443"] == {"exact.test", "diffport.test"}  # 两个域名都精确记了 443
+    assert by_vip["198.51.100.10#443"] == {"barefall.test"}  # 精确未命中按裸地址回退
     assert by_vip["198.51.100.5#8443"] == {"diffport.test"}  # 端口精确命中（不回退、不掺同地址的 exact）
     assert by_vip["198.51.100.6#443"] == {"diffport.test"}  # #0 归裸地址桶，回退命中
     fallback_row = next(row for row in rows if row["vip_target"] == "198.51.100.6#443")
-    assert fallback_row["vip_vs_ports"] == ["0"]  # 记录端口 #0，回退命中保留展示 0
+    assert fallback_row["vip_vs_ports"] == ["0"]  # 裸地址桶只有 #0 记录，回退命中保留展示 0
     exact_row = next(row for row in rows if row["vip_target"] == "198.51.100.5#8443")
-    assert exact_row["vip_vs_ports"] == ["8443"]  # 精确命中取本端口的记录端口
+    assert exact_row["vip_vs_ports"] == ["443", "8443"]  # 精确命中展示本端口 + 同地址本域名其他端口的记录（C 口径）
+    assert exact_row["fqdns"] == ["diffport.test"]  # exact.test 只记 443、不许掺进 8443 行
     assert by_vip["198.51.100.8#443"] == set()  # 只挂了别的地址的域名不许误命中
 
 

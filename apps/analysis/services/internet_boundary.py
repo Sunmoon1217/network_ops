@@ -161,7 +161,8 @@ def compute_rows() -> tuple[list[dict], str]:
     """现算全量行（不含过滤），返回 ``(rows, computed_at)``。
 
     行字段：``group``（环境名）/ ``boundary_device``（命中的边界设备名）/ ``fqdns``
-    （域名列表，可空）/ ``vip_vs_ports``（该域名在 DomainAsset 里对应 VIP 记录的端口列表，可空；透明发布保留 0）/
+    （域名列表，可空）/ ``vip_vs_ports``（该域名对应 VIP 在 DomainAsset 记录的端口列表，可空；并入同地址
+    其他端口的记录端口；透明发布保留 0）/
     ``vip_target``（公网地址端口）/ ``inner_vip``（内网LTM VIP，空=公网 VIP
     成员未命中 LB 资产）/ ``server_targets``（服务器地址端口列表）/
     ``external_targets``（外部地址端口列表，服务器列里地址非私网的成员）。
@@ -192,7 +193,7 @@ def compute_rows() -> tuple[list[dict], str]:
     rows: list[dict] = []
     for env_name, vip_key in sorted(set(boundary_services)):
         members, vip_devices = lb_by_key.get(vip_key, ([], []))
-        # 域名反查：先精确 ``地址#端口``，未命中按裸地址回退（GTM 记录端口常与 VIP 端口不一致）
+        # 域名归属：先精确 ``地址#端口``，未命中按裸地址回退（GTM 记录端口常与 VIP 端口不一致）
         addr, sep, port = vip_key.rpartition("#")
         if not sep:
             addr, port = vip_key, ""
@@ -200,6 +201,8 @@ def compute_rows() -> tuple[list[dict], str]:
         domain_ports = vip_domains.get(f"{addr}#{port.strip()}") if port.strip() != "0" else None
         if domain_ports is None:
             domain_ports = domains_by_addr.get(addr, {})
+        # 展示端口：并入裸地址桶里同地址其他端口的记录（域名命中才并，避免别的域名的端口掺进来）
+        addr_ports = domains_by_addr.get(addr, {})
         fqdn_keys = sorted(domain_ports) or [""]
         # 一级级联：成员命中 LB 资产 → 内网LTM VIP；未命中按地址公私分流到外部/服务器地址端口
         inner_keys: list[str] = []
@@ -228,8 +231,8 @@ def compute_rows() -> tuple[list[dict], str]:
                     "group": env_name,
                     "boundary_device": ", ".join(sorted({h for h in vip_devices if h.upper() in host_env})),
                     "fqdns": [fqdn] if fqdn else [],
-                    # 空占位（域名资产无端口写法）不展示；透明发布的 #0 原样保留
-                    "vip_vs_ports": sorted(port for port in domain_ports.get(fqdn, set()) if port),
+                    # 本行端口的记录 + 同地址其他端口的记录并集；空占位（无端口写法）不展示，#0 原样保留
+                    "vip_vs_ports": sorted(port for port in (domain_ports.get(fqdn, set()) | addr_ports.get(fqdn, set())) if port),
                     "vip_target": vip_key,
                     "inner_vip": inner,
                     "server_targets": sorted(set(server_targets)),
