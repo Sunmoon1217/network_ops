@@ -70,9 +70,6 @@ def _seed() -> None:
     Device.objects.create(hostname="ZG-C-TEST-LLB01", device_type="slb")
     Device.objects.create(hostname="ZG-D-XX-SLB01", device_type="slb")
 
-    # 8.150.1.10 另有一条 #8443 的 LB 资产（不挂边界设备、不产基线行），只为给
-    # www.example.com 提供第二个 VS 端口，验证「域名VS端口」按域名各自记录
-    _lb("8.150.1.10#8443", ["10.11.65.11#80"], ["ZG-D-XX-SLB01"])
     _lb("8.150.1.10#443", ["10.11.65.11#80", "192.168.1.10#8080", "61.49.52.107#80", "61.49.52.108#test-rangeport"], ["ZG-A-INT-BR01"])
     _lb("10.11.65.11#80", ["172.16.5.5#80", "192.168.2.20#3306", "8.150.9.9#443"], ["ZG-B-INT-LLB02"])
     _lb("8.150.9.9#443", ["10.99.1.1#80"], ["ZG-D-XX-SLB01"])
@@ -81,7 +78,7 @@ def _seed() -> None:
     _lb("0.0.0.0#80", ["192.168.9.9#80"], ["ZG-A-INT-BR01"])
     _lb("203.0.113.99#80", ["192.168.9.99#80"], ["ZG-D-XX-SLB01"])
 
-    _domain("www.example.com", ["8.150.1.10#443", "8.150.1.10#8443"])
+    _domain("www.example.com", ["8.150.1.10#443"])
     _domain("api.example.com", ["8.150.1.10#443", "203.0.113.99#80"])
     # 域名记录里的 #0 / 裸地址写法：VIP 203.0.113.20#0 应通过裸地址键兜底命中
     _domain("test.example.com", ["203.0.113.20#0"])
@@ -105,29 +102,6 @@ def test_is_external_addr():
     # 地址段非法（裸主机名 / 空）解析失败，保守不算外部
     assert not svc._is_external_addr("web-server#80")
     assert not svc._is_external_addr("#80")
-
-
-def test_vip_domain_index_ports():
-    """反查索引：端口 0 / 缺失只进裸地址桶且端口集为空；精确键端口集含记录端口。"""
-
-    class _FakeQS(list):
-        def values_list(self, *args, **kwargs):
-            return self
-
-    data = [
-        ("a.test", ["1.2.3.4#443", "1.2.3.4#8443"]),  # 同域名两个 VS 端口
-        ("b.test", ["1.2.3.4#0"]),  # 透明发布：只进裸地址桶，端口集空
-        ("c.test", ["1.2.3.4"]),  # 裸地址写法：同上
-    ]
-    monkey = pytest.MonkeyPatch()
-    monkey.setattr(svc.DomainAsset, "objects", _FakeQS(data))
-    try:
-        table, by_addr = svc._vip_domain_index()
-    finally:
-        monkey.undo()
-    assert table["1.2.3.4#443"] == {"a.test": {"443"}}
-    assert table["1.2.3.4#8443"] == {"a.test": {"8443"}}
-    assert by_addr["1.2.3.4"] == {"a.test": {"443", "8443"}, "b.test": {""}, "c.test": {""}}
 
 
 @pytest.mark.django_db
@@ -165,11 +139,6 @@ def test_cascade_three_levels():
     main = _vip_rows(rows, "8.150.1.10#443")
     # 2 个域名 × 1 个内网LTM VIP = 2 行
     assert {tuple(row["fqdns"]) for row in main} == {("api.example.com",), ("www.example.com",)}
-    # 域名VS端口 = 该域名在域名资产里对应 VIP 记录的端口；按域名各自记录
-    # （精确命中只取本 VIP#端口 记录的端口，裸地址回退行取同地址全部端口）
-    by_fqdn = {row["fqdns"][0]: row for row in main}
-    assert by_fqdn["www.example.com"]["vip_vs_ports"] == ["443"]
-    assert by_fqdn["api.example.com"]["vip_vs_ports"] == ["443"]
     assert all(row["group"] == "生产" for row in main)
     assert all(row["boundary_device"] == "ZG-A-INT-BR01" for row in main)
     # 外部列 = 公网且未命中资产的直连成员（含段端口形态）；命中资产的成员（哪怕公网）
@@ -192,7 +161,6 @@ def test_cascade_three_levels():
     row = test_rows[0]
     assert row["group"] == "测试"
     assert row["fqdns"] == ["test.example.com"]  # 裸地址兜底命中 #0 写法
-    assert row["vip_vs_ports"] == []  # #0 透明发布无端口可展示
     assert row["inner_vip"] == ""
     assert row["slb_targets"] == []
     assert row["server_targets"] == ["192.168.3.30#80"]
@@ -224,10 +192,6 @@ def test_fqdn_addr_fallback():
     assert by_vip["198.51.100.5#443"] == {"exact.test"}  # 精确命中即止，不并入别的端口的域名
     assert by_vip["198.51.100.5#8443"] == {"diffport.test"}  # 端口精确命中（不回退、不掺同地址的 exact）
     assert by_vip["198.51.100.6#443"] == {"diffport.test"}  # #0 归裸地址桶，回退命中
-    fallback_row = next(row for row in rows if row["vip_target"] == "198.51.100.6#443")
-    assert fallback_row["vip_vs_ports"] == []  # 记录端口是 #0，回退命中也无端口可展示
-    exact_row = next(row for row in rows if row["vip_target"] == "198.51.100.5#8443")
-    assert exact_row["vip_vs_ports"] == ["8443"]  # 精确命中取本端口的记录端口
     assert by_vip["198.51.100.8#443"] == set()  # 只挂了别的地址的域名不许误命中
 
 

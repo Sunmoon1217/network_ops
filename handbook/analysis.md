@@ -408,12 +408,8 @@ GSLB 设备
   边界设备上的内层 VIP 自己也各算一条基线行。地址解析失败（空串 / 裸主机名）保守
   留服务器列；外部列与服务器列**互斥**（每个未命中成员只进其一）。
 - **行粒度**：公网 VIP × 域名 × 内网LTM VIP（多值取笛卡尔），域名 / 内部SLB /
-  服务器 / 外部地址端口都是列表（行内去重排序）。8 列：环境 / 域名 / 域名VS端口 /
-  公网地址端口 / 内网LTM VIP / 内部SLB / 服务器地址端口 / 外部地址端口。
-- **域名VS端口**（`vip_vs_ports`）：该域名在 `DomainAsset.vips` 里对应 VIP **记录的端口**
-  （精确命中只取本 `地址#端口` 的端口；裸地址回退取同地址全部端口）——域名资产
-  常把同地址多端口 VS 都挂进 `vips`，这列用来区分同地址的多个 VS。`#0` /
-  裸地址（透明发布）无端口可展示，落空。
+  服务器 / 外部地址端口都是列表（行内去重排序）。7 列：环境 / 公网地址端口 / 域名 /
+  内网LTM VIP / 内部SLB / 服务器地址端口 / 外部地址端口。
 - **Redis 整表缓存**（`internet_boundary:rows`，JSON，TTL 1 小时）：GET 无缓存自动
   现算；「统计」按钮（POST）强制重算并覆盖缓存；并发重算靠 redis 锁
   （`SET NX EX`，30 分钟），拿不到锁返回缓存里的旧数据。响应带 `computed_at`。
@@ -421,7 +417,7 @@ GSLB 设备
 - **过滤器**：`group`（多选，**注意 axios 默认把数组序列化成 `group[]`**，后端两种
   key 都认）+ `search`（全局搜索，命中行序列化的任意部分）+ 标准分页
   （`StandardPagination`，page_size 上限 500）。
-- **接口**：`GET/POST /api/analysis/internet-boundary/` + `/export/` 出 xlsx（8 列与
+- **接口**：`GET/POST /api/analysis/internet-boundary/` + `/export/` 出 xlsx（7 列与
   页面一致）；前端 `/tools/internet-boundary`（路由保留旧路径），菜单与标题
   「互联网资产统计」。
 
