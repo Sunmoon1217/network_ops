@@ -3,23 +3,27 @@
 与 ``internet_soft``（域名驱动、自上而下）相反，本页以 ``Device.hostname`` 命中
 ``BR`` / ``LLB`` 关键字的边界设备为基准，取其**非全零 VIP**（排除 ``0.0.0.0`` / ``::``）
 作为「边界可达 VIP」集；再按归一地址反查引用它的域名（GTM 池成员 → GTM 虚拟服务器
-``ip_address``，即 DNS 记录值），最后沿 GTM 池 → GTM 虚拟服务器 → LTM VS → 池 →
-内网成员展开成一行一条链路的大表。
+``ip_address``，即 DNS 记录值），未命中域名的 VIP 也保留（域名列留空，人工补全）。
+「内网地址」列直接取边界 VS 自己池成员的 ``地址#端口``（下一跳），不沿链路级联到最终
+内网终点。
 
 一个 VIP 命中多个域名、一个域名解析成多个 VIP 都靠**全量笛卡尔展开**表达（多行），
 去重交给人工——因此这里不做算法折叠，也不建快照表（现算 + 内存分页）。
 
-链路解析复用 ``analysis.internet_soft`` 的 ``_AssetIndex`` / ``analyze_domain`` /
-``build_soft_rows`` 等：先建 VIP→域名反查索引，逐个域名走软资产同款解析，再给命中
-该边界 VIP 的行补上 VIP 段列。列口径见 handbook/analysis.md。
+链路解析复用 ``analysis.internet_soft`` 的 ``_AssetIndex`` / ``_expand_ltm_virtual`` /
+``_level_fields`` 等：先建 VIP→域名反查索引，再从每个边界 VIP（一个 ``地址#端口``
+一行）取其池成员作「内网地址」。列口径见 handbook/analysis.md。
 """
 
 from analysis.internet_soft import (
+    MAX_NESTED_DEPTH,
+    SOFT_LEVEL_COUNT,
     _AssetIndex,
+    _expand_ltm_virtual,
+    _join_ip_port,
+    _level_fields,
     _normalize_ip,
     _parse_member_entry,
-    analyze_domain,
-    build_soft_rows,
 )
 from assets.models import DomainAsset
 from configs.models import GtmPool, GtmWideip, LtmVirtualServer
@@ -85,13 +89,13 @@ def _boundary_device_ids() -> set[int]:
 
 
 def _is_boundary_vip(virtual: LtmVirtualServer, index: _BoundaryIndex) -> bool:
-    """边界 VIP 判定：设备是边界设备、地址非全零、且是 DNS 记录值（被某域名引用）。"""
+    """边界 VIP 判定：设备是边界设备、地址非全零即可；未命中域名也保留（域名列留空）。"""
     if virtual.device_id not in index.boundary_device_ids:
         return False
     normalized = _normalize_ip(virtual.vs_address)
     if not normalized or normalized in BOUNDARY_ZERO_ADDRESSES:
         return False
-    return bool(index.vip_to_fqdns.get(normalized))
+    return True
 
 
 def _boundary_vip_candidates(index: _BoundaryIndex) -> list[LtmVirtualServer]:
@@ -103,34 +107,11 @@ def _boundary_vip_candidates(index: _BoundaryIndex) -> list[LtmVirtualServer]:
     ]
 
 
-def _scope_for_wideips(wideips: list[GtmWideip], index: _BoundaryIndex) -> str:
-    """VIP 命中域名的内外网：任一来源设备属外网 GTM 分组即外网，否则内网。"""
-    for wideip in wideips:
-        if wideip.device_id in index.external_gtm_device_ids:
-            return DomainAsset.SCOPE_EXTERNAL
-    return DomainAsset.SCOPE_INTERNAL
-
-
-def _build_domain_result(index: _BoundaryIndex, link_index: _AssetIndex, fqdn: str, rtype: str, scope: str, wideips: list[GtmWideip]) -> dict:
-    """为「VIP 反查出的域名」现场拼出与软资产 ``analyze_domain`` 同构的结果（不建 DomainAsset）。
-
-    边界链路的域名来自 VIP 反查（GTM 记录值），未必已归并成 ``DomainAsset``；这里直接
-    按归一 FQDN 取 wideip、构造一个轻量 domain 对象交给 ``analyze_domain``，让链路解析
-    与软资产大表完全同构。``link_index`` 是剔除边界设备后的链路索引（防 VIP 自环）。
-    ``rtype`` 取首个 wideip 的记录类型，``scope`` 由来源设备判定。
-    """
-    domain = DomainAsset(fqdn=fqdn, rtype=rtype, scope=scope)
-    domain.pk = None  # type: ignore[assignment]  # 内存对象，无落库主键
-    domain.devices = sorted({str(wideip.device.hostname) for wideip in wideips})
-    return analyze_domain(domain, link_index)
-
-
 def _link_index(base: _BoundaryIndex) -> _AssetIndex:
     """构造剔除边界设备后的链路索引（复用 base 已建好的其余索引）。
 
-    边界设备自身也可能有 VS 地址等于该 VIP（如 BR 上的透明发布条目），按地址退化
-    匹配会先命中自己（pk 更小）、链路终止在边界设备；边界大表要的是 VIP → 域名 →
-    **下游 LTM** → 内网终点，因此链路解析用的 LTM VS 索引只保留非边界设备。
+    边界 VIP 常在对侧 LLB 上有同地址的备发布条目，级联级按地址退化匹配会横向跳到
+    对侧、终点变成公网地址；链路解析用的 LTM VS 索引只保留非边界设备。
     """
     link = _AssetIndex()
     link.__dict__.update(base.__dict__)
@@ -141,67 +122,96 @@ def _link_index(base: _BoundaryIndex) -> _AssetIndex:
     return link
 
 
-def build_boundary_rows(params: dict | None = None) -> list[dict]:
-    """边界驱动大表现算：每个边界 VIP × 每个命中域名，全量展开成「一行一条链路」。
+def _scope_for_wideips(wideips: list[GtmWideip], index: _BoundaryIndex) -> str:
+    """VIP 命中域名的内外网：任一来源设备属外网 GTM 分组即外网，否则内网。"""
+    for wideip in wideips:
+        if wideip.device_id in index.external_gtm_device_ids:
+            return DomainAsset.SCOPE_EXTERNAL
+    return DomainAsset.SCOPE_INTERNAL
 
-    精简口径每行只输出：``vip`` / ``vip_target``（VIP 地址、``地址#端口``）、``fqdn``（命中域名）、
-    ``final_target``（VIP 对应的内网终点）；``boundary_devices`` / ``vip_fqdn_count`` / ``asset_scope`` /
-    ``final_type`` 作为内部字段保留（排序与过滤用），页面与导出不展示。同一 VIP 命中多个域名会
-    各出一行，多对多靠多行表达、去重交给人工。过滤参数 ``search``（VIP / 域名 / 内网地址子串）
-    生效，``scope`` / ``boundary_device`` 保留解析但不再过滤。
+
+def _seed_soft_rows(virtual, wideips: list[GtmWideip], link_index: _AssetIndex) -> list[dict]:
+    """从边界 VIP 自身出发取其池成员生成行（不经域名域侧的退化匹配）。
+
+    软资产链路的入口是 ``find_ltm_virtual(记录值地址, 端口)`` 退化匹配：同地址可能在
+    别的设备（主备 / 另一对 LLB）上也有 VS，按 pk 最小命中后终点变成公网地址。边界
+    大表只需要 VIP 的下一跳，直接把命中的边界 VS 交给 ``_expand_ltm_virtual``（成员级
+    联仍能命中非边界设备的下层 VS，但终点只取本设备池成员自身），无池 / 无成员的
+    VS 没有下一跳，``final_target`` 留空。``wideips`` 仅供行骨架取 device_hostname，
+    可为空（无域名 VIP 保留时传 []）。
+    """
+    ltm = _expand_ltm_virtual(virtual, link_index, MAX_NESTED_DEPTH - 1)
+
+    device_hostname = str(wideips[0].device.hostname) if wideips else str(virtual.device.hostname)
+    rows: list[dict] = []
+    for member in ltm.get("members") or []:
+        address = str(member.get("address") or "")
+        row: dict = {"fqdn": "", "device_hostname": device_hostname}
+        for level_index in range(SOFT_LEVEL_COUNT):
+            row.update(_level_fields(level_index + 1, ltm if level_index == 0 else None, member if level_index == 0 else None))
+        row["final_target"] = _join_ip_port(address, str(member.get("port") or ""))
+        row["final_type"] = "member"
+        row["final_ip"] = address
+        rows.append(row)
+    return rows
+
+
+def build_boundary_rows(params: dict | None = None) -> list[dict]:
+    """边界驱动大表现算：每个边界 VIP（一个 ``地址#端口`` 一行）× 每个命中域名，全量展开成「一行一条链路」。
+
+    精简口径每行只输出：``vip`` / ``vip_target``（VIP 地址、``地址#端口``）、``fqdn``（命中域名，
+    未命中域名时为空）、``final_target``（VIP 对应的内网地址，即边界 VS 池成员的 ``地址#端口``，
+    无池 / 无成员时为空）；
+    ``boundary_devices`` / ``vip_fqdn_count`` / ``asset_scope`` / ``final_type`` 作为内部字段保留（排序与
+    过滤用），页面与导出不展示。同一 VIP 命中多个域名会各出一行，多对多靠多行表达、去重交给人工。
+    未命中任何域名的边界 VIP 也保留（域名列留空，靠人工补全）。
+    过滤参数 ``search``（VIP / 域名 / 内网地址子串）生效，``scope`` / ``boundary_device`` 保留解析但不
+    再过滤。
     """
     params = _normalize_params(params or {})
     index = _BoundaryIndex()
+    # 链路索引剔除边界设备自身：边界 VIP 常在另一对 LLB 上有同地址的备 VS，
+    # 级联级若允许命中边界设备，链路会横向跳到对侧公网地址
     link_index = _link_index(index)
 
-    # 按归一 VIP 分组边界设备上的候选虚拟服务器，一个地址一行 VIP 段（多端口同归该地址）
-    vips: dict[str, dict] = {}
-    for virtual in _boundary_vip_candidates(index):
-        normalized = _normalize_ip(virtual.vs_address)
-        group = vips.setdefault(
-            normalized,
-            {
-                "vip": normalized,
-                "targets": [],
-                "devices": set(),
-            },
-        )
-        target = f"{virtual.vs_address}#{virtual.vs_port}" if virtual.vs_port else str(virtual.vs_address)
-        if target not in group["targets"]:
-            group["targets"].append(target)
-        group["devices"].add(virtual.device.hostname)  # pyrefly: ignore[missing-attribute]  # select_related 后 ForeignKey 解析为 Device
+    candidates = _boundary_vip_candidates(index)
+    # VIP 无端口（如 GTM 记录值端口写 0 的发布条目）时，同归一地址的边界 VS 都要参与解析
+    siblings_by_addr: dict[str, list[LtmVirtualServer]] = {}
+    for candidate in candidates:
+        siblings_by_addr.setdefault(_normalize_ip(candidate.vs_address), []).append(candidate)
 
     rows: list[dict] = []
-    for normalized, group in vips.items():
+    for virtual in candidates:
+        normalized = _normalize_ip(virtual.vs_address)
         fqdns = index.vip_to_fqdns.get(normalized, set())
-        vip_target = " / ".join(group["targets"])
-        vip_devices = "、".join(sorted(group["devices"]))
-        for fqdn in sorted(fqdns):
-            wideips = index.wideips_by_fqdn.get(fqdn, [])
-            if not wideips:
-                continue
-            # 域名展示名取 wideip 名（内存 domain 无 ci 关联，软资产行的 fqdn 靠 ci.name 会是空）
-            display_fqdn = str(wideips[0].name or "").strip().rstrip(".").lower() or fqdn
-            rtype = str(wideips[0].rtype or "")
+        vip_target = f"{virtual.vs_address}#{virtual.vs_port}" if virtual.vs_port else str(virtual.vs_address)
+        vip_devices = str(virtual.device.hostname)
+        siblings = siblings_by_addr.get(normalized) or [virtual]
+        # 未命中任何域名的 VIP 也保留：域名与内外网留空，下一跳照常展开（空串天然不命中外网分组）
+        fqdn_wideips = [(f, index.wideips_by_fqdn.get(f, [])) for f in sorted(fqdns)]
+        fqdn_wideips = [(f, w) for f, w in fqdn_wideips if w] or [("", [])]
+        for fqdn, wideips in fqdn_wideips:
+            # 域名展示名取 wideip 名（内存 domain 无 ci 关联，软资产行的 fqdn 靠 ci.name 会是空）；无域名分支 wideips 为空
+            display_fqdn = (str(wideips[0].name or "").strip().rstrip(".").lower() or fqdn) if wideips else ""
             scope = _scope_for_wideips(wideips, index)
-            result = _build_domain_result(index, link_index, fqdn, rtype, scope, wideips)
-            # 精简口径：只保留边界 VIP / 域名 / VIP 对应的内网终点，其余软资产大表列先去掉
-            for soft_row in build_soft_rows(result):
-                # 脏池成员（0.0.0.0 / :: 不携带可达信息）不产生链路行
-                if soft_row.get("final_ip") in BOUNDARY_ZERO_ADDRESSES:
-                    continue
-                rows.append(
-                    {
-                        "vip": group["vip"],
-                        "vip_target": vip_target,
-                        "vip_fqdn_count": len(fqdns),
-                        "boundary_devices": vip_devices,
-                        "fqdn": display_fqdn,
-                        "asset_scope": scope,
-                        "final_target": soft_row.get("final_target") or "",
-                        "final_type": soft_row.get("final_type") or "",
-                    }
-                )
+            # 精简口径：从每个候选 VS 直接取池成员作内网地址，其余软资产大表列先去掉
+            for seed in siblings:
+                for soft_row in _seed_soft_rows(seed, wideips, link_index):
+                    # 脏池成员（0.0.0.0 / :: 不携带可达信息）不产生链路行
+                    if soft_row.get("final_ip") in BOUNDARY_ZERO_ADDRESSES:
+                        continue
+                    rows.append(
+                        {
+                            "vip": normalized,
+                            "vip_target": vip_target,
+                            "vip_fqdn_count": len(fqdns),
+                            "boundary_devices": vip_devices,
+                            "fqdn": display_fqdn,
+                            "asset_scope": scope,
+                            "final_target": soft_row.get("final_target") or "",
+                            "final_type": soft_row.get("final_type") or "",
+                        }
+                    )
 
     deduped: list[dict] = []
     seen: set[tuple] = set()

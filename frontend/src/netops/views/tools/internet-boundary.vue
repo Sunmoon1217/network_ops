@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 边界可达链路大表（/tools/internet-boundary）：以边界设备（Device.hostname 命中 BR / LLB）
- * 上的非全零 VIP 为基准，反查关联域名并展开 LTM 链路，一行 = 一条「VIP → 域名 → 内网终点」。
+ * 上的非全零 VIP 为基准，反查关联域名（无域名的 VIP 保留、域名留空），一行 = 一条「VIP → 域名 → 内网地址」。
  * 后端 /api/analysis/internet-boundary/ 全量现算 + 内存分页（build_boundary_rows），
  * 一个 VIP 命中多个域名各出一行，多对多靠多行表达、人工去重。
  * 精简口径：只保留 VIP#端口 / 域名 / 内网地址三列（搜索框可搜 VIP / 域名 / 内网地址）。
