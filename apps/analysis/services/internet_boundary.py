@@ -99,13 +99,16 @@ def _boundary_host_env(groups: dict[str, list[str]]) -> dict[str, str]:
     return result
 
 
-def _vip_to_fqdns() -> dict[str, list[str]]:
-    """``VIP#端口 → 域名列表`` 反查：来源 ``DomainAsset.vips``（元素形如 ``119.254.194.175#443``）。
+def _vip_to_fqdns() -> tuple[dict[str, list[str]], dict[str, set[str]]]:
+    """域名反查表：``(精确 ``地址#端口`` → 域名列表, 裸地址 → 该地址全部端口域名并集)``。
 
-    元素解析用 ``rsplit("#", 1)``（IPv6 键含冒号但不含 #）；无端口元素（``地址#0`` / 裸地址）
-    记到裸地址键下，作端口未知时的兜底匹配。返回的域名列表排序去重。
+    来源 ``DomainAsset.vips``（元素形如 ``119.254.194.175#443``）；``地址#0`` / 裸地址是
+    GTM VS 无端口（透明发布）的写法，只进裸地址桶。GTM 记录端口常与实际 VIP 端口
+    不一致，调用方精确未命中时按裸地址回退（同地址多端口 VIP 会重复携带同一批域名，
+    先全量展开人工去重的口径下可接受）。域名列表排序去重。
     """
     table: dict[str, set[str]] = {}
+    by_addr: dict[str, set[str]] = {}
     for fqdn, vips in DomainAsset.objects.values_list("fqdn", "vips"):
         name = str(fqdn or "").strip().rstrip(".").lower()
         if not name or not isinstance(vips, list):
@@ -117,12 +120,14 @@ def _vip_to_fqdns() -> dict[str, list[str]]:
             addr, sep, port = text.rpartition("#")
             if not sep:
                 addr, port = text, ""
-            addr = addr.strip().strip("[]")
+            addr = addr.strip().strip("[]").lower()
             port = port.strip()
             if not addr:
                 continue
-            table.setdefault(f"{addr}#{port}" if port else addr.lower(), set()).add(name)
-    return {key: sorted(fqdns) for key, fqdns in table.items()}
+            if port and port != "0":
+                table.setdefault(f"{addr}#{port}", set()).add(name)
+            by_addr.setdefault(addr, set()).add(name)
+    return {key: sorted(fqdns) for key, fqdns in table.items()}, by_addr
 
 
 def _display_target(asset_key: str) -> str:
@@ -163,14 +168,19 @@ def compute_rows() -> tuple[list[dict], str]:
                 boundary_services.append((env_name, key))
                 break
 
-    vip_fqdns = _vip_to_fqdns()
+    vip_fqdns, fqdns_by_addr = _vip_to_fqdns()
 
     rows: list[dict] = []
     for env_name, vip_key in sorted(set(boundary_services)):
         members, vip_devices = lb_by_key.get(vip_key, ([], []))
-        # 域名反查：先精确 ``地址#端口``，未命中再兜底裸地址（域名记录里的 ``#0`` / 无端口写法）
-        addr = vip_key.rpartition("#")[0] if "#" in vip_key else vip_key
-        fqdns = vip_fqdns.get(vip_key) or vip_fqdns.get(addr.lower()) or []
+        # 域名反查：先精确 ``地址#端口``，未命中按裸地址回退（GTM 记录端口常与 VIP 端口不一致）
+        addr, sep, port = vip_key.rpartition("#")
+        if not sep:
+            addr, port = vip_key, ""
+        addr = addr.strip().strip("[]").lower()
+        fqdns = vip_fqdns.get(f"{addr}#{port.strip()}") if port.strip() != "0" else None
+        if fqdns is None:
+            fqdns = fqdns_by_addr.get(addr, [])
         # 一级级联：成员命中 LB 资产 → 内网LTM VIP；未命中 → 直接算服务器地址端口
         inner_keys: list[str] = []
         direct_servers: list[str] = []

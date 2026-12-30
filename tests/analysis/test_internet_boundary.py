@@ -134,6 +134,34 @@ def test_cascade_three_levels():
 
 
 @pytest.mark.django_db
+def test_fqdn_addr_fallback():
+    """域名反查：精确 ``地址#端口`` 优先；未命中按裸地址回退（GTM 记录端口常与 VIP 端口不一致）。
+
+    ``#0``（GTM VS 无端口写法）只进裸地址桶；裸地址也查不到的域名不许误挂到别的地址；
+    精确命中即止，不并入同地址别的端口的域名。
+    """
+    Device.objects.create(hostname="ZG-F-INT-BR09", device_type="slb")
+    _lb("198.51.100.5#443", [], ["ZG-F-INT-BR09"])
+    _lb("198.51.100.5#8443", [], ["ZG-F-INT-BR09"])
+    _lb("198.51.100.6#443", [], ["ZG-F-INT-BR09"])
+    _lb("198.51.100.7#8443", [], ["ZG-F-INT-BR09"])
+    _lb("198.51.100.8#443", [], ["ZG-F-INT-BR09"])
+    _domain("exact.test", ["198.51.100.5#443"])  # 端口精确一致
+    _domain("diffport.test", ["198.51.100.5#8443", "198.51.100.6#0"])  # 443 行靠裸地址回退拿到、8443 行精确命中
+    _domain("unrelated.test", ["198.51.100.99#443"])
+
+    rows, _ = compute_rows()
+    by_vip: dict[str, set[str]] = {}
+    for row in rows:
+        by_vip.setdefault(row["vip_target"], set()).update(row["fqdns"])
+
+    assert by_vip["198.51.100.5#443"] == {"exact.test"}  # 精确命中即止，不并入别的端口的域名
+    assert by_vip["198.51.100.5#8443"] == {"diffport.test"}  # 端口精确命中（不回退、不掺同地址的 exact）
+    assert by_vip["198.51.100.6#443"] == {"diffport.test"}  # #0 归裸地址桶，回退命中
+    assert by_vip["198.51.100.8#443"] == set()  # 只挂了别的地址的域名不许误命中
+
+
+@pytest.mark.django_db
 def test_group_and_search_filters():
     """group 多选（list / 逗号串）+ search 全列子串匹配。"""
     _seed()
