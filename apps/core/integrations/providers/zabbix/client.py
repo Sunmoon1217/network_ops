@@ -16,7 +16,7 @@ from zabbix_utils.aioapi import AsyncZabbixAPI
 from core.integrations.config import aload_zabbix_config
 from core.integrations.errors import IntegrationConnectionError
 
-from .schemas import ZAPIGroup, ZAPIHistory, ZAPIHost, ZAPIItem, ZAPIProblem, ZAPITrigger
+from .schemas import ZAPIAlert, ZAPIEvent, ZAPIGroup, ZAPIHistory, ZAPIHost, ZAPIItem, ZAPIProblem, ZAPITrigger
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -30,9 +30,11 @@ _ITEM_PARAMS: dict[str, Any] = {
 _HISTORY_PARAMS: dict[str, Any] = {"output": "extend"}  # 保证 itemid / clock / value
 _TRIGGER_PARAMS: dict[str, Any] = {
     "selectHosts": ["hostid", "host", "name"],
-    "output": ["triggerid", "name", "opdata", "priority"],
+    "output": ["triggerid", "description", "opdata", "priority", "status", "value", "state", "error", "lastchange"],
 }
 _PROBLEM_PARAMS: dict[str, Any] = {"output": "extend", "object": 0}  # 只取触发器类问题
+_EVENT_PARAMS: dict[str, Any] = {"output": "extend"}
+_ALERT_PARAMS: dict[str, Any] = {"output": "extend"}
 
 
 class TypedZabbixAPI(AsyncZabbixAPI):
@@ -79,6 +81,14 @@ class TypedZabbixAPI(AsyncZabbixAPI):
     async def problem_get(self, **params: Any) -> list[ZAPIProblem]:
         """官方 ``problem.get`` → ``list[ZAPIProblem]``；固化 output=extend / object=0。"""
         return self._objects(await self.problem.get(**(params | _PROBLEM_PARAMS)), ZAPIProblem, "problem.get")
+
+    async def event_get(self, **params: Any) -> list[ZAPIEvent]:
+        """官方 ``event.get`` → ``list[ZAPIEvent]``；固化 output=extend。"""
+        return self._objects(await self.event.get(**(params | _EVENT_PARAMS)), ZAPIEvent, "event.get")
+
+    async def alert_get(self, **params: Any) -> list[ZAPIAlert]:
+        """官方 ``alert.get`` → ``list[ZAPIAlert]``；固化 output=extend。"""
+        return self._objects(await self.alert.get(**(params | _ALERT_PARAMS)), ZAPIAlert, "alert.get")
 
 
 _zapi: TypedZabbixAPI | None = None

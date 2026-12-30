@@ -6,11 +6,12 @@
 """
 
 from asyncio import gather
+from collections.abc import Iterable
 from itertools import product
 from logging import getLogger
 from typing import Any, TypedDict
 
-from core.integrations.providers.zabbix.schemas import ZAPIHost, ZAPIItem, ZAPIProblem, ZAPITrigger
+from core.integrations.providers.zabbix.schemas import ZAPIAlert, ZAPIEvent, ZAPIHost, ZAPIItem, ZAPIProblem, ZAPITrigger
 
 from .client import get_zapi
 
@@ -25,6 +26,44 @@ class LinkPeak(TypedDict):
     itemids: list[str]  # 参与计算的监控项ID，便于溯源
 
 
+def _clean_names(names: Iterable[str] | None) -> list[str]:
+    """名称 / ID 列表归一：去首尾空白、去空项、按首次出现去重保序。"""
+    cleaned: list[str] = []
+    for name in names or []:
+        text = str(name).strip()
+        if text and text not in cleaned:
+            cleaned.append(text)
+    return cleaned
+
+
+async def group_ids(names: Iterable[str]) -> list[str]:
+    """主机组名列表 → groupid 列表：逐个名称按 ``search.name`` 匹配并去重保序。"""
+    cleaned = _clean_names(names)
+    if not cleaned:
+        return []
+    zapi = await get_zapi()
+    ids: list[str] = []
+    for name in cleaned:
+        for row in await zapi.hostgroup_get(search={"name": name}, output=["groupid", "name"]):
+            if row.groupid not in ids:
+                ids.append(row.groupid)
+    return ids
+
+
+async def host_ids(names: Iterable[str]) -> list[str]:
+    """主机名列表 → hostid 列表：逐个名称按 ``search.name`` 匹配并去重保序。"""
+    cleaned = _clean_names(names)
+    if not cleaned:
+        return []
+    zapi = await get_zapi()
+    ids: list[str] = []
+    for name in cleaned:
+        for row in await zapi.host_get(search={"name": name}, output=["hostid", "host", "name"]):
+            if row.hostid not in ids:
+                ids.append(row.hostid)
+    return ids
+
+
 async def _resolve_scope(
     group: str | None = None,
     groupids: list[str] | None = None,
@@ -36,19 +75,15 @@ async def _resolve_scope(
     解析不到返回 ``{}``，**绝不返回空 ID 列表**：空 ``groupids`` / ``hostids`` 在
     Zabbix 里可能等于不过滤，会把一次范围查询变成全量查询。
     """
-    ids = groupids or []
+    ids = list(groupids or [])
     if not ids and group:
-        zapi = await get_zapi()
-        groups = await zapi.hostgroup_get(search={"name": group}, output=["groupid"])
-        ids = [row.groupid for row in groups]
+        ids = await group_ids([group])
     if ids:
         return {"groupids": ids}
 
-    hosts = hostids or []
+    hosts = list(hostids or [])
     if not hosts and host:
-        zapi = await get_zapi()
-        rows = await zapi.host_get(search={"name": host}, output=["hostid"])
-        hosts = [row.hostid for row in rows]
+        hosts = await host_ids([host])
     if hosts:
         return {"hostids": hosts}
     return {}
@@ -71,9 +106,12 @@ def _search_combinations(name: list[list[str]] | None, key_: list[str] | None) -
 
 
 async def _trigger_map(triggerids: list[str]) -> dict[str, tuple[ZAPITrigger, ZAPIHost | None]]:
-    """一次批量取触发器，按 triggerid 建映射；无关联主机时 host 为 None。"""
+    """一次批量取触发器（``monitored`` 过滤：启用且属于受监控主机的触发器），按 triggerid 建映射。
+
+    无关联主机时 host 为 None。
+    """
     zapi = await get_zapi()
-    triggers = await zapi.trigger_get(triggerids=triggerids)
+    triggers = await zapi.trigger_get(triggerids=triggerids, monitored=True)
     # hosts 已在 schemas 声明为 list[ZAPIHost]，pydantic 完成嵌套实例化
     return {trigger.triggerid: (trigger, trigger.hosts[0] if trigger.hosts else None) for trigger in triggers}
 
@@ -164,30 +202,164 @@ async def problems(
 
     主机组优先于主机；四者皆空或名称解析不到时抛 ``ValueError``，避免空
     ``groupids`` / ``hostids`` 导致全量查询。未确认 / 非维护期 / 严重级别分别走
-    ``problem.get`` 的 ``acknowledged`` / ``suppressed`` / ``severities`` 参数，
-    由 Zabbix 侧过滤。``min_severity`` 默认 2（警告及以上），None 表示不过滤。
-    取不到触发器的问题仍保留，字段为 None。
+    ``problem.get`` 的 ``acknowledged`` / ``suppressed`` / ``severities`` 参数（Zabbix 5.0–8.0
+    官方文档口径一致：boolean + integer/array），由 Zabbix 侧过滤。``min_severity`` 默认 2
+    （警告及以上），None 表示不过滤。取触发器时用 ``monitored`` 过滤（flag：只取启用且属于
+    受监控主机的触发器），再按结果只保留命中受监控触发器的问题（即正常的 eventid）；关联不到
+    受监控触发器的问题丢弃。
     """
     params: dict[str, Any] = dict(await _resolve_scope(group=group, groupids=groupids, host=host, hostids=hostids))
     if not params:
         raise ValueError("需提供主机组或主机（名称或ID），无法获取问题列表")
+
+    query: dict[str, Any] = {"acknowledged": False, "suppressed": False}
     if limit is not None:
-        params["limit"] = limit
+        query["limit"] = limit
     if min_severity is not None:
-        params["severities"] = list(range(min_severity, 6))  # 严重级别 0-5：未分类/信息/警告/一般/高/灾难
+        query["severities"] = list(range(min_severity, 6))  # 严重级别 0-5：未分类/信息/警告/一般/高/灾难
 
     zapi = await get_zapi()
-    rows = await zapi.problem_get(acknowledged=False, suppressed=False, **params)
+    rows = await zapi.problem_get(**query, **params)
+
     triggers = await _trigger_map(sorted({row.objectid for row in rows})) if rows else {}
 
     resolved: list[ZAPIProblem] = []
     for row in rows:
         pair = triggers.get(row.objectid)
-        trigger, problem_host = pair if pair is not None else (None, None)
         if pair is None:
-            logger.warning("问题 %s 未匹配到触发器 %s", row.eventid, row.objectid)
+            logger.debug("问题 %s 未匹配到受监控触发器 %s，已过滤", row.eventid, row.objectid)
+            continue
+        trigger, problem_host = pair
         resolved.append(row.model_copy(update={"trigger": trigger, "host": problem_host}))
     return resolved
+
+
+async def problems_for_targets(
+    groups: Iterable[str] | None = None,
+    hosts: Iterable[str] | None = None,
+    *,
+    limit: int | None = None,
+    min_severity: int | None = 2,
+) -> list[ZAPIProblem]:
+    """按主机 / 主机组查未确认未抑制的问题：解析到 hostid 优先用 hostids，没有再用 groupids。"""
+    resolved_hostids = await host_ids(hosts or [])
+    if resolved_hostids:
+        return await problems(hostids=resolved_hostids, limit=limit, min_severity=min_severity)
+    resolved_groupids = await group_ids(groups or [])
+    if not resolved_groupids:
+        raise ValueError("需提供可解析的主机组或主机，无法获取问题列表")
+    return await problems(groupids=resolved_groupids, limit=limit, min_severity=min_severity)
+
+
+async def problem_details(eventids: Iterable[str]) -> list[ZAPIProblem]:
+    """按 eventid 查问题详情：带出确认记录（acknowledges）与标签（tags）。"""
+    ids = _clean_names(eventids)
+    if not ids:
+        return []
+    zapi = await get_zapi()
+    return await zapi.problem_get(eventids=ids, selectAcknowledges="extend", selectTags="extend")
+
+
+async def alerts_by_event_ids(eventids: Iterable[str]) -> list[ZAPIAlert]:
+    """按 eventid 查告警发送记录（alert.get：状态 / 接收人 / 错误 / 重试次数）。"""
+    ids = _clean_names(eventids)
+    if not ids:
+        return []
+    zapi = await get_zapi()
+    return await zapi.alert_get(eventids=ids)
+
+
+async def hosts_by_ids(hostids: Iterable[str]) -> list[ZAPIHost]:
+    """按 hostid 查主机信息（名称 / 状态等，output=extend）；空列表直接返回空。"""
+    ids = _clean_names(hostids)
+    if not ids:
+        return []
+    zapi = await get_zapi()
+    return await zapi.host_get(hostids=ids, output="extend")
+
+
+async def events_by_ids(eventids: Iterable[str], *, source: int = 0, object_type: int = 0) -> list[ZAPIEvent]:
+    """按 eventid 查事件（默认只取触发器事件）；``objectid`` 是 triggerid。"""
+    ids = _clean_names(eventids)
+    if not ids:
+        return []
+    zapi = await get_zapi()
+    return await zapi.event_get(eventids=ids, source=source, **{"object": object_type})
+
+
+async def triggers_by_ids(
+    triggerids: Iterable[str],
+    *,
+    monitored: bool = False,
+    select_dependencies: bool = False,
+) -> list[ZAPITrigger]:
+    """按 triggerid 查触发器；``monitored=True`` 只取受监控（启用）触发器，``select_dependencies`` 带出依赖。"""
+    ids = _clean_names(triggerids)
+    if not ids:
+        return []
+    zapi = await get_zapi()
+    params: dict[str, Any] = {"triggerids": ids}
+    if monitored:
+        params["monitored"] = True
+    if select_dependencies:
+        params["selectDependencies"] = "extend"
+    return await zapi.trigger_get(**params)
+
+
+async def triggers_for_events(
+    eventids: Iterable[str],
+    *,
+    monitored: bool = True,
+    select_dependencies: bool = False,
+) -> list[ZAPITrigger]:
+    """按 eventid 查事件再取触发器（eventid → objectid → triggerid），默认用 monitored 过滤。"""
+    events = await events_by_ids(eventids)
+    triggerids = sorted({event.objectid for event in events if event.objectid})
+    return await triggers_by_ids(triggerids, monitored=monitored, select_dependencies=select_dependencies)
+
+
+async def problem_overview(
+    groups: Iterable[str] | None = None,
+    hosts: Iterable[str] | None = None,
+    *,
+    min_severity: int | None = 2,
+    limit: int | None = None,
+    monitored: bool = True,
+) -> dict[str, Any]:
+    """问题页面数据组装（Zabbix 前端问题页 9 步流程的精简版）。
+
+    主机 hostid 优先、主机组 groupid 兜底查未确认未抑制问题；按问题 eventid 补问题详情
+    （acknowledges / tags）与告警发送记录（alert.get）；按问题 objectid（triggerid）查触发器
+    （默认 ``monitored=True`` 过滤受监控触发器，带 hosts 与依赖）；再按 hostid 查主机信息。
+
+    Returns:
+        可 JSON 序列化的 dict：``problems`` 列表、``details``（eventid → dict）、
+        ``triggers``（triggerid → dict）、``hosts``（hostid → dict）、``alerts``（eventid → 列表）。
+    """
+    problem_rows = await problems_for_targets(groups=groups, hosts=hosts, limit=limit, min_severity=min_severity)
+    eventids = [row.eventid for row in problem_rows]
+    triggerids = sorted({row.objectid for row in problem_rows if row.objectid})
+
+    details, triggers, alerts = await gather(
+        problem_details(eventids),
+        triggers_by_ids(triggerids, monitored=monitored, select_dependencies=True),
+        alerts_by_event_ids(eventids),
+    )
+    trigger_hostids = sorted({host.hostid for trigger in triggers for host in trigger.hosts if host.hostid})
+    hosts_rows = await hosts_by_ids(trigger_hostids)
+
+    alerts_by_event: dict[str, list[dict[str, Any]]] = {}
+    for alert in alerts:
+        if alert.eventid:
+            alerts_by_event.setdefault(alert.eventid, []).append(alert.model_dump())
+
+    return {
+        "problems": [row.model_dump() for row in problem_rows],
+        "details": {row.eventid: row.model_dump() for row in details},
+        "triggers": {row.triggerid: row.model_dump() for row in triggers},
+        "hosts": {row.hostid: row.model_dump() for row in hosts_rows},
+        "alerts": alerts_by_event,
+    }
 
 
 async def link_peak(

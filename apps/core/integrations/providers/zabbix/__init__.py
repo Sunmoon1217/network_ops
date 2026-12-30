@@ -6,10 +6,12 @@
 
 from .client import TypedZabbixAPI, close_zapi, get_zapi
 from .provider import ZabbixProvider
-from .schemas import ZAPIGroup, ZAPIHistory, ZAPIHost, ZAPIItem, ZAPIProblem, ZAPITrigger
+from .schemas import ZAPIAlert, ZAPIEvent, ZAPIGroup, ZAPIHistory, ZAPIHost, ZAPIItem, ZAPIProblem, ZAPITrigger
 
 __all__ = [
     "TypedZabbixAPI",
+    "ZAPIAlert",
+    "ZAPIEvent",
     "ZAPIGroup",
     "ZAPIHistory",
     "ZAPIHost",
