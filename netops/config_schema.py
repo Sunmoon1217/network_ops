@@ -160,11 +160,11 @@ SETTING_SPECS: tuple[SettingSpec, ...] = (
         "soft_asset",
     ),
     SettingSpec(
-        "NETOPS_BOUNDARY_HOST_KEYWORDS",
+        "NETOPS_BOUNDARY_GROUP_KEYWORDS",
         "runtime",
-        "str",
-        "INT-BR,INT-LLB",
-        "边界驱动大表（internet-boundary）识别边界设备的 ``Device.hostname`` 关键字，逗号分隔、大小写不敏感（命中任一即边界设备）；用带连字符整段防 TEST-LLB / PBR 误命中",
+        "list",
+        [{"生产": ["INT-BR", "INT-LLB"], "测试": ["TEST-LLB"]}],
+        "互联网资产统计的设备分组：单元素列表包一个 dict，键=环境名，值=关键字数组；``Device.hostname`` 整段子串命中（大小写不敏感）即归该环境，建议用带连字符整段",
         "soft_asset",
     ),
 )

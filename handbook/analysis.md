@@ -379,44 +379,41 @@ GSLB 设备
   状态 / 监控）+ GTM 服务器（名 / 数据中心 / 监控 / 产品类型）+ GTM VS（名 / 地址端口 /
   监控 / 启用位）。
 
-### 边界可达链路大表（internet-boundary，2026-12）
+### 互联网资产统计（internet-boundary，2026-12 重构）
 
-与软资产大表（域名驱动、自上而下）**反向**：以 `Device.hostname` 命中关键字（运行级配置
-`NETOPS_BOUNDARY_HOST_KEYWORDS`，默认 `INT-BR,INT-LLB`）且设备类型为负载（`slb` / `gslb`）的
-边界设备为基准（默认关键字取整段 `INT-` 前缀，防 `TEST-LLB` 等测试环境或 `EDGE-PBR`
-误命中；关键字会同时命中防火墙等，防火墙行的 LTM 数据是另一台 LLB 配置的解析
-归属，不作基准），取其**非全零 VIP**
-（排除 `0.0.0.0` / `::`）→ 按归一地址反查引用它的域名
-（GTM 池成员 → GTM 虚拟服务器 `ip_address`，即 DNS 记录值）→ 「内网地址」直接取
-**边界 VS 自己池成员的 `地址#端口`**（下一跳；复用软资产的 `_expand_ltm_virtual` /
-`_level_fields` 建节点，但不沿链路级联到最终内网终点）。
-一 VIP 多域名 / 一域名多 VIP **全量笛卡尔展开成多行**（`vip_fqdn_count` 标注命中域名数），
-去重交给人工；不建快照表（现算 + 内存分页，`build_boundary_rows`）。
+与软资产大表（域名驱动、自上而下）**反向**：以**设备分组**命中的边界负载均衡为基准，
+自下而上从 VIP 出发查域名与成员。旧「边界 VS → 池成员一跳」口径与配置解析域依赖
+已**整体废弃**，计算逻辑收敛到 `apps/analysis/services/internet_boundary.py`
+（API 层只做参数解析 / Redis 缓存 / 分页 / 统计按钮）。
 
-- **种子直解，不经域名域的退化匹配**（2026-12 修）：软资产链路入口是
-  `find_ltm_virtual(记录值地址, 端口)` 退化匹配，同地址可能在别的设备（主备 /
-  另一对 LLB）上也有 VS，按 pk 最小命中后链路终止在公网地址（终点显示成公网 IP）。
-  边界行改为把命中的边界 VS 直接交给 `_expand_ltm_virtual`，取本设备池成员作内网地址。
-- **终点口径：BR/LLB 的池成员**（2026-12 定）：内网地址列只显示边界 VS 自己的池成员
-  （下一跳），不再级联到最终内网终点；无池 / 无成员的 VS 没有下一跳，该列为空。
-- **无域名 VIP 保留**（2026-12 定）：未命中任何域名的边界 VIP 也进大表（裸发布 / DNS
-  记录值不走 GTM 的地址），域名列留空、`vip_fqdn_count` 为 0、内外网按内网计，下一跳
-  照常展开，供人工补全域名。
-- **一个 `地址#端口` 一行**：同地址多端口的 VS 不再合并成 `a#443 / a#80` 多值串；
-  **只有无端口 VS**（端口空串或写 `0` 的透明发布条目，`vip_target` 省略 `#0` 后缀）才把
-  同归一地址的边界 VS 都作为种子展开（行仍标在自己的 `地址#端口` 上）；自带端口的 VS
-  只展开自己的池成员，否则同地址其他端口的成员会串进本行（如 #443 行掺进 #80 的成员）。
-  主备成对的 LLB 各自展开同值成员、行按 `(vip, fqdn, final_target)` 去重后不体现设备；
-  边界设备列仍作内部字段保留。
-- **全零防御**：GTM 记录值与 LTM 池成员里的 `0.0.0.0` / `::` 脏数据既不进 VIP 反查表、
-  也不产生链路行。
-- **精简口径（2026-12 定）**：页面与导出只保留 3 列——**VIP#端口（`vip_target`）/
-  域名 / 内网地址（`final_target`）**；边界设备、命中域名数、内外网、终点类型等字段
-  仍留在接口响应里（排序 / 对账用）但不展示。人肉去重场景只需要这三段对应关系。
-  过滤只剩 `search`（VIP / 域名 / 内网地址子串），`scope` / `boundary_device`
-  参数保留解析但不参与过滤。
-- 接口 `GET /api/analysis/internet-boundary/`（生效过滤参数 `search`）与 `/export/`
-  出 xlsx（列与页面一致）；前端 `/tools/internet-boundary`。
+- **设备分组（运行级配置）**：`NETOPS_BOUNDARY_GROUP_KEYWORDS` 是**分组名 → 关键字数组**
+  的 JSON（默认 `{"生产": ["INT-BR", "INT-LLB"], "测试": ["TEST-LLB"]}`），
+  `Device.hostname` **整段子串命中**（大小写不敏感）+ `device_type` 限负载（`slb` /
+  `gslb`）——LB 资产的 `environment` 字段不可靠，**分组只认设备名关键字**。
+  env 覆盖用 JSON 串写法；设置页存非法值回落默认（`_group_keywords`）。
+- **基线 VIP**：分组设备挂的 `LoadBalancerService` 资产（资产 `devices` 回挂主机名命
+  中分组），排除全零 `0.0.0.0` / `::`；行 key 就是 `f"{address}#{port}"`，实测与
+  `asset_key` 100% 一致，成员解析直接拿它当资产 key 查全表。
+- **域名反查**：先 `地址#端口` 精确命中 `DomainAsset.vips`，未命中再用裸地址兜底
+  （部分域名记录的 vips 里是 `地址#0` 写法）；取 `fqdn` 字段（**不是** `ci__name`，
+  后者带 `#A#internal` 后缀）。查不到域名也保留行（域名列表为空，前端空值行有提示）。
+- **三级级联（全部在资产域，不查配置域）**：公网 VIP 的成员（`member_refs`）查
+  `LoadBalancerService` 表全量——命中记**内网LTM VIP**，未命中记**服务器地址端口**；
+  内网LTM VIP 的成员再查——命中且非全零记**内部SLB**，未命中记服务器地址端口。
+  固定三级，不再向下展开。边界设备上的内层 VIP 自己也各算一条基线行。
+- **行粒度**：公网 VIP × 域名 × 内网LTM VIP（多值取笛卡尔），域名 / 内部SLB /
+  服务器都是列表（行内去重排序）。6 列：环境 / 公网地址端口 / 域名 / 内网LTM VIP /
+  内部SLB / 服务器地址端口。
+- **Redis 整表缓存**（`internet_boundary:rows`，JSON，TTL 1 小时）：GET 无缓存自动
+  现算；「统计」按钮（POST）强制重算并覆盖缓存；并发重算靠 redis 锁
+  （`SET NX EX`，30 分钟），拿不到锁返回缓存里的旧数据。响应带 `computed_at`。
+  现算只查 4 类资产 + 设备 + 域名全量各一次，实测秒级。
+- **过滤器**：`group`（多选，**注意 axios 默认把数组序列化成 `group[]`**，后端两种
+  key 都认）+ `search`（全局搜索，命中行序列化的任意部分）+ 标准分页
+  （`StandardPagination`，page_size 上限 500）。
+- **接口**：`GET/POST /api/analysis/internet-boundary/` + `/export/` 出 xlsx（6 列与
+  页面一致）；前端 `/tools/internet-boundary`（路由保留旧路径），菜单与标题
+  「互联网资产统计」。
 
 ## 设备组配置合并（`api/groups/common.py` + `groups/ltm` / `groups/gslb` / `groups/firewall`）
 
