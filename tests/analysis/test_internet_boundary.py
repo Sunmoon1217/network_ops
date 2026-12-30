@@ -3,7 +3,7 @@
 只测 services 计算模块（不测 HTTP 层），覆盖：
 ① 设备分组（环境名 → 关键字）选边界设备、LB 资产按 devices 回挂分组、全零 VIP 排除；
 ② 三级级联：公网 VIP 成员命中 LB 资产 → 内网LTM VIP，其成员再命中 → 内部SLB，
-   未命中的都落服务器地址端口；``#0`` 透明发布写法展示时省略后缀；
+   未命中的都落服务器地址端口；``#0`` 透明发布写法展示保留原样；
 ③ group 多选 / search 过滤；④ Redis 缓存命中与强制重算（Redis 全部打桩）。
 """
 
@@ -57,7 +57,7 @@ def _seed() -> None:
 
     - ``203.0.113.10#443``（挂在 INT-BR01 上）两个域名、成员 = 一个 LTM VIP + 一个直连服务器；
     - LTM VIP ``10.11.65.11#80``（挂在 INT-LLB02 上）成员 = 一个 SLB VIP + 一个直连服务器；
-    - ``203.0.113.20#0``（挂在 TEST-LLB01 上）无域名、成员直连服务器，验证 ``#0`` 省略与测试分组；
+    - ``203.0.113.20#0``（挂在 TEST-LLB01 上）无域名、成员直连服务器，验证 ``#0`` 保留与测试分组；
     - 干扰项：全零 VIP、非边界设备（名字不含关键字）的 VIP，都不应产生行。
     """
     Device.objects.create(hostname="ZG-A-INT-BR01", device_type="slb")
@@ -92,7 +92,7 @@ def test_boundary_group_selection():
     by_group: dict[str, set[str]] = {}
     for row in rows:
         by_group.setdefault(row["group"], set()).add(row["vip_target"])
-    assert by_group == {"生产": {"203.0.113.10#443", "10.11.65.11#80"}, "测试": {"203.0.113.20"}}
+    assert by_group == {"生产": {"203.0.113.10#443", "10.11.65.11#80"}, "测试": {"203.0.113.20#0"}}
     # 挂在边界设备上的内层 VIP 本身就是基线，也各产一行（与级联行并存）
     inner = _vip_rows(rows, "10.11.65.11#80")
     assert len(inner) == 1
@@ -108,7 +108,7 @@ def test_boundary_group_selection():
 
 @pytest.mark.django_db
 def test_cascade_three_levels():
-    """三级级联：内网LTM VIP / 内部SLB / 服务器地址端口；域名 × 内网VIP 全量展开；#0 省略。"""
+    """三级级联：内网LTM VIP / 内部SLB / 服务器地址端口；域名 × 内网VIP 全量展开；#0 保留。"""
     _seed()
     rows, _ = compute_rows()
 
@@ -122,8 +122,8 @@ def test_cascade_three_levels():
     # 服务器列 = 公网 VIP 的直连成员 + 内网LTM VIP 的未命中成员
     assert {tuple(row["server_targets"]) for row in main} == {("192.168.1.10#8080", "192.168.2.20#3306")}
 
-    # 测试组：无域名的 VIP 保留、域名留空；#0 展示省略；成员未命中 → 直接算服务器
-    test_rows = _vip_rows(rows, "203.0.113.20")
+    # 测试组：无域名的 VIP 保留、域名留空；#0 展示保留；成员未命中 → 直接算服务器
+    test_rows = _vip_rows(rows, "203.0.113.20#0")
     assert len(test_rows) == 1
     row = test_rows[0]
     assert row["group"] == "测试"

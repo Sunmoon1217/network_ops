@@ -138,7 +138,7 @@ export interface InternetBoundaryRow {
     group: string
     /** 命中的边界设备主机名（逗号拼接，页面不展示） */
     boundary_device: string
-    /** 公网地址端口（ip#port，透明发布省略 #0） */
+    /** 公网地址端口（ip#port，透明发布保留 #0） */
     vip_target: string
     /** 域名列表（反查不到为空） */
     fqdns: string[]

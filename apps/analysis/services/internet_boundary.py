@@ -130,11 +130,6 @@ def _vip_to_fqdns() -> tuple[dict[str, list[str]], dict[str, set[str]]]:
     return {key: sorted(fqdns) for key, fqdns in table.items()}, by_addr
 
 
-def _display_target(asset_key: str) -> str:
-    """展示用 ``地址#端口``：``#0``（透明发布的无端口写法）省略后缀。"""
-    return asset_key[:-2] if asset_key.endswith("#0") else asset_key
-
-
 def _split_members(members: list) -> list[str]:
     """归一成员列表：非空字符串、去空白；保持原顺序。"""
     return [str(member).strip() for member in members if str(member or "").strip()] if isinstance(members, list) else []
@@ -207,9 +202,9 @@ def compute_rows() -> tuple[list[dict], str]:
                 row = {
                     "group": env_name,
                     "boundary_device": ", ".join(sorted({h for h in vip_devices if h.upper() in host_env})),
-                    "vip_target": _display_target(vip_key),
+                    "vip_target": vip_key,
                     "fqdns": [fqdn] if fqdn else [],
-                    "inner_vip": _display_target(inner),
+                    "inner_vip": inner,
                     "slb_targets": sorted(set(slb_targets)),
                     "server_targets": sorted(set(server_targets)),
                 }
