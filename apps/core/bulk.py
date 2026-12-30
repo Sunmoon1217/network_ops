@@ -1,8 +1,9 @@
 """按自然键批量写库的共用内核：分片 → 读旧 → 内存比对 → 只写差异。
 
-配置保存（``configs`` Saver 的 ``bulk_upsert``）与大屏 / 巡检写库（``ingest``）共用
-这一份实现；访问流重建是集合 diff（删多余 + 插缺失、按策略组切签名）、软资产归并带
-CI 台账联动，各自保留专用实现。边界见 handbook/ingest.md「批量同步内核」。
+配置保存（``configs`` Saver 的 ``bulk_upsert``）、大屏 / 巡检写库（``ingest``）与
+软资产归并（``assets.services.softasset``，用 ``build_create`` 钩子先建 CI）共用这一份
+实现；访问流重建是集合 diff（删多余 + 插缺失、按策略组切签名），保留专用实现。
+边界见 handbook/ingest.md「批量同步内核」。
 """
 
 from __future__ import annotations
@@ -20,7 +21,13 @@ SHARD_SIZE = 500
 _MISSING = object()
 
 
-def _load_existing(model, chunk: list[tuple[tuple, dict]], key_fields: tuple[str, ...], scope: dict[str, Any]) -> dict[tuple, Any]:
+def _load_existing(
+    model,
+    chunk: list[tuple[tuple, dict]],
+    key_fields: tuple[str, ...],
+    scope: dict[str, Any],
+    select_related: tuple[str, ...],
+) -> dict[tuple, Any]:
     """按片内键集取旧行：每个键字段一个 ``__in`` 过滤再求交（可吃索引、结果是超集），内存按完整键精确匹配。"""
     query = Q()
     for field in key_fields:
@@ -33,6 +40,8 @@ def _load_existing(model, chunk: list[tuple[tuple, dict]], key_fields: tuple[str
             field_query |= Q(**{f"{field}__isnull": True})
         query &= field_query
     queryset = model.objects.filter(query, **scope) if scope else model.objects.filter(query)
+    if select_related:
+        queryset = queryset.select_related(*select_related)
     return {tuple(getattr(obj, field) for field in key_fields): obj for obj in queryset}
 
 
@@ -45,6 +54,8 @@ def sync_rows(
     write_fields: tuple[str, ...] | None = None,
     shard_size: int = SHARD_SIZE,
     convert: Callable[[dict[str, Any], Any | None], dict[str, Any]] | None = None,
+    select_related: tuple[str, ...] = (),
+    build_create: Callable[[list[dict[str, Any]]], list[Any]] | None = None,
 ) -> tuple[int, int, int]:
     """按自然键同步一批行，返回 ``(created, updated, unchanged)``。
 
@@ -56,6 +67,9 @@ def sync_rows(
       外的全部字段）；新建行仍用完整 payload；
     - ``convert(row, instance)`` 在判旧前校验 / 转换 payload，``instance`` 是旧行
       （新行为 ``None``）；
+    - ``select_related`` 传给读旧查询（``convert`` 里要访问关联对象时用，避免逐行查询）；
+    - ``build_create(payloads)`` 接管新行构造（如新建行要伴随其它表写入），返回待
+      ``bulk_create`` 的模型实例列表；缺省按 ``model(**scope, **payload)`` 构造；
     - 模型有 ``updated_at`` 且变化行未覆盖它时，由内核填当前时间。
     """
     if not rows:
@@ -74,7 +88,7 @@ def sync_rows(
     for start in range(0, len(items), size):
         chunk = items[start : start + size]
         with transaction.atomic():
-            existing = _load_existing(model, chunk, key_fields, scope)
+            existing = _load_existing(model, chunk, key_fields, scope, select_related)
             to_create: list[dict[str, Any]] = []
             to_update: list[Any] = []
             update_fields: set[str] = set()
@@ -102,7 +116,10 @@ def sync_rows(
                 to_update.append(instance)
                 updated += 1
             if to_create:
-                objects = [model(**scope, **{key: value for key, value in payload.items() if key not in scope}) for payload in to_create]
+                if build_create is not None:
+                    objects = build_create(to_create)
+                else:
+                    objects = [model(**scope, **{key: value for key, value in payload.items() if key not in scope}) for payload in to_create]
                 model.objects.bulk_create(objects, batch_size=size)
                 created += len(objects)
             if to_update:

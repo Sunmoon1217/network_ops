@@ -172,13 +172,15 @@ SQL/行、`LBPoolSaver` 10 条/行。
 ### 批量同步内核（`core/bulk.py`，2026-12）
 
 「分片 → 读旧 → 内存比对 → 只写差异」抽成 `core.bulk.sync_rows`，配置保存
-（`BaseSaver.bulk_upsert`）与 `ingest.services.bulk.bulk_upsert`（大屏写库 / 巡检日统计）
-共用：按行分片（默认 `SHARD_SIZE=500`，每片一个事务；按片内键集用 `key__in` 超集读旧、
-内存按完整键精确匹配）→ 逐字段比对 → 新建 `bulk_create`、变化行只 `bulk_update` 变化列。
-返回 `(created, updated, unchanged)`。
+（`BaseSaver.bulk_upsert`）、`ingest.services.bulk.bulk_upsert`（大屏写库 / 巡检日统计）
+与软资产归并（`assets.services.softasset.apply_soft_assets`）共用：按行分片
+（默认 `SHARD_SIZE=500`，每片一个事务；按片内键集用 `key__in` 超集读旧、内存按完整键
+精确匹配）→ 逐字段比对 → 新建 `bulk_create`、变化行只 `bulk_update` 变化列。返回
+`(created, updated, unchanged)`。软资产的新建行要先建 `ConfigurationItem`，用
+`build_create` 钩子接管；CI 名修正放 `select_related=("ci",)` + `convert` 钩子。
 
-只有中段共用：**访问流重建**是关系集合 diff（删多余 + 插缺失、策略边界分片、签名切换、
-指纹捷径），**软资产归并**带 CI 台账联动（建 CI、CI 名修正），两条链保留专用实现，不套这个内核。
+**访问流重建**是关系集合 diff（删多余 + 插缺失、策略边界分片、签名切换、指纹捷径），
+不套这个内核，保留专用实现。
 
 ### 名字清理为什么在 Python 侧
 

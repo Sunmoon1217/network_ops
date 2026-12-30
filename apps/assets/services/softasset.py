@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from assets.models import CIType, ConfigurationItem, DomainAsset, LoadBalancerService
 from assets.models.ci import _new_ci_id, kind_for_ci_type
+from core.bulk import sync_rows
 
 
 class SoftAssetDraftLike(Protocol):
@@ -60,8 +61,9 @@ class SyncStats:
 def apply_soft_assets(drafts: Sequence[SoftAssetDraftLike]) -> SyncStats:
     """把候选值写进 CI 台账与扩展表（调用方负责事务与并发锁）。
 
-    按 ``kind`` 分组批量处理：一次 SELECT 拆新建/更新，bulk_create / bulk_update
-    落库；语义与逐条版一致（同键重复后来者覆盖、已消失的配置不删资产）。
+    按 ``kind`` 分组，每组走共用内核 ``core.bulk.sync_rows``（按行分片 → 读旧 →
+    内存字段比对 → 只写变化列）；语义与逐条版一致（同键重复后来者覆盖、已消失的
+    配置不删资产）。
     """
     stats = SyncStats()
     groups: dict[str, list[SoftAssetDraftLike]] = {}
@@ -73,88 +75,66 @@ def apply_soft_assets(drafts: Sequence[SoftAssetDraftLike]) -> SyncStats:
 
 
 def _apply_kind(kind: str, drafts: list[SoftAssetDraftLike], stats: SyncStats) -> None:
-    """一个 kind 的一批 draft：批量比对 → 分新建 / 更新 / CI 名修正三路落库。"""
+    """一个 kind 的一批 draft：按查找键形状分组交给同步内核（新建行同时建 CI）。"""
     ci_type, model, key_field = _SPEC[kind]
-
-    # 同键重复：后来者覆盖（与逐条顺序执行的最终态一致）
-    by_key: dict[str, SoftAssetDraftLike] = {}
-    for draft in drafts:
-        by_key[draft.key] = draft
+    now = timezone.now()
 
     def lookup_of(draft: SoftAssetDraftLike) -> dict:
         return draft.identity or {key_field: draft.key}
 
-    def lookup_key(draft: SoftAssetDraftLike, fields: tuple[str, ...]) -> tuple:
+    # 按查找键字段集合分组（域名是复合 identity，服务用单键）；同键重复后来者覆盖
+    shapes: dict[tuple[str, ...], dict[tuple, SoftAssetDraftLike]] = {}
+    for draft in drafts:
         lookup = lookup_of(draft)
-        return tuple(lookup[field] for field in fields)
+        fields = tuple(lookup.keys())
+        shapes.setdefault(fields, {})[tuple(lookup[field] for field in fields)] = draft
 
-    # 按查找键字段集合分组（域名是复合 identity，服务用单键）；一次 SELECT 取齐候选
-    shapes: dict[tuple[str, ...], list[SoftAssetDraftLike]] = {}
-    for draft in by_key.values():
-        shapes.setdefault(tuple(lookup_of(draft).keys()), []).append(draft)
-    assets: dict[tuple[tuple[str, ...], tuple], DomainAsset | LoadBalancerService] = {}
-    for fields, shape_drafts in shapes.items():
-        filters = {f"{field}__in": list({lookup_of(draft)[field] for draft in shape_drafts}) for field in fields}
-        for asset in model.objects.filter(**filters).select_related("ci"):
-            assets[(fields, tuple(getattr(asset, field) for field in fields))] = asset
-    now = timezone.now()
+    for fields, drafts_by_lookup in shapes.items():
+        ci_fixups: list[ConfigurationItem] = []
 
-    to_create: list[SoftAssetDraftLike] = []
-    to_update: list[tuple[DomainAsset | LoadBalancerService, dict]] = []
-    ci_fixups: list[ConfigurationItem] = []
-    for key, draft in by_key.items():
-        fields = tuple(lookup_of(draft).keys())
-        asset = assets.get((fields, lookup_key(draft, fields)))
-        values = draft.values
-        if asset is None:
-            to_create.append(draft)
-            continue
-        # CI 名与归并键不一致时无论值是否变化都要修正（与逐条版的 CI 名修正语义一致）
-        if asset.ci.name != key:
-            asset.ci.name = key
-            asset.ci.updated_at = now
-            ci_fixups.append(asset.ci)
-        if any(getattr(asset, name) != value for name, value in values.items()):
-            for name, value in values.items():
-                setattr(asset, name, value)
-            to_update.append((asset, values))
-            stats.updated += 1
-        else:
-            stats.unchanged += 1
+        def convert(row: dict, instance, *, drafts_by_lookup=drafts_by_lookup, fields=fields, ci_fixups=ci_fixups) -> dict:
+            """旧行 CI 名与归并键不一致时修正（值未变也要修，统一在末尾落库）。"""
+            if instance is not None:
+                key = drafts_by_lookup[tuple(row[field] for field in fields)].key
+                if instance.ci.name != key:
+                    instance.ci.name = key
+                    instance.ci.updated_at = now
+                    ci_fixups.append(instance.ci)
+            return dict(row)
 
-    if to_create:
-        keys = [draft.key for draft in to_create]
-        # CI 的 ci_id / asset_kind 原本在 save() 里派生；bulk 路径按同一规则显式落值
-        # （soft 大类只启用 applicant，drafts 不带 owner/applicant，两侧都落空串）
-        ConfigurationItem.objects.bulk_create(
-            [
-                ConfigurationItem(
-                    ci_id=_new_ci_id(),
-                    ci_type=ci_type,
-                    name=draft.key,
-                    asset_kind=kind_for_ci_type(ci_type) or "",
-                    created_at=now,
-                    updated_at=now,
-                )
-                for draft in to_create
-            ],
-            batch_size=500,
+        def build_create(payloads: list[dict], *, drafts_by_lookup=drafts_by_lookup, fields=fields) -> list:
+            """新行：先批量建 CI，再按名字取回（MySQL bulk_create 不回填主键）挂扩展表。"""
+            keys = [drafts_by_lookup[tuple(payload[field] for field in fields)].key for payload in payloads]
+            # CI 的 ci_id / asset_kind 原本在 save() 里派生；bulk 路径按同一规则显式落值
+            # （soft 大类只启用 applicant，drafts 不带 owner/applicant，两侧都落空串）
+            ConfigurationItem.objects.bulk_create(
+                [
+                    ConfigurationItem(
+                        ci_id=_new_ci_id(),
+                        ci_type=ci_type,
+                        name=key,
+                        asset_kind=kind_for_ci_type(ci_type) or "",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    for key in keys
+                ],
+                batch_size=500,
+            )
+            cis = {ci.name: ci for ci in ConfigurationItem.objects.filter(ci_type=ci_type, name__in=keys)}
+            return [model(ci=cis[key], **payload, created_at=now, updated_at=now) for payload, key in zip(payloads, keys)]
+
+        rows = [{**lookup_of(draft), **draft.values} for draft in drafts_by_lookup.values()]
+        created, updated, unchanged = sync_rows(
+            model,
+            rows,
+            key_fields=fields,
+            select_related=("ci",),
+            convert=convert,
+            build_create=build_create,
         )
-        # MySQL 的 bulk_create 不回填主键，按名字取回新建的 CI 再挂扩展表
-        cis = {ci.name: ci for ci in ConfigurationItem.objects.filter(ci_type=ci_type, name__in=keys)}
-        # model 是 _SPEC 的联合类型，manager 层面联合调用类型检查器不认，运行时按 kind 分发是单模型
-        model.objects.bulk_create(
-            [model(ci=cis[draft.key], **lookup_of(draft), **draft.values, created_at=now, updated_at=now) for draft in to_create],  # type: ignore
-            batch_size=500,
-        )
-        stats.created += len(to_create)
-
-    if to_update:
-        update_fields: set[str] = set()
-        for asset, values in to_update:
-            update_fields.update(values.keys())
-            asset.updated_at = now
-        model.objects.bulk_update([asset for asset, _ in to_update], sorted(update_fields | {"updated_at"}), batch_size=500)  # type: ignore
-
-    if ci_fixups:
-        ConfigurationItem.objects.bulk_update(ci_fixups, ["name", "updated_at"], batch_size=500)
+        stats.created += created
+        stats.updated += updated
+        stats.unchanged += unchanged
+        if ci_fixups:
+            ConfigurationItem.objects.bulk_update(ci_fixups, ["name", "updated_at"], batch_size=500)
