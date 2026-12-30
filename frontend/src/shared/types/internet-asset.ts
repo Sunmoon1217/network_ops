@@ -130,7 +130,7 @@ export interface InternetAssetSoftRow {
 
 /**
  * 互联网资产统计的一行（后端 analysis.services.internet_boundary 计算）：
- * 行粒度 = 公网VIP × 域名 × 内网LTM VIP；域名 / 内部SLB / 服务器列是 `地址#端口` 列表。
+ * 行粒度 = 公网VIP × 域名 × 内网LTM VIP；域名 / 服务器 / 外部地址端口列是 `地址#端口` 列表。
  * boundary_device 是后端保留的内部字段（排序 / 搜索用），页面不展示。
  */
 export interface InternetBoundaryRow {
@@ -140,14 +140,12 @@ export interface InternetBoundaryRow {
     boundary_device: string
     /** 域名列表（反查不到为空） */
     fqdns: string[]
-    /** 域名VS端口列表（该域名对应 VIP 在域名资产里记录的端口，透明发布无端口可展示为空） */
+    /** 域名VS端口列表（该域名对应 VIP 在域名资产里记录的端口，透明发布保留 0） */
     vip_vs_ports: string[]
     /** 公网地址端口（ip#port，透明发布保留 #0） */
     vip_target: string
     /** 内网LTM VIP（ip#port，空 = 公网VIP成员未命中负载资产） */
     inner_vip: string
-    /** 内部SLB 列表（ip#port） */
-    slb_targets: string[]
     /** 服务器地址端口列表（ip#port，私网地址或未命中资产的成员） */
     server_targets: string[]
     /** 外部地址端口列表（ip#port，地址非私网且不是另一个负载 VIP 的成员） */

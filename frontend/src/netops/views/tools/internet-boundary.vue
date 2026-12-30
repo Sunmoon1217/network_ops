@@ -2,11 +2,11 @@
 /**
  * 互联网资产统计（/tools/internet-boundary）：以设备分组（运行级配置
  * NETOPS_BOUNDARY_GROUP_KEYWORDS，如 生产=INT-BR/INT-LLB、测试=TEST-LLB）边界设备上的
- * 负载均衡 VIP 为基线（排除全零地址），反查域名并三级级联展开：
- * 公网VIP -> 内网LTM VIP -> 内部SLB / 服务器地址端口（全在资产域计算）。
+ * 负载均衡 VIP 为基线（排除全零地址），反查域名并两级级联展开：
+ * 公网VIP -> 内网LTM VIP -> 服务器 / 外部地址端口（全在资产域计算）。
  * 后端 /api/analysis/internet-boundary/ 整表 Redis 缓存 + 内存分页：
  * 无缓存时 GET 自动现算；「统计」按钮 POST 强制重算。
- * 行粒度 = 公网VIP × 域名 × 内网LTM VIP；域名 / 内部SLB / 服务器列是列表。
+ * 行粒度 = 公网VIP × 域名 × 内网LTM VIP；域名 / 服务器 / 外部地址端口列是列表。
  */
 import PageLayout from '@/components/PageLayout.vue'
 import DataTable from '@/components/DataTable.vue'
@@ -131,14 +131,6 @@ onMounted(fetchAll)
         <DataColumn prop="inner_vip" label="内网LTM VIP" min-width="150" show-overflow-tooltip>
           <template #default="{ row }">
             <span v-if="row.inner_vip" class="mono strong">{{ row.inner_vip }}</span>
-            <span v-else class="muted">-</span>
-          </template>
-        </DataColumn>
-        <DataColumn prop="slb_targets" label="内部SLB" min-width="150">
-          <template #default="{ row }">
-            <template v-if="row.slb_targets?.length">
-              <el-tag v-for="target in row.slb_targets" :key="target" size="small" class="tag-gap mono-tag">{{ target }}</el-tag>
-            </template>
             <span v-else class="muted">-</span>
           </template>
         </DataColumn>

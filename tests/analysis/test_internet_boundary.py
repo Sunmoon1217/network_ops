@@ -2,8 +2,8 @@
 
 只测 services 计算模块（不测 HTTP 层），覆盖：
 ① 设备分组（环境名 → 关键字）选边界设备、LB 资产按 devices 回挂分组、全零 VIP 排除；
-② 三级级联：公网 VIP 成员命中 LB 资产 → 内网LTM VIP，其成员再命中 → 内部SLB，
-   未命中的都落服务器地址端口；``#0`` 透明发布写法展示保留原样；
+② 两级级联：公网 VIP 成员命中 LB 资产 → 内网LTM VIP，
+   其成员不再展开、按地址公私分流到服务器 / 外部地址端口；``#0`` 透明发布写法展示保留原样；
 ③ group 多选 / search 过滤；④ Redis 缓存命中与强制重算（Redis 全部打桩）。
 """
 
@@ -58,7 +58,7 @@ def _seed() -> None:
     - ``8.150.1.10#443``（挂在 INT-BR01 上）两个域名、成员 = 一个 LTM VIP + 一个直连服务器；
       （样例 VIP 用公网可路由地址：文档示例段 ``203.0.113.x`` / ``198.51.100.x`` 在
       stdlib ``is_private`` 里算 reserved 私网，不能当公网样例）
-    - LTM VIP ``10.11.65.11#80``（挂在 INT-LLB02 上）成员 = 一个 SLB VIP + 一个直连服务器；
+    - LTM VIP ``10.11.65.11#80``（挂在 INT-LLB02 上）成员 = 一个 SLB VIP + 一个直连服务器（不再展开，落服务器列）；
     - ``203.0.113.20#0``（挂在 TEST-LLB01 上）无域名、成员直连服务器，验证 ``#0`` 保留与测试分组；
     - 主 VIP 另带公网直连成员（外部列）与段端口名成员（保守留服务器列）；LTM VIP 带
       公网回指成员（命中资产，展开进内网LTM VIP 列、不进外部列）；
@@ -108,7 +108,7 @@ def test_is_external_addr():
 
 
 def test_vip_domain_index_ports():
-    """反查索引：端口 0 / 缺失只进裸地址桶且端口集为空；精确键端口集含记录端口。"""
+    """反查索引：透明发布 ``#0`` 原样保留端口集，无端口写法只进裸地址桶记空占位；精确键端口集含记录端口。"""
 
     class _FakeQS(list):
         def values_list(self, *args, **kwargs):
@@ -116,8 +116,8 @@ def test_vip_domain_index_ports():
 
     data = [
         ("a.test", ["1.2.3.4#443", "1.2.3.4#8443"]),  # 同域名两个 VS 端口
-        ("b.test", ["1.2.3.4#0"]),  # 透明发布：只进裸地址桶，端口集空
-        ("c.test", ["1.2.3.4"]),  # 裸地址写法：同上
+        ("b.test", ["1.2.3.4#0"]),  # 透明发布：只进裸地址桶，端口集保留 "0"
+        ("c.test", ["1.2.3.4"]),  # 裸地址写法：无端口写法，只记空占位
     ]
     monkey = pytest.MonkeyPatch()
     monkey.setattr(svc.DomainAsset, "objects", _FakeQS(data))
@@ -127,7 +127,7 @@ def test_vip_domain_index_ports():
         monkey.undo()
     assert table["1.2.3.4#443"] == {"a.test": {"443"}}
     assert table["1.2.3.4#8443"] == {"a.test": {"8443"}}
-    assert by_addr["1.2.3.4"] == {"a.test": {"443", "8443"}, "b.test": {""}, "c.test": {""}}
+    assert by_addr["1.2.3.4"] == {"a.test": {"443", "8443"}, "b.test": {"0"}, "c.test": {""}}
 
 
 @pytest.mark.django_db
@@ -145,10 +145,9 @@ def test_boundary_group_selection():
     # 内层 VIP 的成员含公网回指 8.150.9.9（命中资产），按内网LTM VIP 展开成两行
     inner = _vip_rows(rows, "10.11.65.11#80")
     assert {row["inner_vip"] for row in inner} == {"172.16.5.5#80", "8.150.9.9#443"}
-    # 边界设备上的内层 VIP 同样按完整三级展开（它自己算第一级）；第三级固定从
-    # 内网LTM VIP 的成员取，内部SLB 自己的成员不再往下展开，落服务器列
+    # 边界设备上的内层 VIP 同样按完整两级展开（它自己算第一级）；内网LTM VIP
+    # 的成员不再展开，全部落服务器列
     assert inner[0]["inner_vip"] == "172.16.5.5#80"
-    assert inner[0]["slb_targets"] == []
     assert inner[0]["server_targets"] == ["0.0.0.0#80", "10.20.30.40#8080", "192.168.2.20#3306"]
     assert inner[0]["external_targets"] == []
     # 全零 VIP 与非边界设备的 VIP 都不产生行
@@ -158,7 +157,7 @@ def test_boundary_group_selection():
 
 @pytest.mark.django_db
 def test_cascade_three_levels():
-    """三级级联：内网LTM VIP / 内部SLB / 服务器地址端口；域名 × 内网VIP 全量展开；#0 保留。"""
+    """两级级联：内网LTM VIP / 服务器 / 外部地址端口；域名 × 内网VIP 全量展开；#0 保留。"""
     _seed()
     rows, _ = compute_rows()
 
@@ -172,18 +171,12 @@ def test_cascade_three_levels():
     assert by_fqdn["api.example.com"]["vip_vs_ports"] == ["443"]
     assert all(row["group"] == "生产" for row in main)
     assert all(row["boundary_device"] == "ZG-A-INT-BR01" for row in main)
-    # 外部列 = 公网且未命中资产的直连成员（含段端口形态）；命中资产的成员（哪怕公网）
-    # 按 LB 展开不进外部列
-    assert {tuple(row["external_targets"]) for row in main} == {("61.49.52.107#80", "61.49.52.108#test-rangeport")}
-    # 服务器列 = 公私分流后私网/解析失败的直连成员 + 内网LTM VIP 的未命中成员
-    assert {row["inner_vip"] for row in main} == {"10.11.65.11#80"}
-    assert {tuple(row["server_targets"]) for row in main} == {("192.168.1.10#8080", "192.168.2.20#3306")}
-    # 二级命中资产的非全零 VIP 进内部SLB（含公网回指 8.150.9.9，不进外部列）
-    assert {tuple(row["slb_targets"]) for row in main} == {("172.16.5.5#80", "8.150.9.9#443")}
-    # 三列互斥：同一成员不会同时落两列
+    # 外部列 = 所有非私网且未命中内网LTM VIP 的成员（含段端口形态、公网回指 8.150.9.9）
+    assert {tuple(row["external_targets"]) for row in main} == {("61.49.52.107#80", "61.49.52.108#test-rangeport", "8.150.9.9#443")}
+    # 内网LTM VIP 的成员不再展开：私网的 172.16.5.5 落服务器列（公网回指 8.150.9.9 进外部列）
+    assert {tuple(row["server_targets"]) for row in main} == {("172.16.5.5#80", "192.168.1.10#8080", "192.168.2.20#3306")}
+    # 两列互斥：同一成员不会同时落两列
     for row in main:
-        assert not set(row["slb_targets"]) & set(row["server_targets"])
-        assert not set(row["slb_targets"]) & set(row["external_targets"])
         assert not set(row["server_targets"]) & set(row["external_targets"])
 
     # 测试组：无域名的 VIP 保留、域名留空；#0 展示保留；成员未命中 → 直接算服务器
@@ -192,9 +185,8 @@ def test_cascade_three_levels():
     row = test_rows[0]
     assert row["group"] == "测试"
     assert row["fqdns"] == ["test.example.com"]  # 裸地址兜底命中 #0 写法
-    assert row["vip_vs_ports"] == []  # #0 透明发布无端口可展示
+    assert row["vip_vs_ports"] == ["0"]  # #0 透明发布保留展示 0
     assert row["inner_vip"] == ""
-    assert row["slb_targets"] == []
     assert row["server_targets"] == ["192.168.3.30#80"]
     assert row["external_targets"] == []
 
@@ -225,7 +217,7 @@ def test_fqdn_addr_fallback():
     assert by_vip["198.51.100.5#8443"] == {"diffport.test"}  # 端口精确命中（不回退、不掺同地址的 exact）
     assert by_vip["198.51.100.6#443"] == {"diffport.test"}  # #0 归裸地址桶，回退命中
     fallback_row = next(row for row in rows if row["vip_target"] == "198.51.100.6#443")
-    assert fallback_row["vip_vs_ports"] == []  # 记录端口是 #0，回退命中也无端口可展示
+    assert fallback_row["vip_vs_ports"] == ["0"]  # 记录端口 #0，回退命中保留展示 0
     exact_row = next(row for row in rows if row["vip_target"] == "198.51.100.5#8443")
     assert exact_row["vip_vs_ports"] == ["8443"]  # 精确命中取本端口的记录端口
     assert by_vip["198.51.100.8#443"] == set()  # 只挂了别的地址的域名不许误命中
@@ -245,7 +237,6 @@ def test_group_and_search_filters():
 
     assert filter_rows(rows, {"search": "www.example.com"})
     assert filter_rows(rows, {"search": "192.168.2.20"})  # 命中服务器列表列
-    assert filter_rows(rows, {"search": "172.16.5.5"})  # 命中内部SLB列
     assert filter_rows(rows, {"search": "ZG-A-INT-BR01"})  # 命中边界设备列
     assert filter_rows(rows, {"search": "203.0.113.20", "group": ["测试"]})
     assert not filter_rows(rows, {"search": "不存在"})

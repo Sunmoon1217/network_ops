@@ -35,7 +35,7 @@ export const getInternetAssetSoftRows = (params?: Record<string, any>) =>
   // 读快照正常毫秒级；timeout 仅兜底快照重建滞后或大表导出的慢场景
   api.get('/api/analysis/internet-analysis-soft/', { params, timeout: 300000 })
 
-/** 互联网资产统计：分组边界设备的负载 VIP 三级级联展开，后端整表 Redis 缓存 + 内存分页 */
+/** 互联网资产统计：分组边界设备的负载 VIP 两级级联展开，后端整表 Redis 缓存 + 内存分页 */
 export const getInternetBoundaryRows = (params?: Record<string, any>) =>
   // 无缓存时读请求触发现算（秒级到分钟级），timeout 兜底慢场景
   api.get('/api/analysis/internet-boundary/', { params, timeout: 300000 })
