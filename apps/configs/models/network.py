@@ -360,6 +360,7 @@ class GtmPool(ConfigBase):
     """GTM 池"""
 
     name = models.CharField(max_length=255, verbose_name="名称")
+    enabled = models.BooleanField(default=True, verbose_name="启用")
     lb_mode = models.CharField(max_length=255, default="round-robin", verbose_name="负载模式")
     alternate_mode = models.CharField(max_length=255, default="round-robin", verbose_name="备选模式")
     fallback_mode = models.CharField(max_length=255, default="return-to-dns", verbose_name="回退模式")

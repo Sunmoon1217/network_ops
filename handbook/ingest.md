@@ -169,6 +169,21 @@ SQL/行、`LBPoolSaver` 10 条/行。
 - `updated` 只计**值真正变化**的行：与旧行逐字段比对，值未变的行不写也不计数；
   `bulk_update` 只带变化列（`auto_now` 的 `updated_at` 由内核填）。
 
+### 配置变更记录（`ConfigChange`，2026-12）
+
+`configs.models.ConfigChange` 记老设备**差异更新**时的行级变更：`device` / `model`
+（模型类名）/ `object_key`（自然键串如 `vid=10`）/ `action`（`create` / `update`）/
+`changes`（`{field: {"old": ..., "new": ...}}`；新增行记 `old=None`）/ `created_at`。
+
+- 写入口：`sync_rows` 的 `on_change` 回调（事件在每片写库后同事务回调）；只有
+  `BaseSaver.bulk_upsert` 在 `configs.changelog.is_recording()` 为真时传入
+  `make_change_recorder`，`ingest` 写库与软资产归并不传。
+- 开关：`ingest.pipeline` 用 `record_config_changes(enabled)` 上下文包住整次 Saver 分发；
+  `apply_device_config` / `persist_parsed_config` 的 `record_changes=None` 时按
+  `is_first_ingest(device)`（`ConfigBase` 25 张表全空 = 新设备首次录入）自动判定；
+  `run_config_pipeline`（`reparse` 全量重建）默认 `record_changes=False`。
+- 删除不记（Saver 不删配置行）。
+
 ### 批量同步内核（`core/bulk.py`，2026-12）
 
 「分片 → 读旧 → 内存比对 → 只写差异」抽成 `core.bulk.sync_rows`，配置保存

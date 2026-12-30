@@ -1,6 +1,7 @@
-"""configs 域模型出口：配置行基类 + 25 个子类 + 配置快照 + 云 SLB 配置行。"""
+"""configs 域模型出口：配置行基类 + 25 个子类 + 配置快照 + 配置变更 + 云 SLB 配置行。"""
 
 from configs.models.base import ConfigBase
+from configs.models.change import ConfigChange
 from configs.models.cloud_lb import (
     AliyunLbBackendServer,
     AliyunLbDefaultBackend,
@@ -43,6 +44,7 @@ from configs.models.signature import ConfigSignature
 
 __all__ = [
     "ConfigBase",
+    "ConfigChange",
     "DeviceConfig",
     "ConfigSignature",
     "AliyunLoadBalancer",

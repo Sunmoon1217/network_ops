@@ -1,7 +1,7 @@
 /**
  * 软资产全字段大表的一行（后端 build_soft_rows 扁平化给出，一行 = 一条完整链路）。
  *
- * 字段是全量口径：CI 走域名资产列表接口；设备名 / is_active / mask / SNAT 等
+ * 字段是全量口径：CI 走域名资产列表接口；设备名 / mask / SNAT 等
  * 后端保留、页面不展示。地址与端口已合并成 `地址#端口`（*_target / final_target）。
  * l1 / l2 / l3 是 LTM 三级同构列（LLB / SLB / 三级级联），链路没到该级时为空值。
  */
@@ -12,7 +12,6 @@ export interface InternetAssetSoftRow {
     rtype: string
     wideip_lb_mode: string
     device_hostname: string
-    wideip_is_active: boolean | null
     // GTM 池段
     pool_order: number | null
     pool_ratio: number | null
@@ -24,7 +23,7 @@ export interface InternetAssetSoftRow {
     pool_fallback_ip: string
     pool_ttl: number | null
     pool_monitors: string[]
-    pool_is_active: boolean | null
+    pool_enabled: boolean | null
     // GTM 成员段
     member_order: number | null
     member_ratio: number | null
@@ -57,7 +56,6 @@ export interface InternetAssetSoftRow {
     l1_persist: string
     l1_profiles: string[]
     l1_rules: string[]
-    l1_is_active: boolean | null
     l1_pool_name: string
     l1_pool_found: boolean | null
     l1_pool_mode: string
@@ -81,7 +79,6 @@ export interface InternetAssetSoftRow {
     l2_persist: string
     l2_profiles: string[]
     l2_rules: string[]
-    l2_is_active: boolean | null
     l2_pool_name: string
     l2_pool_found: boolean | null
     l2_pool_mode: string
@@ -105,7 +102,6 @@ export interface InternetAssetSoftRow {
     l3_persist: string
     l3_profiles: string[]
     l3_rules: string[]
-    l3_is_active: boolean | null
     l3_pool_name: string
     l3_pool_found: boolean | null
     l3_pool_mode: string

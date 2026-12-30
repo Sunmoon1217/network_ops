@@ -56,11 +56,6 @@ onMounted(fetchAll)
             <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '是' : '否' }}</el-tag>
           </template>
         </DataColumn>
-        <DataColumn prop="is_active" label="活跃" :width="80" align="center">
-          <template #default="{ row }">
-            <el-tag :type="row.is_active ? 'success' : 'info'" size="small">{{ row.is_active ? '是' : '否' }}</el-tag>
-          </template>
-        </DataColumn>
         <DataColumn prop="description" label="描述" min-width="180" show-overflow-tooltip />
       </DataTable>
     </div>

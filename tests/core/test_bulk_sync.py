@@ -71,6 +71,23 @@ def test_scope_isolates_rows_and_strips_scope_keys_on_create():
 
 
 @pytest.mark.django_db
+def test_on_change_reports_create_and_update_events():
+    user = User.objects.create(username="_t_bulk_f")
+    events: list[dict] = []
+
+    sync_rows(UserPreference, [{"key": "k1", "value": {"w": 1}}], key_fields=("key",), scope={"user": user}, write_fields=("value",), on_change=events.extend)
+    assert events == [{"action": "create", "key": ("k1",), "payload": {"key": "k1", "value": {"w": 1}}}]
+
+    events.clear()
+    sync_rows(UserPreference, [{"key": "k1", "value": {"w": 2}}], key_fields=("key",), scope={"user": user}, write_fields=("value",), on_change=events.extend)
+    assert events == [{"action": "update", "key": ("k1",), "changed": {"value": {"w": 2}}, "old": {"value": {"w": 1}}}]
+
+    events.clear()
+    sync_rows(UserPreference, [{"key": "k1", "value": {"w": 2}}], key_fields=("key",), scope={"user": user}, write_fields=("value",), on_change=events.extend)
+    assert events == []
+
+
+@pytest.mark.django_db
 def test_convert_transforms_before_compare_and_write():
     user = User.objects.create(username="_t_bulk_e")
 

@@ -24,7 +24,7 @@ from analysis.internet_soft import soft_row_queryset
 from netops.pagination import StandardPagination
 
 # 软资产大表导出：列序与前端 internet-asset-soft.vue 的展示列一致；表头 / 行值 /
-# 列宽同出一份 spec，加列不会漏设宽度。CI / 设备名 / is_active / mask / SNAT 不进
+# 列宽同出一份 spec，加列不会漏设宽度。CI / 设备名 / mask / SNAT 不进
 # 导出（与页面展示口径一致，字段仍在接口响应里保留）。
 
 #: LTM 每级导出的同构字段：(行字段名, 表头标签, 列宽)

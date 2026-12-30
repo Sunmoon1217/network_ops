@@ -56,6 +56,7 @@ def sync_rows(
     convert: Callable[[dict[str, Any], Any | None], dict[str, Any]] | None = None,
     select_related: tuple[str, ...] = (),
     build_create: Callable[[list[dict[str, Any]]], list[Any]] | None = None,
+    on_change: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> tuple[int, int, int]:
     """按自然键同步一批行，返回 ``(created, updated, unchanged)``。
 
@@ -70,6 +71,9 @@ def sync_rows(
     - ``select_related`` 传给读旧查询（``convert`` 里要访问关联对象时用，避免逐行查询）；
     - ``build_create(payloads)`` 接管新行构造（如新建行要伴随其它表写入），返回待
       ``bulk_create`` 的模型实例列表；缺省按 ``model(**scope, **payload)`` 构造；
+    - ``on_change(events)`` 在每片写库后（同一事务内）收到本片事件批：
+      ``{"action": "create", "key": key, "payload": payload}`` 与
+      ``{"action": "update", "key": key, "changed": {field: new}, "old": {field: old}}``；
     - 模型有 ``updated_at`` 且变化行未覆盖它时，由内核填当前时间。
     """
     if not rows:
@@ -92,12 +96,15 @@ def sync_rows(
             to_create: list[dict[str, Any]] = []
             to_update: list[Any] = []
             update_fields: set[str] = set()
+            events: list[dict[str, Any]] = []
             for key, row in chunk:
                 instance = existing.get(key)
                 payload = dict(convert(row, instance) if convert is not None else row)
                 fields = write_fields if write_fields is not None else tuple(field for field in payload if field not in key_fields and field not in scope)
                 if instance is None:
                     to_create.append(payload)
+                    if on_change is not None:
+                        events.append({"action": "create", "key": key, "payload": payload})
                     continue
                 changed: dict[str, Any] = {}
                 for field in fields:
@@ -110,11 +117,14 @@ def sync_rows(
                 if not changed:
                     unchanged += 1
                     continue
+                old_values = {field: getattr(instance, field, _MISSING) for field in changed}
                 for field, value in changed.items():
                     setattr(instance, field, value)
                     update_fields.add(field)
                 to_update.append(instance)
                 updated += 1
+                if on_change is not None:
+                    events.append({"action": "update", "key": key, "changed": changed, "old": old_values})
             if to_create:
                 if build_create is not None:
                     objects = build_create(to_create)
@@ -129,4 +139,6 @@ def sync_rows(
                         obj.updated_at = now
                     update_fields.add("updated_at")
                 model.objects.bulk_update(to_update, sorted(update_fields), batch_size=size)
+            if on_change is not None and events:
+                on_change(events)
     return (created, updated, unchanged)

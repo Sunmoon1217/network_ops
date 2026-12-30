@@ -404,7 +404,7 @@ class GtmPoolSaver(BaseSaver):
                 "ttl": self._safe_int(pool.get("ttl")) or 30,
                 "monitor": [monitor] if monitor else [],
                 "members": self._normalize_members(pool),
-                "is_active": status_enabled(pool, "pool_status"),
+                "enabled": status_enabled(pool, "pool_status"),
             }
             # fallback_ip 是 GenericIPAddressField，空串会被序列化器判为非法
             fallback_ip = pool.get("fallback-ip")

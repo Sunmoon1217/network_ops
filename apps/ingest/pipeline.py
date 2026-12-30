@@ -79,8 +79,12 @@ def parse_device_config(device, device_config, *, force_parse: bool = False) -> 
     return result
 
 
-def apply_device_config(device, device_config) -> PipelineResult:
-    """入库阶段：读已落库的 ``config_json`` → 分发 Saver 写库（不再读 Git / 解析）。"""
+def apply_device_config(device, device_config, *, record_changes: bool | None = None) -> PipelineResult:
+    """入库阶段：读已落库的 ``config_json`` → 分发 Saver 写库（不再读 Git / 解析）。
+
+    ``record_changes``：是否写 ``ConfigChange``；缺省按「设备是否已有配置行」判定
+    （新设备首次录入不记，老设备差异更新记）。
+    """
     result = PipelineResult()
 
     from configs.config_owner import resolve_config_owner
@@ -98,7 +102,7 @@ def apply_device_config(device, device_config) -> PipelineResult:
         return result
 
     result.config_json = config_json
-    _dispatch_savers(device, config_json, result)
+    _dispatch_savers(device, config_json, result, record_changes=record_changes)
     # 一行摘要：同步路径与阶段任务都靠它判断「这条配置到底干了什么」
     logger.info(
         "设备 %s 流水线完成: 解析=%s 新建=%d 更新=%d 失败=%d",
@@ -111,16 +115,17 @@ def apply_device_config(device, device_config) -> PipelineResult:
     return result
 
 
-def run_config_pipeline(device, device_config, *, force_parse: bool = False) -> PipelineResult:
+def run_config_pipeline(device, device_config, *, force_parse: bool = False, record_changes: bool = False) -> PipelineResult:
     """同步编排「解析 → 入库」（管理命令 ``reparse`` / 脚本用）。
 
     异步链路按中间产物落库点拆成两个阶段：``config_parse`` 写 ``config_json``，
     ``config_storage`` 再读它分发给 Saver；这里只是把两段顺序调一遍。
+    ``record_changes`` 缺省 ``False``：``reparse`` 属于全量重建，不落配置变更表。
     """
     parsed = parse_device_config(device, device_config, force_parse=force_parse)
     if parsed.skipped:
         return parsed
-    applied = apply_device_config(device, device_config)
+    applied = apply_device_config(device, device_config, record_changes=record_changes)
     applied.parsed = parsed.parsed
     return applied
 
@@ -174,22 +179,26 @@ def finalize_config_save(device) -> None:
     request_rebuild(device.pk, device.hostname)
 
 
-def _dispatch_savers(device, config_json: dict, result: PipelineResult) -> None:
+def _dispatch_savers(device, config_json: dict, result: PipelineResult, *, record_changes: bool | None = None) -> None:
     """按顶层 key 找到 Saver 并逐个执行；单个失败只记录，不中断其余"""
+    from configs.changelog import is_first_ingest, record_config_changes
     from configs.savers.registry import build_saver_payloads
 
     payloads = build_saver_payloads(device.device_type, config_json)
-    for saver, payload in payloads:
-        outcome = SaverOutcome(keys=list(payload))
-        try:
-            outcome.created, outcome.updated = saver.save(device, payload)
-            logger.info("设备 %s [%s] 保存完成: +%d ~%d", device.hostname, outcome.label, outcome.created, outcome.updated)
-        except Exception as e:
-            outcome.error = str(e)
-            logger.error("设备 %s [%s] 保存失败: %s", device.hostname, outcome.label, e, exc_info=True)
-        result.outcomes.append(outcome)
-    if payloads:
-        finalize_config_save(device)
+    if not payloads:
+        return
+    enabled = (not is_first_ingest(device)) if record_changes is None else record_changes
+    with record_config_changes(enabled):
+        for saver, payload in payloads:
+            outcome = SaverOutcome(keys=list(payload))
+            try:
+                outcome.created, outcome.updated = saver.save(device, payload)
+                logger.info("设备 %s [%s] 保存完成: +%d ~%d", device.hostname, outcome.label, outcome.created, outcome.updated)
+            except Exception as e:
+                outcome.error = str(e)
+                logger.error("设备 %s [%s] 保存失败: %s", device.hostname, outcome.label, e, exc_info=True)
+            result.outcomes.append(outcome)
+    finalize_config_save(device)
 
 
 # 工作流三阶段（collection / parsing / storage）的业务步骤：阶段任务壳（ingest.tasks）调用，
@@ -237,22 +246,27 @@ def parse_collected_config(device, raw_config: str) -> dict | None:
     return parser.parse(raw_config)
 
 
-def persist_parsed_config(device, parsed_data: dict) -> tuple[int, int]:
+def persist_parsed_config(device, parsed_data: dict, *, record_changes: bool | None = None) -> tuple[int, int]:
     """存储阶段：按设备类型分发 Saver 写库（单个 Saver 失败直接上抛，让阶段整体判失败）。
 
-    与导入配置链不同，本链不做逐 Saver 容错。
+    与导入配置链不同，本链不做逐 Saver 容错。``record_changes`` 缺省按是否
+    新设备首次录入判定，口径同 ``apply_device_config``。
 
     Returns:
         ``(created, updated)`` 合计行数。
     """
+    from configs.changelog import is_first_ingest, record_config_changes
     from configs.savers.registry import build_saver_payloads
 
     payloads = build_saver_payloads(device.device_type, parsed_data)
+    if not payloads:
+        return (0, 0)
+    enabled = (not is_first_ingest(device)) if record_changes is None else record_changes
     total_created, total_updated = 0, 0
-    for saver, payload in payloads:
-        created, updated = saver.save(device, payload)
-        total_created += created
-        total_updated += updated
-    if payloads:
-        finalize_config_save(device)
+    with record_config_changes(enabled):
+        for saver, payload in payloads:
+            created, updated = saver.save(device, payload)
+            total_created += created
+            total_updated += updated
+    finalize_config_save(device)
     return total_created, total_updated

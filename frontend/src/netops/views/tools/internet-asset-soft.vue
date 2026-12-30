@@ -4,7 +4,7 @@
  * 软资产全字段大表，一行 = 一条完整链路。2026-12 原先的 7 列链路页已并入本页
  * （旧路径 /tools/internet-asset 重定向至此）。
  * 后端 /api/analysis/internet-analysis-soft/ 全量解析 + 分页返回（build_soft_rows），
- * 行是全量口径——CI、各段设备名、is_active、mask、SNAT 等字段后端保留但本页不
+ * 行是全量口径——CI、各段设备名、mask、SNAT 等字段后端保留但本页不
  * 展示；地址与端口已合并成 `地址#端口`。列口径见 handbook/analysis.md「软资产全字段大表」。
  */
 import PageLayout from '@/components/PageLayout.vue'

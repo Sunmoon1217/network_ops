@@ -71,7 +71,7 @@ export interface GtmChainPool {
   ttl: number | null
   /** 池级健康检查类型列表（hover 弹出与监控列共用） */
   monitor: string[]
-  /** 池是否启用（GtmPool.is_active；池记录缺失时 null） */
+  /** 池是否启用（GtmPool.enabled；池记录缺失时 null） */
   enabled?: boolean | null
   /** wideip 级权重：f5_gtm wideip 组里每个池自己的 order/ratio（老数据没有 → null） */
   order?: number | null

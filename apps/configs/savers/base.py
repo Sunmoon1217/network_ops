@@ -142,6 +142,8 @@ class BaseSaver(ABC):
         给了 ``serializer_cls`` 就逐行走序列化器校验（与 ``upsert`` 共用同一套字段
         规则）；不支持 M2M。分片与比对口径见 handbook/ingest.md「批量同步内核」
         """
+        from configs.changelog import is_recording, make_change_recorder
+
         scope = {"device": device}
 
         def convert(row: dict, instance) -> dict:
@@ -154,5 +156,6 @@ class BaseSaver(ABC):
             payload.pop("device", None)
             return payload
 
-        created, updated, _unchanged = sync_rows(model, rows, key_fields=key_fields, scope=scope, convert=convert)
+        on_change = make_change_recorder(device, model, tuple(key_fields)) if is_recording() else None
+        created, updated, _unchanged = sync_rows(model, rows, key_fields=key_fields, scope=scope, convert=convert, on_change=on_change)
         return (created, updated)
