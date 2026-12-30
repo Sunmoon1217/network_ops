@@ -2,7 +2,7 @@
 
 覆盖：① 三级级联的 l1/l2/l3 同构列与终点语义（终点 = 路径最后一级的池成员）；
 ② 断链分支（GTM VS 未找到 / 无对应 LTM VS / 池缺失）；③ 后端保留、前端不展示的
-字段（设备名 / is_active / mask / SNAT）；④ 负责人三列（含停用记录）；⑤ 端点分页。
+字段（设备名 / mask / SNAT）；④ 负责人三列（含停用记录）；⑤ 端点分页。
 """
 
 import pytest
@@ -94,7 +94,7 @@ def test_one_level_row_has_full_fields():
     assert row["gtm_datacenter"] == "dc1"
     assert row["gtm_target"] == "10.1.1.1#80"
     assert row["gtm_vs_enabled"] is True
-    # L1 段全字段（含后端保留、前端不展示的 mask / SNAT / 设备名 / is_active）
+    # L1 段全字段（含后端保留、前端不展示的 mask / SNAT / 设备名）
     assert row["l1_name"] == "vs_web"
     assert row["l1_target"] == "10.1.1.1#80"
     assert row["l1_protocol"] == "tcp"
@@ -106,7 +106,6 @@ def test_one_level_row_has_full_fields():
     assert row["l1_profiles"] == ["/Common/http"]
     assert row["l1_rules"] == ["/Common/irule_1"]
     assert row["l1_device_hostname"] == "soft-ltm"
-    assert row["l1_is_active"] is True
     assert row["l1_pool_name"] == "pool_ltm"
     assert row["l1_pool_mode"] == "round-robin"
     assert row["l1_pool_monitors"] == ["tcp", "http"]
@@ -328,8 +327,7 @@ def test_soft_endpoint_returns_paginated_rows(api_client):
     assert row["fqdn"] == "www.example.com"
     # 后端保留、前端不展示的字段仍在响应里
     assert row["device_hostname"] == "soft-gslb"
-    assert row["wideip_is_active"] is True
-    assert row["pool_is_active"] is True
+    assert row["pool_enabled"] is True
     assert row["l1_mask"] == "255.255.255.255"
     assert row["l1_snat_pool"] == "/Common/snat_pool"
 

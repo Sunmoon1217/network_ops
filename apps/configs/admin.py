@@ -18,6 +18,7 @@ from configs.models import (
     AliyunProfile,
     AliyunProtocol,
     ArpMac,
+    ConfigChange,
     DeviceAccount,
     DeviceConfig,
     GtmDatacenter,
@@ -86,6 +87,26 @@ class DeviceConfigAdmin(admin.ModelAdmin):
             logger.exception("DeviceConfig %s 解析任务投递失败", obj.pk)
 
 
+@admin.register(ConfigChange)
+class ConfigChangeAdmin(admin.ModelAdmin):
+    list_display = ("id", "device", "model", "object_key", "action", "created_at")
+    list_filter = (DEVICE_FILTER, "model", "action", "created_at")
+    search_fields = ("model", "object_key", "device__hostname")
+    list_select_related = ("device",)
+    date_hierarchy = "created_at"
+    fields = ("device", "model", "object_key", "action", "changes", "created_at")
+    readonly_fields = ("device", "model", "object_key", "action", "changes", "created_at")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Vlan)
 class VlanAdmin(admin.ModelAdmin):
     list_display = ("id", "device", "vid", "name", "description")
@@ -101,14 +122,13 @@ class VrfAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "rd",
         "description",
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "rd", "description", "device__hostname")
     list_select_related = ("device",)
@@ -121,7 +141,6 @@ class InterfaceAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "interface",
         "description",
         "enabled",
@@ -134,7 +153,7 @@ class InterfaceAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "enabled", "created_at")
+    list_filter = (DEVICE_FILTER, "enabled", "created_at")
     autocomplete_fields = ("device", "vrf")
     search_fields = ("interface", "description", "ip_address", "device__hostname")
     list_select_related = ("device", "vrf")
@@ -146,7 +165,6 @@ class DeviceAccountAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "username",
         "auth_type",
         "privilege",
@@ -155,7 +173,7 @@ class DeviceAccountAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "enabled", "created_at")
+    list_filter = (DEVICE_FILTER, "enabled", "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("username", "description", "device__hostname")
     list_select_related = ("device",)
@@ -232,7 +250,6 @@ class LtmVirtualServerAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "vs_address",
         "vs_port",
@@ -246,7 +263,7 @@ class LtmVirtualServerAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "vs_address", "pool", "device__hostname")
     list_select_related = ("device",)
@@ -259,13 +276,12 @@ class LtmPoolAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "mode",
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "device__hostname")
     list_select_related = ("device",)
@@ -274,8 +290,8 @@ class LtmPoolAdmin(admin.ModelAdmin):
 
 @admin.register(LtmPoolMember)
 class LtmPoolMemberAdmin(admin.ModelAdmin):
-    list_display = ("id", "device", "pool_name", "name", "address", "port", "is_active", "created_at")
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_display = ("id", "device", "pool_name", "name", "address", "port", "created_at")
+    list_filter = (DEVICE_FILTER, "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "address", "pool_name", "device__hostname")
     list_select_related = ("device",)
@@ -288,13 +304,12 @@ class LtmProfileAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "type",
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "type", "device__hostname")
     list_select_related = ("device",)
@@ -307,12 +322,11 @@ class LtmIRuleAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "device__hostname")
     list_select_related = ("device",)
@@ -324,13 +338,12 @@ class LtmSNATAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "address",
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "address", "device__hostname")
     list_select_related = ("device",)
@@ -343,13 +356,12 @@ class LtmPersistAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "type",
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "type", "device__hostname")
     list_select_related = ("device",)
@@ -361,12 +373,11 @@ class GtmDatacenterAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "device__hostname")
     list_select_related = ("device",)
@@ -379,14 +390,13 @@ class GtmWideipAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "rtype",
         "lb_mode",
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "device__hostname")
     list_select_related = ("device",)
@@ -399,7 +409,7 @@ class GtmPoolAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
+        "enabled",
         "name",
         "lb_mode",
         "alternate_mode",
@@ -409,7 +419,7 @@ class GtmPoolAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "enabled", "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "fallback_ip", "device__hostname")
     list_select_related = ("device",)
@@ -421,7 +431,6 @@ class GtmServerAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "datacenter",
         "server_type",
@@ -429,7 +438,7 @@ class GtmServerAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "datacenter", "device__hostname")
     list_select_related = ("device",)
@@ -442,7 +451,6 @@ class GtmVServerAdmin(admin.ModelAdmin):
         "id",
         "device",
         "server",
-        "is_active",
         "name",
         "ip_address",
         "port",
@@ -453,7 +461,6 @@ class GtmVServerAdmin(admin.ModelAdmin):
     list_filter = (
         DEVICE_FILTER,
         ("server", admin.RelatedOnlyFieldListFilter),
-        "is_active",
         "created_at",
     )
     autocomplete_fields = ("device", "server")
@@ -467,7 +474,6 @@ class AddressBookAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "address_type",
         "host",
@@ -482,7 +488,6 @@ class AddressBookAdmin(admin.ModelAdmin):
     list_filter = (
         DEVICE_FILTER,
         "address_type",
-        "is_active",
         ("parent", admin.RelatedOnlyFieldListFilter),
         "created_at",
     )
@@ -497,7 +502,6 @@ class ServiceAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "name",
         "protocol",
         "port",
@@ -506,7 +510,7 @@ class ServiceAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "protocol", "is_active", "created_at")
+    list_filter = (DEVICE_FILTER, "protocol", "created_at")
     autocomplete_fields = ("device",)
     search_fields = ("name", "description", "device__hostname")
     list_select_related = ("device",)
@@ -518,7 +522,6 @@ class PolicyAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "policy_id",
         "order",
         "name",
@@ -529,7 +532,7 @@ class PolicyAdmin(admin.ModelAdmin):
         "created_at",
         "updated_at",
     )
-    list_filter = (DEVICE_FILTER, "action", "is_active", "enabled", "log", "created_at")
+    list_filter = (DEVICE_FILTER, "action", "enabled", "log", "created_at")
     autocomplete_fields = ("device", "source_addresses", "destination_addresses", "services")
     search_fields = ("name", "policy_id", "description", "device__hostname")
     list_select_related = ("device",)
@@ -541,7 +544,6 @@ class NatRuleAdmin(admin.ModelAdmin):
     list_display = (
         "id",
         "device",
-        "is_active",
         "order",
         "name",
         "nat_type",
@@ -555,7 +557,7 @@ class NatRuleAdmin(admin.ModelAdmin):
     )
     # translated_* 指向整个地址簿/服务表，过滤下拉动辄上千项，换成 nat_type 这个
     # 有限取值；要按具体地址找规则走搜索
-    list_filter = (DEVICE_FILTER, "nat_type", "is_active", "enabled", "created_at")
+    list_filter = (DEVICE_FILTER, "nat_type", "enabled", "created_at")
     autocomplete_fields = (
         "device",
         "source_addresses",

@@ -1,6 +1,6 @@
 """LTM 池成员 API 测试。
 
-`LtmPoolMember` 继承 `ConfigBase` 后新增了 `device` / `is_active` / `created_at`，
+`LtmPoolMember` 继承 `ConfigBase` 后新增了 `device` / `created_at`，
 列表接口要能返回 `device_hostname` 与 `port`，并支持按 `device` 过滤 ——
 池成员是按「设备 + 池名」定位的，做不到按设备过滤就等于放弃了这次的收窄。
 """
@@ -32,7 +32,6 @@ def test_list_returns_device_hostname_and_port(api_client):
     assert row["name"] == "node_a"
     assert row["address"] == "10.0.0.1"
     assert row["port"] == "8080"
-    assert row["is_active"] is True
 
 
 @pytest.mark.django_db

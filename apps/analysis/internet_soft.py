@@ -141,7 +141,6 @@ def _expand_ltm_virtual(virtual: LtmVirtualServer, index: _AssetIndex, depth: in
         "persist": virtual.persist or "",
         "profiles": [str(item) for item in (virtual.profiles or [])],
         "rules": [str(rule) for rule in (virtual.rules or [])],
-        "is_active": virtual.is_active,
         "pool": virtual.pool or "",
         "pool_found": pool is not None,
         "pool_mode": pool.mode if pool else "",
@@ -227,7 +226,6 @@ def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dic
             "rtype": wideip.rtype,
             "lb_mode": wideip.lb_mode,
             "device_hostname": wideip.device.hostname,
-            "is_active": wideip.is_active,
             # pool_names 归一了 pools 的两种历史形态（纯池名 / {name,order,ratio}）
             "pool_count": len(wideip.pool_names),
             "pools": [],
@@ -247,7 +245,7 @@ def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dic
                 "fallback_ip": "",
                 "ttl": None,
                 "monitor": [],
-                "is_active": None,
+                "enabled": None,
                 "members": [],
             }
             pool = pools_by_key.get((wideip.device_id, pool_name))
@@ -259,7 +257,7 @@ def analyze_domain(domain: DomainAsset, index: _AssetIndex | None = None) -> dic
                 pool_node["fallback_ip"] = pool.fallback_ip if pool.fallback_ip else ""
                 pool_node["ttl"] = pool.ttl
                 pool_node["monitor"] = list(pool.monitor or [])
-                pool_node["is_active"] = pool.is_active
+                pool_node["enabled"] = pool.enabled
                 for member_entry in pool.members or []:
                     server_name, vs_name, raw = _parse_member_entry(member_entry)
                     info = server_info.get((wideip.device_id, server_name), {})
@@ -376,7 +374,7 @@ def _walk_ltm_paths(node: dict, prefix: list[tuple[dict, dict | None]]) -> list[
 
 
 # 软资产全字段大表（internet-asset-soft）：一行 = 一条完整链路，字段全量口径。
-# CI 走域名资产列表接口；设备名 / is_active / mask / SNAT 等后端保留、前端不展示；
+# CI 走域名资产列表接口；设备名 / mask / SNAT 等后端保留、前端不展示；
 # 地址与端口合并成 "地址#端口" 的 *_target 字段。列口径见 handbook/analysis.md。
 
 SOFT_LEVEL_COUNT = MAX_NESTED_DEPTH  # L1=LLB、L2=SLB、L3=三级级联，与展开上限一致
@@ -420,7 +418,6 @@ def _empty_level_fields(level: int) -> dict:
             f"{prefix}_profiles": [],
             f"{prefix}_rules": [],
             f"{prefix}_pool_monitors": [],
-            f"{prefix}_is_active": None,
             f"{prefix}_pool_found": None,
             f"{prefix}_matched": False,
         }
@@ -457,7 +454,6 @@ def _level_fields(level: int, node: dict | None, member: dict | None) -> dict:
             f"{prefix}_persist": str(node.get("persist") or ""),
             f"{prefix}_profiles": [str(item) for item in (node.get("profiles") or [])],
             f"{prefix}_rules": [str(rule) for rule in (node.get("rules") or [])],
-            f"{prefix}_is_active": node.get("is_active"),
             f"{prefix}_pool_name": str(node.get("pool") or ""),
             f"{prefix}_pool_found": bool(node.get("pool_found")),
             f"{prefix}_pool_mode": str(node.get("pool_mode") or ""),
@@ -480,7 +476,6 @@ def _blank_soft_row(wideip: dict) -> dict:
         "rtype": wideip.get("rtype") or "",
         "wideip_lb_mode": wideip.get("lb_mode") or "",
         "device_hostname": wideip.get("device_hostname") or "",
-        "wideip_is_active": wideip.get("is_active"),
         "pool_order": None,
         "pool_ratio": None,
         "pool_name": "",
@@ -491,7 +486,7 @@ def _blank_soft_row(wideip: dict) -> dict:
         "pool_fallback_ip": "",
         "pool_ttl": None,
         "pool_monitors": [],
-        "pool_is_active": None,
+        "pool_enabled": None,
         "member_order": None,
         "member_ratio": None,
         "member_status": "",
@@ -534,7 +529,7 @@ def _fill_pool_fields(row: dict, pool: dict) -> None:
     row["pool_fallback_ip"] = str(pool.get("fallback_ip") or "")
     row["pool_ttl"] = pool.get("ttl")
     row["pool_monitors"] = [str(item) for item in (pool.get("monitor") or [])]
-    row["pool_is_active"] = pool.get("is_active")
+    row["pool_enabled"] = pool.get("enabled")
 
 
 def _fill_member_fields(row: dict, member: dict) -> None:

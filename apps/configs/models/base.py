@@ -13,7 +13,6 @@ class ConfigBase(models.Model):
     """配置模型基类"""
 
     device = models.ForeignKey("assets.Device", on_delete=models.CASCADE, verbose_name="关联设备")
-    is_active = models.BooleanField(default=True, verbose_name="是否生效")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 

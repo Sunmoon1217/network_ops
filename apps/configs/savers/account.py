@@ -40,10 +40,12 @@ class DeviceAccountSaver(BaseSaver):
         from configs.serializers.config import DeviceAccountSerializer
 
         created, updated = 0, 0
+        key_rows = []
         for user in as_list(parsed_data.get("local_users")):
             username = user.get("username")
             if not username:
                 continue
+            key_rows.append({"username": username})
             is_new = self.upsert(
                 DeviceAccountSerializer,
                 DeviceAccount,
@@ -58,6 +60,8 @@ class DeviceAccountSaver(BaseSaver):
             )
             created += 1 if is_new else 0
             updated += 0 if is_new else 1
+        if key_rows:
+            self.prune_missing(DeviceAccount, device, key_rows, key_fields=("username",))
         return (created, updated)
 
     def _privilege(self, user: dict) -> str:

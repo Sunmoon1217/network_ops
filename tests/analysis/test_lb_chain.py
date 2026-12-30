@@ -120,7 +120,7 @@ def test_gtm_chain_resolves_member_ip_via_vserver(api):
     assert member["server_monitor"] == ""  # server 未配 monitor
     assert member["vs_monitor"] == ""
     assert member["vs_enabled"] is True  # GtmVServer.enabled 默认 True
-    assert pool["enabled"] is True  # 池是否启用 = GtmPool.is_active
+    assert pool["enabled"] is True  # 池是否启用 = GtmPool.enabled
 
 
 @pytest.mark.django_db
@@ -381,7 +381,7 @@ def test_gtm_export_flat_rows_and_widths(api):
     assert www[12] in ("", None)  # 成员Order：seed 成员 dict 无 order → 空（xlsx 空格读回 None）
     assert www[4] in ("", None)  # 池Order：wideip 池条目是老形态纯池名 → 空
     assert www[5] == "1"  # 池Ratio：老数据无 ratio → 兜底 1
-    assert www[6] == "启用"  # 池Enabled：GtmPool.is_active 默认 True
+    assert www[6] == "启用"  # 池Enabled：GtmPool.enabled 默认 True
     assert www[15] == "正常"  # 成员Enabled：成员 found（vsA 有 GtmVServer）→ 中文标签
     assert www[16] == "10.9.9.1#53"  # 解析值：成员地址#端口
     assert www[17] == "srvA"  # server

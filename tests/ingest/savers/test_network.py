@@ -37,7 +37,8 @@ def test_vlan_is_idempotent_and_skips_records_without_vid():
     saver = VlanSaver()
 
     assert saver.save(device, {"vlans": {"vlan_id": "100", "vlan_name": "X"}}) == (1, 0)
-    assert saver.save(device, {"vlans": {"vlan_id": "100", "vlan_name": "X"}}) == (0, 1)
+    # 值未变不算更新：差异更新只计真实变化行
+    assert saver.save(device, {"vlans": {"vlan_id": "100", "vlan_name": "X"}}) == (0, 0)
     assert saver.save(device, {"vlans": [{"vlan_name": "没有 id"}]}) == (0, 0)
 
     assert Vlan.objects.filter(device=device).count() == 1
@@ -150,6 +151,17 @@ def test_route_is_idempotent():
     assert saver.save(device, parsed) == (1, 0)
     assert saver.save(device, parsed) == (0, 1)
     assert Route.objects.filter(device=device).count() == 1
+
+
+@pytest.mark.django_db
+def test_vlan_removed_from_config_is_deleted():
+    device = Device.objects.create(hostname="_t_vlan_prune", device_type="switch")
+    saver = VlanSaver()
+
+    assert saver.save(device, {"vlans": [{"vlan_id": "10", "vlan_name": "A"}, {"vlan_id": "20", "vlan_name": "B"}]}) == (2, 0)
+    assert saver.save(device, {"vlans": [{"vlan_id": "10", "vlan_name": "A"}]}) == (0, 0)
+
+    assert list(Vlan.objects.filter(device=device).values_list("vid", flat=True)) == [10]
 
 
 @pytest.mark.django_db

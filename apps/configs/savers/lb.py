@@ -87,13 +87,16 @@ class LBVirtualServerSaver(BaseSaver):
                         "raw": {**raw, "virtual_server": name},
                     }
 
-        created, updated = self.bulk_upsert(LtmVirtualServer, device, vs_rows, key_fields=("name",))
+        created, updated = self.bulk_upsert(LtmVirtualServer, device, vs_rows, key_fields=("name",), prune=True)
         for model, rows, serializer_cls in (
             (LtmProfile, list(profiles.values()), LtmProfileSerializer),
             (LtmIRule, list(rules.values()), LtmIRuleSerializer),
             (LtmPersist, list(persists.values()), LtmPersistSerializer),
         ):
             sub_created, sub_updated = self.bulk_upsert(model, device, rows, key_fields=("name",), serializer_cls=serializer_cls)
+            if vs_rows:
+                # 设备级清单：配置里不再引用的 profile / rule / persist 要删掉
+                self.prune_missing(model, device, rows, key_fields=("name",))
             created += sub_created
             updated += sub_updated
         return (created, updated)
@@ -146,15 +149,11 @@ class LBPoolSaver(BaseSaver):
 
         pool_rows = []
         member_rows = []
-        # 成员没有自然键，只能「先清后建」；清理范围按「设备 + 池名」圈定——只按
-        # pool_name 匹配会误删其他设备上同名池的成员。池出现过就以配置为准（清空也删）。
-        touched_pool_names: list[str] = []
 
         for pool in pools:
             name = self._leaf(pool.get("name"))
             if not name:
                 continue
-            touched_pool_names.append(name)
             pool_rows.append(
                 {
                     "name": name,
@@ -176,23 +175,15 @@ class LBPoolSaver(BaseSaver):
                 if (member_name, port) in seen:
                     continue
                 seen.add((member_name, port))
-                member_rows.append(
-                    LtmPoolMember(
-                        device=device,
-                        pool_name=name,
-                        name=member_name,
-                        address=member.get("address", ""),
-                        port=port,
-                    )
-                )
+                member_rows.append({"pool_name": name, "name": member_name, "address": member.get("address", ""), "port": port})
 
-        created, updated = self.bulk_upsert(LtmPool, device, pool_rows, key_fields=("name",))
+        created, updated = self.bulk_upsert(LtmPool, device, pool_rows, key_fields=("name",), prune=True)
 
-        # 整批一次清理 + 一次写入，不再按池逐条发语句
-        if touched_pool_names:
-            LtmPoolMember.objects.filter(device=device, pool_name__in=touched_pool_names).delete()
+        # 成员按 (池名, 节点名, 端口) 设备级差量：配置里不再存在的池 / 成员一并删掉
         if member_rows:
-            LtmPoolMember.objects.bulk_create(member_rows, batch_size=500)
+            self.bulk_upsert(LtmPoolMember, device, member_rows, key_fields=("pool_name", "name", "port"), prune=True)
+        elif pool_rows:
+            self.prune_missing(LtmPoolMember, device, [], key_fields=("pool_name", "name", "port"))
         return (created, updated)
 
 
@@ -209,10 +200,12 @@ class LBSnatSaver(BaseSaver):
             return (0, 0)
 
         created, updated = 0, 0
+        key_rows = []
         for snat in snats:
             name = self._leaf(snat.get("name"))
             if not name:
                 continue
+            key_rows.append({"name": name})
             _, is_created = LtmSNAT.objects.update_or_create(
                 device=device,
                 name=name,
@@ -220,6 +213,8 @@ class LBSnatSaver(BaseSaver):
             )
             created += 1 if is_created else 0
             updated += 0 if is_created else 1
+        if key_rows:
+            self.prune_missing(LtmSNAT, device, key_rows, key_fields=("name",))
         return (created, updated)
 
 
@@ -236,11 +231,13 @@ class GTMWideipSaver(BaseSaver):
             return (0, 0)
 
         created, updated = 0, 0
+        key_rows = []
         for w in wideips:
             name = self._leaf(w.get("wideip_name") or w.get("name"))
             rtype = self._leaf(w.get("wideip_type") or w.get("rypte"))
             if not name:
                 continue
+            key_rows.append({"name": name, "rtype": rtype})
             _, is_created = GtmWideip.objects.update_or_create(
                 device=device,
                 name=name,
@@ -253,6 +250,8 @@ class GTMWideipSaver(BaseSaver):
             )
             created += 1 if is_created else 0
             updated += 0 if is_created else 1
+        if key_rows:
+            self.prune_missing(GtmWideip, device, key_rows, key_fields=("name", "rtype"))
         return (created, updated)
 
     def _normalize_pools(self, pools_raw: object) -> list[dict]:
@@ -301,13 +300,17 @@ class GtmDatacenterSaver(BaseSaver):
         from configs.serializers.config import GtmDatacenterSerializer
 
         created, updated = 0, 0
+        key_rows = []
         for dc in as_list(parsed_data.get("datacenters")):
             name = self._leaf(dc.get("name"))
             if not name:
                 continue
+            key_rows.append({"name": name})
             is_new = self.upsert(GtmDatacenterSerializer, GtmDatacenter, device, {"name": name}, {"name": name})
             created += 1 if is_new else 0
             updated += 0 if is_new else 1
+        if key_rows:
+            self.prune_missing(GtmDatacenter, device, key_rows, key_fields=("name",))
         return (created, updated)
 
 
@@ -346,7 +349,7 @@ class GtmServerSaver(BaseSaver):
                 if vs_name:
                     pending_vservers.append((name, vs))
 
-        created, updated = self.bulk_upsert(GtmServer, device, server_rows, key_fields=("name",), serializer_cls=GtmServerSerializer)
+        created, updated = self.bulk_upsert(GtmServer, device, server_rows, key_fields=("name",), serializer_cls=GtmServerSerializer, prune=True)
 
         # 父记录批量写完后一次取回 pk，避免逐条查询
         server_ids = dict(GtmServer.objects.filter(device=device).values_list("name", "pk"))
@@ -376,6 +379,8 @@ class GtmServerSaver(BaseSaver):
             key_fields=("server_id", "name"),
             serializer_cls=GtmVServerSerializer,
         )
+        if server_rows:
+            self.prune_missing(GtmVServer, device, vs_rows, key_fields=("server_id", "name"))
         return (created + sub_created, updated + sub_updated)
 
 
@@ -391,10 +396,12 @@ class GtmPoolSaver(BaseSaver):
         from configs.serializers.config import GtmPoolSerializer
 
         created, updated = 0, 0
+        key_rows = []
         for pool in as_list(parsed_data.get("pools")):
             name = self._leaf(pool.get("pool_name"))
             if not name:
                 continue
+            key_rows.append({"name": name})
             monitor = self._leaf(pool.get("pool_monitor"))
             payload = {
                 "name": name,
@@ -404,7 +411,7 @@ class GtmPoolSaver(BaseSaver):
                 "ttl": self._safe_int(pool.get("ttl")) or 30,
                 "monitor": [monitor] if monitor else [],
                 "members": self._normalize_members(pool),
-                "is_active": status_enabled(pool, "pool_status"),
+                "enabled": status_enabled(pool, "pool_status"),
             }
             # fallback_ip 是 GenericIPAddressField，空串会被序列化器判为非法
             fallback_ip = pool.get("fallback-ip")
@@ -413,6 +420,8 @@ class GtmPoolSaver(BaseSaver):
             is_new = self.upsert(GtmPoolSerializer, GtmPool, device, {"name": name}, payload)
             created += 1 if is_new else 0
             updated += 0 if is_new else 1
+        if key_rows:
+            self.prune_missing(GtmPool, device, key_rows, key_fields=("name",))
         return (created, updated)
 
     def _normalize_members(self, pool: dict) -> list[dict]:

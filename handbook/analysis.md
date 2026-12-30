@@ -358,7 +358,7 @@ GSLB 设备
 - **地址与端口合并**：`gtm_target` / `l{n}_target` / `l{n}_member_target` / `final_target`
   都是 `地址#端口`（分列字段仍保留）。
 - **后端保留、前端不展示**的字段：CI（走域名资产列表接口）、各段设备名
-  （`device_hostname`）、`is_active`、`mask`、`snat_type` / `snat_pool`。
+  （`device_hostname`）、`mask`、`snat_type` / `snat_pool`。
 - **负责人三列**：`owner` / `owner_hostname` / `owner_status`——重建时 `_load_owner_records`
   含停用记录（`owner_status=disabled`），一并固化进快照；未登记三列全空。
 - 前端页面 `frontend/src/netops/views/tools/internet-asset-soft.vue`
@@ -367,15 +367,15 @@ GSLB 设备
   `/asset/domain` 域名资产页，与本页「资产 → 链路」的定位互补）。
 - **导出**：`GET /api/analysis/internet-analysis-soft/export/` 按同款过滤参数出
   xlsx，列序与页面展示列一致——表头 / 行值 / 列宽同出 `_build_soft_export_columns`
-  一份 spec，加列不会漏设宽度；CI / 设备名 / is_active / mask / SNAT 不进导出
+  一份 spec，加列不会漏设宽度；CI / 设备名 / mask / SNAT 不进导出
   （与展示口径一致，接口响应里仍保留）。
 - **页面过滤器**：页面挂 search（域名 / CI 标识）、内外网切换（全部 / 内网 / 外网，
   `scope` 参数在域名资产层过滤，与 `/asset/domain` 列表页同款控件）与「仅看配置不一致」——
   域名资产是软资产（归并键 `fqdn#rtype#scope`），资产查询与设备无关，链路按资产维度
   跨设备解析全部部署；部署设备只是资产上的展示属性，不作为过滤维度。
   接口的 ``device`` 参数保留（``_filter_domains`` 未动），页面不再暴露。
-- GTM 段列：WideIP（域名 / rtype / 算法 / 部署设备 / is_active）+ 池（条目 order/ratio、
-  名 / 算法 / 备选 / 回退 / 回退IP / TTL / 监控 / is_active）+ 成员（order / ratio /
+- GTM 段列：WideIP（域名 / rtype / 算法 / 部署设备）+ 池（条目 order/ratio、
+  名 / 算法 / 备选 / 回退 / 回退IP / TTL / 监控 / 启用）+ 成员（order / ratio /
   状态 / 监控）+ GTM 服务器（名 / 数据中心 / 监控 / 产品类型）+ GTM VS（名 / 地址端口 /
   监控 / 启用位）。
 

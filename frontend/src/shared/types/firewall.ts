@@ -26,7 +26,6 @@ export interface PolicyItem {
   services_display: string[]
   log: boolean
   description: string
-  is_active: boolean
   created_at: string
 }
 
@@ -61,7 +60,6 @@ export interface NatRuleItem {
   translated_destination_display: string
   translated_service_display: string
   description: string
-  is_active: boolean
   created_at: string
 }
 

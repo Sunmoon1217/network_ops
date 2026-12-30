@@ -154,10 +154,11 @@ dict 与 dict 合并字段会把两条独立规则揉成一条；消费方本就
 `unique_together(device, ...)` 的模型，DRF 的 `UniqueTogetherValidator` 在 create 时
 会强制要求这些字段，仅靠 `save(device=device)` 注入过不了校验）。
 
-`bulk_upsert` 把「每行一次 SELECT + 一次 INSERT/UPDATE」压成「一次 SELECT +
-一次 bulk_create / 一次 bulk_update」。理由是本机的 Postgres 跑在容器里、经宿主机端口
-映射，**每跳往返约 0.95 ms**，语句条数就是主要成本——逐行写时一次导入能发出上万条
-SQL；实测 `PolicySaver` 平均 19.8 条 SQL/行、`LBPoolSaver` 10 条/行。
+`bulk_upsert` 走共用内核 `core.bulk.sync_rows`（见下节「批量同步内核」），把「每行一次
+SELECT + 一次 INSERT/UPDATE」压成「按片一次读旧 + 一次 bulk_create / 一次 bulk_update」。
+理由是本机的 Postgres 跑在容器里、经宿主机端口映射，**每跳往返约 0.95 ms**，语句条数
+就是主要成本——逐行写时一次导入能发出上万条 SQL；实测 `PolicySaver` 平均 19.8 条
+SQL/行、`LBPoolSaver` 10 条/行。
 
 配套约定：
 
@@ -165,7 +166,57 @@ SQL；实测 `PolicySaver` 平均 19.8 条 SQL/行、`LBPoolSaver` 10 条/行。
   规则**；不给就直接落库（原本就用原生 ORM 的 Saver）；
 - **不支持 M2M**：带 M2M 的模型（`Policy` / `NatRule`）关联表由调用方自己写；
 - 同批同键按顺序后者覆盖（与逐条 upsert 一致），不去重会直接撞唯一约束；
-- `bulk_update` 不走 `pre_save`，`auto_now` 的 `updated_at` 得自己填。
+- `updated` 只计**值真正变化**的行：与旧行逐字段比对，值未变的行不写也不计数；
+  `bulk_update` 只带变化列（`auto_now` 的 `updated_at` 由内核填）。
+
+### 配置变更记录（`ConfigChange`，2026-12）
+
+`configs.models.ConfigChange` 记老设备**差异更新**时的行级变更：`device` / `model`
+（模型类名）/ `object_key`（自然键串如 `vid=10`）/ `action`（`create` / `update` /
+`delete`）/ `changes`（`{field: {"old": ..., "new": ...}}`；新增行记 `old=None`，
+删除行记 `new=None`）/ `created_at`。
+
+- 写入口：`sync_rows` 的 `on_change` 回调（事件在每片写库后同事务回调）；只有
+  `BaseSaver.bulk_upsert` 在 `configs.changelog.is_recording()` 为真时传入
+  `make_change_recorder`，`ingest` 写库与软资产归并不传。
+- 开关：`ingest.pipeline` 用 `record_config_changes(enabled)` 上下文包住整次 Saver 分发；
+  `apply_device_config` / `persist_parsed_config` 的 `record_changes=None` 时按
+  `is_first_ingest(device)`（`ConfigBase` 25 张表全空 = 新设备首次录入）自动判定；
+  `run_config_pipeline`（`reparse` 全量重建）默认 `record_changes=False`。
+- 删除事件由 `BaseSaver.prune_missing` 在删行前收集（旧值快照），同样受
+  `record_config_changes` 开关控制；见下节「配置保存的差量删除」。
+
+### 配置保存的差量删除（2026-12）
+
+配置即权威：各 Saver 收到完整配置段时，对账删除该设备范围内本次键集合之外的旧行
+（`bulk_upsert(prune=True)` / 显式调用 `prune_missing`）：
+
+- **范围**默认按 `device`；`RouteSaver` 只对账 `default` VRF；`VrfSaver` 保留
+  `default`（`RouteSaver` 隐式建）；`AddressBookSaver` 分三路（父地址簿、带父级的
+  子行、无父级的单条地址）——被删掉的引用地址由后续 `PolicySaver` / `NatRuleSaver`
+  重建（`build_saver_payloads` 的优先级保证顺序：Service → AddressBook → Policy → 其余）。
+- `LtmPoolMember` 无独立自然键，按 `(pool_name, name, port)` 设备级差量
+  （不再按 touched pool 先清后建）。
+- **配置段整个缺失不删**：`config_json` 里没有该 key（或值为空）时 Saver 不会被分发，
+  对应旧行保留（避免模板无产出 / 解析失败时误删）。`bulk_upsert(prune=True)` 在
+  `rows` 为空时不删；子表清空（如所有 virtual 都不再引用 profile）由 Saver 显式调
+  `prune_missing`。
+- 删除同样受变更记录开关约束（老设备差异更新记 `ConfigChange` 的 `delete`，
+  新设备首次 / `reparse` 不记）。
+- 软资产归并的「配置消失不删资产」不变（那是资产层的人工标注保护，与本层对账删除无关）。
+
+### 批量同步内核（`core/bulk.py`，2026-12）
+
+「分片 → 读旧 → 内存比对 → 只写差异」抽成 `core.bulk.sync_rows`，配置保存
+（`BaseSaver.bulk_upsert`）、`ingest.services.bulk.bulk_upsert`（大屏写库 / 巡检日统计）
+与软资产归并（`assets.services.softasset.apply_soft_assets`）共用：按行分片
+（默认 `SHARD_SIZE=500`，每片一个事务；按片内键集用 `key__in` 超集读旧、内存按完整键
+精确匹配）→ 逐字段比对 → 新建 `bulk_create`、变化行只 `bulk_update` 变化列。返回
+`(created, updated, unchanged)`。软资产的新建行要先建 `ConfigurationItem`，用
+`build_create` 钩子接管；CI 名修正放 `select_related=("ci",)` + `convert` 钩子。
+
+**访问流重建**是关系集合 diff（删多余 + 插缺失、策略边界分片、签名切换、指纹捷径），
+不套这个内核，保留专用实现。
 
 ### 名字清理为什么在 Python 侧
 

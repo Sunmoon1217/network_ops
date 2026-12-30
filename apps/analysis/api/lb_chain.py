@@ -349,8 +349,8 @@ def _gtm_rows(page: list[GtmWideip]) -> list[dict]:
                     "fallback_ip": (pool.fallback_ip if pool else None) or "",
                     "ttl": pool.ttl if pool else None,
                     "monitor": (pool.monitor if pool else []) or [],
-                    # 池是否启用（GtmPool.is_active）；wideip 引用了但池缺失时给 None
-                    "enabled": pool.is_active if pool else None,
+                    # 池是否启用（GtmPool.enabled）；wideip 引用了但池缺失时给 None
+                    "enabled": pool.enabled if pool else None,
                     "members": member_out,
                 }
             )

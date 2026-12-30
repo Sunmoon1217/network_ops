@@ -66,7 +66,7 @@ def test_address_book_is_idempotent():
     parsed = _parsed()
 
     assert saver.save(device, parsed)[0] == 6
-    assert saver.save(device, parsed) == (0, 6)
+    assert saver.save(device, parsed) == (0, 0), "值未变不算更新（差异更新只计真实变化行）"
     assert AddressBook.objects.filter(device=device).count() == 6
 
 

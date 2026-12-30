@@ -22,10 +22,12 @@ class VrfSaver(BaseSaver):
             return (0, 0)
 
         created, updated = 0, 0
+        key_rows = []
         for vrf in vrfs:
             vrf_name = vrf.get("vrf", vrf.get("name"))
             if not vrf_name:
                 continue
+            key_rows.append({"name": vrf_name})
             _, is_created = Vrf.objects.update_or_create(
                 device=device,
                 name=vrf_name,
@@ -36,6 +38,9 @@ class VrfSaver(BaseSaver):
             )
             created += 1 if is_created else 0
             updated += 0 if is_created else 1
+        if key_rows:
+            # RouteSaver 可能隐式建了 default VRF，不能把它当未配置项删掉
+            self.prune_missing(Vrf, device, [*key_rows, {"name": "default"}], key_fields=("name",))
         return (created, updated)
 
 
@@ -66,12 +71,14 @@ class RouteSaver(BaseSaver):
         vrf, _ = Vrf.objects.get_or_create(device=device, name="default")
 
         created, updated = 0, 0
+        route_keys = []
         for item in routes:
             mask = item.get("mask")
             destination = self._to_cidr(item.get("destination_network"), mask)
             if not destination:
                 continue
             nexthop = self._safe_ip(item.get("next_hop"))
+            route_keys.append({"vrf_id": vrf.pk, "destination": destination, "nexthop": nexthop})
             payload = {
                 "destination": destination,
                 "nexthop": nexthop,
@@ -88,6 +95,9 @@ class RouteSaver(BaseSaver):
             )
             created += 1 if is_new else 0
             updated += 0 if is_new else 1
+        if route_keys:
+            # 只对账 default VRF 里的静态路由（产出没有 VRF 维度）
+            self.prune_missing(Route, device, route_keys, key_fields=("vrf_id", "destination", "nexthop"), scope={"vrf__name": "default"})
         return (created, updated)
 
     def _to_cidr(self, network, mask) -> str | None:

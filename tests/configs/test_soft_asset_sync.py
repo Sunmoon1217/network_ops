@@ -233,6 +233,22 @@ def test_sync_is_idempotent_and_keeps_ci_id():
 
 
 @pytest.mark.django_db
+def test_sync_repairs_ci_name_without_counting_update():
+    """CI 名与归并键不一致时修正名称；扩展行值未变不计 updated。"""
+    _gtm_wideip(_device("gtm-a", "gslb"), "a.example.com")
+    sync_domain_assets()
+    asset = DomainAsset.objects.get()
+    asset.ci.name = "旧名"
+    asset.ci.save(update_fields=["name"])
+
+    stats = sync_domain_assets()
+
+    asset.ci.refresh_from_db()
+    assert (stats.created, stats.updated, stats.unchanged) == (0, 0, 1)
+    assert asset.ci.name == "a.example.com#A#internal"
+
+
+@pytest.mark.django_db
 def test_sync_updates_changed_config():
     device = _device("gtm-a", "gslb")
     _gtm_wideip(device, "a.example.com", ttl=30)

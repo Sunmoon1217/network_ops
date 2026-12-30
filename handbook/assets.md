@@ -275,8 +275,9 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
    云 SLB 来源看实例的 `environment`，由采集账号的资源集（`IntegrationCredential.resource_set`，
    名称含「测试」或为 `test` 判测试，其余生产）在实例落库时写入（见 `handbook/integrations.md`）。
    同一资产的多处来源环境不一致时标 `environment` 冲突字段，环境取生产（只有全部来源都是测试才判测试）。
-3. 增量 upsert 到 `ConfigurationItem` + 对应扩展表；配置行不动不删。重复执行幂等：
-   取值没变就不写，`ci_id` 始终不变。
+3. 增量 upsert 到 `ConfigurationItem` + 对应扩展表（写侧走共用内核 `core.bulk.sync_rows`：
+   按行分片 → 读旧 → 内存字段比对 → 只写变化列，详见 handbook/ingest.md「批量同步内核」）；
+   配置行不动不删。重复执行幂等：取值没变就不写，`ci_id` 始终不变。
 4. 列表读主表 + `select_related` 扩展表，`StandardPagination` SQL 分页 → **换页零全量重算**；
    详情 / 展开才反查配置行作证据。
 5. 触发有两路（共用同一把 PG 事务级咨询锁，不会并发写重）：
@@ -290,7 +291,8 @@ T4 把**域名 / 负载均衡服务**从「某台设备上的一条配置行」�
 
 实现分两段（域拆分后）：**算**在 `apps/configs/services/softasset/build.py`（只读配置行，
 产出 `SoftAssetDraft`，零写操作），**写**在 `apps/assets/services/softasset.py`
-（`apply_soft_assets`，只写 CI 台账与两张扩展表）；编排 `sync_soft_assets` /
+（`apply_soft_assets`：按 kind 交 `core.bulk.sync_rows`，`build_create` 钩子先批量建 CI
+再挂扩展表，CI 名修正由 `convert` 钩子收集、末尾 `bulk_update`）；编排 `sync_soft_assets` /
 `sync_domain_assets` / `sync_load_balancer_services` 与刷新入口、命令都在 configs
 （`configs/services/softasset/sync.py`、`configs/refresh.py`、`configs/management/commands/`）。
 依赖方向 `configs → assets`，assets 不认识 configs。

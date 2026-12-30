@@ -23,7 +23,6 @@ class A10ServiceGroupSaver(BaseSaver):
 
         pool_rows = []
         member_rows = []
-        touched_pool_names: list[str] = []
 
         for group in groups:
             if not isinstance(group, dict):
@@ -31,7 +30,6 @@ class A10ServiceGroupSaver(BaseSaver):
             name = self._leaf(group.get("name"))
             if not name:
                 continue
-            touched_pool_names.append(name)
 
             # A10 模板 monitor 在无 health-check 行时默认产出 "None"（字符串）
             monitor = self._leaf(group.get("monitor"))
@@ -56,23 +54,15 @@ class A10ServiceGroupSaver(BaseSaver):
                 if (address, port) in seen:
                     continue
                 seen.add((address, port))
-                member_rows.append(
-                    LtmPoolMember(
-                        device=device,
-                        pool_name=name,
-                        name=address,
-                        address=address,
-                        port=port,
-                    )
-                )
+                member_rows.append({"pool_name": name, "name": address, "address": address, "port": port})
 
-        created, updated = self.bulk_upsert(LtmPool, device, pool_rows, key_fields=("name",))
+        created, updated = self.bulk_upsert(LtmPool, device, pool_rows, key_fields=("name",), prune=True)
 
-        # 成员没有自然键，只能「先清后建」；范围按「设备 + 池名」圈定（与 F5 LBPoolSaver 一致）
-        if touched_pool_names:
-            LtmPoolMember.objects.filter(device=device, pool_name__in=touched_pool_names).delete()
+        # 成员设备级差量（同 F5 LBPoolSaver）：配置里不再存在的池 / 成员一并删掉
         if member_rows:
-            LtmPoolMember.objects.bulk_create(member_rows, batch_size=500)
+            self.bulk_upsert(LtmPoolMember, device, member_rows, key_fields=("pool_name", "name", "port"), prune=True)
+        elif pool_rows:
+            self.prune_missing(LtmPoolMember, device, [], key_fields=("pool_name", "name", "port"))
         return (created, updated)
 
 
@@ -149,12 +139,14 @@ class A10VirtualServerSaver(BaseSaver):
                         "raw": {"name": persist_name, "virtual_server": name},
                     }
 
-        created, updated = self.bulk_upsert(LtmVirtualServer, device, vs_rows, key_fields=("name",))
+        created, updated = self.bulk_upsert(LtmVirtualServer, device, vs_rows, key_fields=("name",), prune=True)
         for model, rows, serializer_cls in (
             (LtmProfile, list(profiles.values()), LtmProfileSerializer),
             (LtmPersist, list(persists.values()), LtmPersistSerializer),
         ):
             sub_created, sub_updated = self.bulk_upsert(model, device, rows, key_fields=("name",), serializer_cls=serializer_cls)
+            if vs_rows:
+                self.prune_missing(model, device, rows, key_fields=("name",))
             created += sub_created
             updated += sub_updated
         return (created, updated)
