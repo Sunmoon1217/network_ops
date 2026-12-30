@@ -14,9 +14,11 @@ class ConfigChange(models.Model):
 
     ACTION_CREATE = "create"
     ACTION_UPDATE = "update"
+    ACTION_DELETE = "delete"
     ACTION_CHOICES = (
         (ACTION_CREATE, "新增"),
         (ACTION_UPDATE, "更新"),
+        (ACTION_DELETE, "删除"),
     )
 
     device = models.ForeignKey("assets.Device", on_delete=models.CASCADE, related_name="config_changes", verbose_name="关联设备")

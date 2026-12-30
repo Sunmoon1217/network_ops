@@ -33,7 +33,7 @@ class VlanSaver(BaseSaver):
             name = item.get("vlan_name") or item.get("name") or ""
             rows.append({"vid": vid, "name": name})
 
-        return self.bulk_upsert(Vlan, device, rows, key_fields=("vid",), serializer_cls=VlanSerializer)
+        return self.bulk_upsert(Vlan, device, rows, key_fields=("vid",), serializer_cls=VlanSerializer, prune=True)
 
 
 class SnmpConfigSaver(BaseSaver):

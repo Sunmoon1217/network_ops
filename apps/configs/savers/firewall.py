@@ -79,6 +79,8 @@ class AddressBookSaver(BaseSaver):
             [{"name": name, "address_type": "addressbook"} for name, _ in entries],
             key_fields=("name", "address_type"),
             serializer_cls=AddressBookSerializer,
+            prune=True,
+            prune_scope={"parent__isnull": True, "address_type": "addressbook"},
         )
 
         # 父记录批量写完后一次取回 pk，避免逐条查询
@@ -100,6 +102,22 @@ class AddressBookSaver(BaseSaver):
             key_fields=("parent_id", "address_type", "host", "ip_start", "ip_end", "ip_netmask"),
             serializer_cls=AddressBookSerializer,
         )
+        if entries:
+            self.prune_missing(
+                AddressBook,
+                device,
+                child_rows,
+                key_fields=("parent_id", "address_type", "host", "ip_start", "ip_end", "ip_netmask"),
+                scope={"parent__isnull": False},
+            )
+            # 无父级的单条地址由策略 / NAT 引用时自动落库，定义段重写时先清，后续 Saver 会重建引用到的
+            self.prune_missing(
+                AddressBook,
+                device,
+                [],
+                key_fields=("name", "address_type"),
+                scope={"parent__isnull": True, "address_type__in": ("subnet", "host", "range")},
+            )
         return (created + sub_created, updated + sub_updated)
 
     def _entries(self, raw) -> list[tuple[str | None, dict[str, Any]]]:
@@ -183,10 +201,12 @@ class NatRuleSaver(BaseSaver):
         from configs.serializers.config import NatRuleSerializer
 
         created, updated = 0, 0
+        key_rows = []
         for index, rule in enumerate(as_list(parsed_data.get("nat"))):
             name = rule.get("network_name")
             if not name:
                 continue
+            key_rows.append({"order": index})
 
             payload = {
                 "order": index,
@@ -205,6 +225,8 @@ class NatRuleSaver(BaseSaver):
             is_new = self.upsert(NatRuleSerializer, NatRule, device, {"order": index}, payload)
             created += 1 if is_new else 0
             updated += 0 if is_new else 1
+        if key_rows:
+            self.prune_missing(NatRule, device, key_rows, key_fields=("order",))
         return (created, updated)
 
     def _ensure_address(self, device, value, name: str):
@@ -251,6 +273,7 @@ class ServiceSaver(BaseSaver):
                 by_name.setdefault(name, []).append(svc)
 
         created, updated = 0, 0
+        service_keys = []
         for name, rows in by_name.items():
             want: dict[tuple[str, str, str], str] = {}
             for row in rows:
@@ -266,6 +289,7 @@ class ServiceSaver(BaseSaver):
             existing = {(item.protocol, item.port, item.port2): item for item in Service.objects.filter(device=device, name=name)}
             to_create, to_update, to_delete = [], [], []
             for key, description in want.items():
+                service_keys.append({"name": name, "protocol": key[0], "port": key[1], "port2": key[2]})
                 hit = existing.get(key)
                 if hit is None:
                     to_create.append(
@@ -293,6 +317,9 @@ class ServiceSaver(BaseSaver):
                 updated += len(to_update)
             if to_delete:
                 Service.objects.filter(pk__in=[item.pk for item in to_delete]).delete()
+        if by_name:
+            # 配置里整个消失的服务定义 / 占位行一并删掉（策略引用到的占位由 PolicySaver 后置重建）
+            self.prune_missing(Service, device, service_keys, key_fields=("name", "protocol", "port", "port2"))
         return (created, updated)
 
     def _entries(self, raw) -> list[dict]:
@@ -419,7 +446,7 @@ class PolicySaver(BaseSaver):
         address_ids = {(name, address_type): pk for name, address_type, pk in AddressBook.objects.filter(device=device).values_list("name", "address_type", "pk")}
 
         # 策略本体批量落库；M2M 不放进 payload，关联表单独批量写
-        created, updated = self.bulk_upsert(Policy, device, policy_rows, key_fields=("policy_id",), serializer_cls=PolicySerializer)
+        created, updated = self.bulk_upsert(Policy, device, policy_rows, key_fields=("policy_id",), serializer_cls=PolicySerializer, prune=True)
 
         policy_ids = dict(Policy.objects.filter(device=device).values_list("policy_id", "pk"))
         source_map: dict[int, set[int]] = {}

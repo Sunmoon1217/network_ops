@@ -154,6 +154,17 @@ def test_route_is_idempotent():
 
 
 @pytest.mark.django_db
+def test_vlan_removed_from_config_is_deleted():
+    device = Device.objects.create(hostname="_t_vlan_prune", device_type="switch")
+    saver = VlanSaver()
+
+    assert saver.save(device, {"vlans": [{"vlan_id": "10", "vlan_name": "A"}, {"vlan_id": "20", "vlan_name": "B"}]}) == (2, 0)
+    assert saver.save(device, {"vlans": [{"vlan_id": "10", "vlan_name": "A"}]}) == (0, 0)
+
+    assert list(Vlan.objects.filter(device=device).values_list("vid", flat=True)) == [10]
+
+
+@pytest.mark.django_db
 def test_duplicate_vlan_in_one_config_is_collapsed():
     """同一份配置里重复的 vlan：批量 upsert 要去重，不能两条一起进 bulk_create。
 

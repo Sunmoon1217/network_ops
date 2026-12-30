@@ -172,8 +172,9 @@ SQL/行、`LBPoolSaver` 10 条/行。
 ### 配置变更记录（`ConfigChange`，2026-12）
 
 `configs.models.ConfigChange` 记老设备**差异更新**时的行级变更：`device` / `model`
-（模型类名）/ `object_key`（自然键串如 `vid=10`）/ `action`（`create` / `update`）/
-`changes`（`{field: {"old": ..., "new": ...}}`；新增行记 `old=None`）/ `created_at`。
+（模型类名）/ `object_key`（自然键串如 `vid=10`）/ `action`（`create` / `update` /
+`delete`）/ `changes`（`{field: {"old": ..., "new": ...}}`；新增行记 `old=None`，
+删除行记 `new=None`）/ `created_at`。
 
 - 写入口：`sync_rows` 的 `on_change` 回调（事件在每片写库后同事务回调）；只有
   `BaseSaver.bulk_upsert` 在 `configs.changelog.is_recording()` 为真时传入
@@ -182,7 +183,27 @@ SQL/行、`LBPoolSaver` 10 条/行。
   `apply_device_config` / `persist_parsed_config` 的 `record_changes=None` 时按
   `is_first_ingest(device)`（`ConfigBase` 25 张表全空 = 新设备首次录入）自动判定；
   `run_config_pipeline`（`reparse` 全量重建）默认 `record_changes=False`。
-- 删除不记（Saver 不删配置行）。
+- 删除事件由 `BaseSaver.prune_missing` 在删行前收集（旧值快照），同样受
+  `record_config_changes` 开关控制；见下节「配置保存的差量删除」。
+
+### 配置保存的差量删除（2026-12）
+
+配置即权威：各 Saver 收到完整配置段时，对账删除该设备范围内本次键集合之外的旧行
+（`bulk_upsert(prune=True)` / 显式调用 `prune_missing`）：
+
+- **范围**默认按 `device`；`RouteSaver` 只对账 `default` VRF；`VrfSaver` 保留
+  `default`（`RouteSaver` 隐式建）；`AddressBookSaver` 分三路（父地址簿、带父级的
+  子行、无父级的单条地址）——被删掉的引用地址由后续 `PolicySaver` / `NatRuleSaver`
+  重建（`build_saver_payloads` 的优先级保证顺序：Service → AddressBook → Policy → 其余）。
+- `LtmPoolMember` 无独立自然键，按 `(pool_name, name, port)` 设备级差量
+  （不再按 touched pool 先清后建）。
+- **配置段整个缺失不删**：`config_json` 里没有该 key（或值为空）时 Saver 不会被分发，
+  对应旧行保留（避免模板无产出 / 解析失败时误删）。`bulk_upsert(prune=True)` 在
+  `rows` 为空时不删；子表清空（如所有 virtual 都不再引用 profile）由 Saver 显式调
+  `prune_missing`。
+- 删除同样受变更记录开关约束（老设备差异更新记 `ConfigChange` 的 `delete`，
+  新设备首次 / `reparse` 不记）。
+- 软资产归并的「配置消失不删资产」不变（那是资产层的人工标注保护，与本层对账删除无关）。
 
 ### 批量同步内核（`core/bulk.py`，2026-12）
 

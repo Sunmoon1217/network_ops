@@ -18,6 +18,7 @@ _RECORDING: ContextVar[bool] = ContextVar("config_change_recording", default=Fal
 
 _ACTION_CREATE = "create"
 _ACTION_UPDATE = "update"
+_ACTION_DELETE = "delete"
 
 
 @contextmanager
@@ -72,6 +73,8 @@ def make_change_recorder(device, model, key_fields: tuple[str, ...]):
                 changes = {field: {"old": None, "new": _json_safe(value)} for field, value in event["payload"].items() if field not in key_fields}
             elif event["action"] == _ACTION_UPDATE:
                 changes = {field: {"old": _json_safe(event["old"][field]), "new": _json_safe(value)} for field, value in event["changed"].items()}
+            elif event["action"] == _ACTION_DELETE:
+                changes = {field: {"old": _json_safe(value), "new": None} for field, value in event["old"].items()}
             else:
                 continue
             rows.append(

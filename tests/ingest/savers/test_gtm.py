@@ -141,8 +141,15 @@ def test_gtm_pool_status_maps_to_enabled():
     """模板的 pool_status 是 enabled/disabled 文本，要映射到布尔字段"""
     device = Device.objects.create(hostname="_t_gtm_pool_st", device_type="gslb")
 
-    GtmPoolSaver().save(device, {"pools": {"pool_name": "p_off", "pool_status": "disabled"}})
-    GtmPoolSaver().save(device, {"pools": {"pool_name": "p_on", "pool_status": "enabled"}})
+    GtmPoolSaver().save(
+        device,
+        {
+            "pools": [
+                {"pool_name": "p_off", "pool_status": "disabled"},
+                {"pool_name": "p_on", "pool_status": "enabled"},
+            ]
+        },
+    )
 
     assert GtmPool.objects.get(device=device, name="p_off").enabled is False
     assert GtmPool.objects.get(device=device, name="p_on").enabled is True

@@ -1,12 +1,28 @@
 """Saver 基类 - 自动注册"""
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from logging import getLogger
 from typing import Any
 
 from core.bulk import sync_rows
 
 logger = getLogger(__name__)
+
+#: 差量删除的 pk__in 批量（单条 SQL 参数上限）
+_PRUNE_BATCH = 500
+
+
+def _delete_snapshot(model, obj, key_fields: tuple[str, ...]) -> dict:
+    """删除事件的旧值快照：模型字段名 → 值（跳过主键、device、时间戳与键字段）。"""
+    snapshot = {}
+    for field in model._meta.concrete_fields:
+        if field.primary_key or field.auto_created or field.name in ("device", "created_at", "updated_at"):
+            continue
+        if field.name in key_fields or field.attname in key_fields:
+            continue
+        snapshot[field.name] = getattr(obj, field.attname)
+    return snapshot
 
 
 def as_list(value: Any) -> list:
@@ -133,6 +149,8 @@ class BaseSaver(ABC):
         *,
         key_fields: tuple[str, ...],
         serializer_cls=None,
+        prune: bool = False,
+        prune_scope: dict[str, Any] | None = None,
     ) -> tuple[int, int]:
         """按自然键批量同步，返回 ``(新建数, 真实变化行数)``。
 
@@ -140,7 +158,9 @@ class BaseSaver(ABC):
         → 内存逐字段比对 → 新建 ``bulk_create``、变化行只 ``bulk_update`` 变化列。
         语义同 ``upsert``（按 ``key_fields`` 定位、只覆盖 payload 里出现的字段）；
         给了 ``serializer_cls`` 就逐行走序列化器校验（与 ``upsert`` 共用同一套字段
-        规则）；不支持 M2M。分片与比对口径见 handbook/ingest.md「批量同步内核」
+        规则）；不支持 M2M。``prune=True`` 时在本设备范围内删掉本次键集合之外
+        的旧行（``rows`` 为空时不删，避免解析空产出误删；子表清空请直接调
+        ``prune_missing``）。分片与比对口径见 handbook/ingest.md「批量同步内核」
         """
         from configs.changelog import is_recording, make_change_recorder
 
@@ -158,4 +178,47 @@ class BaseSaver(ABC):
 
         on_change = make_change_recorder(device, model, tuple(key_fields)) if is_recording() else None
         created, updated, _unchanged = sync_rows(model, rows, key_fields=key_fields, scope=scope, convert=convert, on_change=on_change)
+        if prune and rows:
+            self.prune_missing(model, device, rows, key_fields=tuple(key_fields), scope=prune_scope)
         return (created, updated)
+
+    def prune_missing(
+        self,
+        model,
+        device,
+        rows: Iterable[dict],
+        *,
+        key_fields: tuple[str, ...],
+        scope: dict[str, Any] | None = None,
+    ) -> int:
+        """删除设备下不在本批键集合里的旧行，返回删除数。
+
+        只在 Saver 收到对应配置段时调用（段整个缺失不触发，避免模板无产出或
+        解析失败时误删）；``scope`` 是额外归属过滤（如某个 VRF 下的路由）。
+        删除也受配置变更记录开关控制（写 ``ConfigChange`` 的 ``delete`` 事件）。
+        """
+        key_fields = tuple(key_fields)
+        wanted = {tuple(row.get(field) for field in key_fields) for row in rows}
+        queryset = model.objects.filter(device=device)
+        if scope:
+            queryset = queryset.filter(**scope)
+        current = {tuple(getattr(obj, field) for field in key_fields): obj for obj in queryset}
+        stale = [obj for key, obj in current.items() if key not in wanted]
+        if not stale:
+            return 0
+        from configs.changelog import is_recording, make_change_recorder
+
+        if is_recording():
+            events = [
+                {
+                    "action": "delete",
+                    "key": tuple(getattr(obj, field) for field in key_fields),
+                    "old": _delete_snapshot(model, obj, key_fields),
+                }
+                for obj in stale
+            ]
+            make_change_recorder(device, model, key_fields)(events)
+        ids = [obj.pk for obj in stale]
+        for start in range(0, len(ids), _PRUNE_BATCH):
+            model.objects.filter(pk__in=ids[start : start + _PRUNE_BATCH]).delete()
+        return len(stale)

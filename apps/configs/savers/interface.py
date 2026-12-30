@@ -73,6 +73,6 @@ class InterfaceSaver(BaseSaver):
                 }
             )
 
-        created, updated = self.bulk_upsert(Interface, device, rows, key_fields=("interface",))
+        created, updated = self.bulk_upsert(Interface, device, rows, key_fields=("interface",), prune=True)
         logger.info("接口保存完成: 新增 %d, 更新 %d", created, updated)
         return (created, updated)
