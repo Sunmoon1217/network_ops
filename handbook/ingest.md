@@ -154,10 +154,11 @@ dict 与 dict 合并字段会把两条独立规则揉成一条；消费方本就
 `unique_together(device, ...)` 的模型，DRF 的 `UniqueTogetherValidator` 在 create 时
 会强制要求这些字段，仅靠 `save(device=device)` 注入过不了校验）。
 
-`bulk_upsert` 把「每行一次 SELECT + 一次 INSERT/UPDATE」压成「一次 SELECT +
-一次 bulk_create / 一次 bulk_update」。理由是本机的 Postgres 跑在容器里、经宿主机端口
-映射，**每跳往返约 0.95 ms**，语句条数就是主要成本——逐行写时一次导入能发出上万条
-SQL；实测 `PolicySaver` 平均 19.8 条 SQL/行、`LBPoolSaver` 10 条/行。
+`bulk_upsert` 走共用内核 `core.bulk.sync_rows`（见下节「批量同步内核」），把「每行一次
+SELECT + 一次 INSERT/UPDATE」压成「按片一次读旧 + 一次 bulk_create / 一次 bulk_update」。
+理由是本机的 Postgres 跑在容器里、经宿主机端口映射，**每跳往返约 0.95 ms**，语句条数
+就是主要成本——逐行写时一次导入能发出上万条 SQL；实测 `PolicySaver` 平均 19.8 条
+SQL/行、`LBPoolSaver` 10 条/行。
 
 配套约定：
 
@@ -165,7 +166,19 @@ SQL；实测 `PolicySaver` 平均 19.8 条 SQL/行、`LBPoolSaver` 10 条/行。
   规则**；不给就直接落库（原本就用原生 ORM 的 Saver）；
 - **不支持 M2M**：带 M2M 的模型（`Policy` / `NatRule`）关联表由调用方自己写；
 - 同批同键按顺序后者覆盖（与逐条 upsert 一致），不去重会直接撞唯一约束；
-- `bulk_update` 不走 `pre_save`，`auto_now` 的 `updated_at` 得自己填。
+- `updated` 只计**值真正变化**的行：与旧行逐字段比对，值未变的行不写也不计数；
+  `bulk_update` 只带变化列（`auto_now` 的 `updated_at` 由内核填）。
+
+### 批量同步内核（`core/bulk.py`，2026-12）
+
+「分片 → 读旧 → 内存比对 → 只写差异」抽成 `core.bulk.sync_rows`，配置保存
+（`BaseSaver.bulk_upsert`）与 `ingest.services.bulk.bulk_upsert`（大屏写库 / 巡检日统计）
+共用：按行分片（默认 `SHARD_SIZE=500`，每片一个事务；按片内键集用 `key__in` 超集读旧、
+内存按完整键精确匹配）→ 逐字段比对 → 新建 `bulk_create`、变化行只 `bulk_update` 变化列。
+返回 `(created, updated, unchanged)`。
+
+只有中段共用：**访问流重建**是关系集合 diff（删多余 + 插缺失、策略边界分片、签名切换、
+指纹捷径），**软资产归并**带 CI 台账联动（建 CI、CI 名修正），两条链保留专用实现，不套这个内核。
 
 ### 名字清理为什么在 Python 侧
 

@@ -114,7 +114,8 @@ def test_rule_is_idempotent():
     parsed = _parsed()
 
     assert saver.save(device, parsed) == (1, 0)
-    assert saver.save(device, parsed) == (0, 1)
+    # 值未变不算更新：差异更新只计真实变化行
+    assert saver.save(device, parsed) == (0, 0)
     assert Policy.objects.filter(device=device).count() == 1
 
 

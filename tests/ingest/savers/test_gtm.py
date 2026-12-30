@@ -213,7 +213,8 @@ def test_gtm_savers_are_idempotent():
     saver = GtmServerSaver()
 
     assert saver.save(device, parsed) == (2, 0)
-    assert saver.save(device, parsed) == (0, 2)
+    # 值未变不算更新：差异更新只计真实变化行
+    assert saver.save(device, parsed) == (0, 0)
     assert GtmServer.objects.filter(device=device).count() == 1
     assert GtmVServer.objects.filter(device=device).count() == 1
 

@@ -37,7 +37,8 @@ def test_vlan_is_idempotent_and_skips_records_without_vid():
     saver = VlanSaver()
 
     assert saver.save(device, {"vlans": {"vlan_id": "100", "vlan_name": "X"}}) == (1, 0)
-    assert saver.save(device, {"vlans": {"vlan_id": "100", "vlan_name": "X"}}) == (0, 1)
+    # 值未变不算更新：差异更新只计真实变化行
+    assert saver.save(device, {"vlans": {"vlan_id": "100", "vlan_name": "X"}}) == (0, 0)
     assert saver.save(device, {"vlans": [{"vlan_name": "没有 id"}]}) == (0, 0)
 
     assert Vlan.objects.filter(device=device).count() == 1

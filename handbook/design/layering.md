@@ -182,7 +182,8 @@ core 的认证。原矩阵把 docs 对 assets/configs/ingest/analysis 全标 ✓
 （`core/integrations/`：各域在 `ready()` 里注册 provider，core 持有实例并负责释放）；
 Git 配置仓库（`repo.py`：写侧在 ingest、读侧在 ingest/api、`scripts/purge_configs.py`
 还要删目录——放任一业务域都会让另一边反向依赖，故归平台层；`DeviceConfig` 的 hash 回写
-走 configs 注册的钩子，core 不认识那张表）。
+走 configs 注册的钩子，core 不认识那张表）；按自然键批量写库的共用内核
+（`bulk.py`：分片 → 读旧 → 内存比对 → 只写差异，configs Saver 与 ingest 写库共用）。
 
 **不装什么**：设备、配置行、任何业务词汇。
 

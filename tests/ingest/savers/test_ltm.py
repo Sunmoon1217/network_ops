@@ -115,7 +115,8 @@ def test_sub_tables_are_idempotent():
     parsed = _parsed()
 
     assert saver.save(device, parsed)[0] == 5
-    assert saver.save(device, parsed) == (0, 5)
+    # 值未变不算更新：差异更新只计真实变化行
+    assert saver.save(device, parsed) == (0, 0)
 
     assert LtmVirtualServer.objects.filter(device=device).count() == 1
     assert LtmProfile.objects.filter(device=device).count() == 2
