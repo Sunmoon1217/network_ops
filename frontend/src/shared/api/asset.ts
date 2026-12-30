@@ -34,3 +34,8 @@ export const getLoadBalancerServiceEvidence = (id: number) =>
 export const getInternetAssetSoftRows = (params?: Record<string, any>) =>
   // 读快照正常毫秒级；timeout 仅兜底快照重建滞后或大表导出的慢场景
   api.get('/api/analysis/internet-analysis-soft/', { params, timeout: 300000 })
+
+/** 边界可达链路大表：边界设备（hostname 命中 BR / LLB）上的非全零 VIP 反查域名并展开链路，后端全量现算 + 内存分页 */
+export const getInternetBoundaryRows = (params?: Record<string, any>) =>
+  // 每次现算不走快照，大数据量时耗时与软资产大表导出同量级，timeout 兜底
+  api.get('/api/analysis/internet-boundary/', { params, timeout: 300000 })

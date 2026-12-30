@@ -81,6 +81,7 @@ export const TABLE_KEYS = {
   dnsQueryBatch: 'tools.dns-query.batch', // DNS 查询·批量明细 预留
   slsQuery: 'tools.sls-query', // SLS 日志查询·结果
   internetAssetSoft: 'tools.internet-asset-soft', // 域名资产关联关系查询（全字段大表）
+  internetBoundary: 'tools.internet-boundary', // 边界可达链路大表（BR / LLB VIP 驱动）
   parserMapping: 'tools.parser-mapping.parsers', // 解析器映射主表 预留
   parserMappingMissing: 'tools.parser-mapping.missing-producers', // 契约缺口表 预留
   inspectionMetrics: 'tools.inspection.metrics', // 巡检·日统计
